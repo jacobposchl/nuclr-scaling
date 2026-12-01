@@ -1,0 +1,22 @@
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:20,681[0m | [1;32msrc/utils/logger.py:50  [0m | Rank 0 online
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:20,686[0m | [1;32msrc/trainers/base.py:115 [0m | Run ID: 958g5ic1
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:20,686[0m | [1;32msrc/trainers/base.py:117 [0m | W&B mode: disabled
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:20,691[0m | [1;32msrc/trainers/base.py:43  [0m | data_root = /home/jposchl/data/processed
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:20,691[0m | [1;32msrc/trainers/base.py:44  [0m | ckpt.dir = /home/jposchl/nuclr-scaling/results/gpu_profile_20261127/diagnostic_4/checkpoints
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:20,691[0m | [1;32msrc/trainers/nuclr_pretrainer.py:42  [0m | Trainer: <class 'src.trainers.nuclr_pretrainer.NuCLRPreTrainer'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:20,691[0m | [1;32msrc/trainers/nuclr_pretrainer.py:211 [0m | Precision: bf16
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:21,293[0m | [1;32msrc/trainers/nuclr_pretrainer.py:222 [0m | Model: <class 'src.models.unit_encoders.nuclr.NuCLR'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:21,293[0m | [1;32msrc/trainers/nuclr_pretrainer.py:223 [0m | Model: params - 10.60M
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:21,374[0m | [1;32msrc/trainers/nuclr_pretrainer.py:244 [0m | Loss: <class 'src.losses.rate_separated.RateSeparatedNuCLRLoss'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:21,374[0m | [1;32msrc/trainers/nuclr_pretrainer.py:247 [0m | Loss: params - 131.07K
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:22,999[0m | [1;32m.venv/lib/python3.12/site-packages/torch_brain/samplers/random_fixed_window.py:92  [0m | Skipping 28.725134977166817 seconds of data due to short intervals. Remaining: 3586120.0 seconds.
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:22,999[0m | [1;32msrc/trainers/nuclr_pretrainer.py:425 [0m | Pretrain dataset: 613 sessions, 179540 units, 44826 batches per epoch.
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:22,999[0m | [1;32msrc/trainers/nuclr_pretrainer.py:430 [0m | Batch size: 108 window pairs per optimizer update; 4 per GPU per forward pass; 27 accumulation step(s).
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:23,000[0m | [1;32msrc/trainers/nuclr_pretrainer.py:288 [0m | The final optimizer update in each epoch uses 6 micro-batches instead of 27; gradients use their actual loss weight.
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:23,000[0m | [1;32msrc/trainers/nuclr_pretrainer.py:355 [0m | Optimizer: <class 'torch.optim.adamw.AdamW'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:23,000[0m | [1;32msrc/trainers/nuclr_pretrainer.py:356 [0m | Num params: 10,600,448
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:23,001[0m | [1;32msrc/trainers/nuclr_pretrainer.py:357 [0m | Num trainable params: 10,600,448
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:23,001[0m | [1;32msrc/trainers/nuclr_pretrainer.py:361 [0m | LR Scheduler: <torch.optim.lr_scheduler.SequentialLR object at 0x78e6bd835070>
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:23,001[0m | [1;32msrc/trainers/base.py:132 [0m | Checkpointing disabled
+CASE {"micro_batch_size": 4, "selection": "median_recording", "recording_id": "allen_visual_behavior/1064644573", "dataset": "allen_visual_behavior", "session": "1064644573", "neurons": 700, "probes": 6, "largest_probe": 151, "read_seconds": 0.002450228203088045, "tokenize_seconds": 0.0011638789437711239, "neuron_views": 5600, "bins_per_neuron": 1000, "tokens_per_neuron": 20, "dropout": "disabled_for_population_stress", "baseline_gib": 0.13678455352783203, "after_forward_gib": 16.76035785675049, "after_backward_gib": 0.18797016143798828, "peak_allocated_gib": 17.11405372619629, "peak_reserved_gib": 18.2890625, "status": "passed", "transfer_seconds": 0.0006854450330138206, "forward_seconds": 0.05855687381699681, "backward_seconds": 0.09888969423870246, "optimizer_seconds": 0.0007584990623096625, "step_seconds": 0.15889051215102276, "pairs_per_second": 25.174567983002454}
+CASE {"micro_batch_size": 4, "selection": "largest_recording", "recording_id": "allen_visual_behavior/1119946360", "dataset": "allen_visual_behavior", "session": "1119946360", "neurons": 1307, "probes": 6, "largest_probe": 230, "read_seconds": 0.0027717212215065956, "tokenize_seconds": 0.001741793006658554, "neuron_views": 10456, "bins_per_neuron": 1000, "tokens_per_neuron": 20, "dropout": "disabled_for_population_stress", "status": "out_of_memory", "peak_allocated_gib": 29.631132125854492}

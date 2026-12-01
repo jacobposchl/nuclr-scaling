@@ -1,0 +1,21 @@
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:38,765[0m | [1;32msrc/utils/logger.py:50  [0m | Rank 0 online
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:38,770[0m | [1;32msrc/trainers/base.py:115 [0m | Run ID: 6pnmcy0r
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:38,770[0m | [1;32msrc/trainers/base.py:117 [0m | W&B mode: disabled
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:38,775[0m | [1;32msrc/trainers/base.py:43  [0m | data_root = /home/jposchl/data/processed
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:38,775[0m | [1;32msrc/trainers/base.py:44  [0m | ckpt.dir = /home/jposchl/nuclr-scaling/results/gpu_profile_20261127/diagnostic_9/checkpoints
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:38,775[0m | [1;32msrc/trainers/nuclr_pretrainer.py:42  [0m | Trainer: <class 'src.trainers.nuclr_pretrainer.NuCLRPreTrainer'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:38,775[0m | [1;32msrc/trainers/nuclr_pretrainer.py:211 [0m | Precision: bf16
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:39,411[0m | [1;32msrc/trainers/nuclr_pretrainer.py:222 [0m | Model: <class 'src.models.unit_encoders.nuclr.NuCLR'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:39,411[0m | [1;32msrc/trainers/nuclr_pretrainer.py:223 [0m | Model: params - 10.60M
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:39,493[0m | [1;32msrc/trainers/nuclr_pretrainer.py:244 [0m | Loss: <class 'src.losses.rate_separated.RateSeparatedNuCLRLoss'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:39,493[0m | [1;32msrc/trainers/nuclr_pretrainer.py:247 [0m | Loss: params - 131.07K
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:41,117[0m | [1;32m.venv/lib/python3.12/site-packages/torch_brain/samplers/random_fixed_window.py:92  [0m | Skipping 28.725134977166817 seconds of data due to short intervals. Remaining: 3586120.0 seconds.
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:41,117[0m | [1;32msrc/trainers/nuclr_pretrainer.py:425 [0m | Pretrain dataset: 613 sessions, 179540 units, 19922 batches per epoch.
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:41,117[0m | [1;32msrc/trainers/nuclr_pretrainer.py:430 [0m | Batch size: 243 window pairs per optimizer update; 9 per GPU per forward pass; 27 accumulation step(s).
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:41,118[0m | [1;32msrc/trainers/nuclr_pretrainer.py:288 [0m | The final optimizer update in each epoch uses 23 micro-batches instead of 27; gradients use their actual loss weight.
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:41,118[0m | [1;32msrc/trainers/nuclr_pretrainer.py:355 [0m | Optimizer: <class 'torch.optim.adamw.AdamW'>
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:41,118[0m | [1;32msrc/trainers/nuclr_pretrainer.py:356 [0m | Num params: 10,600,448
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:41,118[0m | [1;32msrc/trainers/nuclr_pretrainer.py:357 [0m | Num trainable params: 10,600,448
+[1;33mINFO[0m | [1;36m2026-11-27 16:13:41,118[0m | [1;32msrc/trainers/nuclr_pretrainer.py:361 [0m | LR Scheduler: <torch.optim.lr_scheduler.SequentialLR object at 0x750ca9a48a10>
+[1;33mWARNING[0m | [1;36m2026-11-27 16:13:41,119[0m | [1;32msrc/trainers/base.py:132 [0m | Checkpointing disabled
+CASE {"micro_batch_size": 9, "selection": "median_recording", "recording_id": "allen_visual_behavior/1064644573", "dataset": "allen_visual_behavior", "session": "1064644573", "neurons": 700, "probes": 6, "largest_probe": 151, "read_seconds": 0.0024961382150650024, "tokenize_seconds": 0.0012784800492227077, "neuron_views": 12600, "bins_per_neuron": 1000, "tokens_per_neuron": 20, "dropout": "disabled_for_population_stress", "status": "out_of_memory", "peak_allocated_gib": 30.065758228302002}

@@ -1,0 +1,12 @@
+{
+  "analysis_id": "d131b9533ad7e54921edf8ce8ffd2cbaf15c14adc0aef00d381c025243747979",
+  "directory": "/home/jposchl/nuclr-scaling/artifacts/analyses/d131b9533ad7e54921edf8ce8ffd2cbaf15c14adc0aef00d381c025243747979",
+  "elapsed_seconds": 14.5,
+  "models": {
+    "Local NuCLR E10": "fd9e28bf9f6064062c65cc9916a86d27e9b938b2611cccdf11badfedf59edc23",
+    "Local NuCLR-RD E10": "9704d8d66e8e639f46ba1fd4d0722226c148572f9a3d46ea83f88ff5ff20bebc",
+    "Transferred NuCLR E30": "cca505249f75db114dbc858006a0215286ff49548d602f00a29119e5800dedce",
+    "Transferred NuCLR-RD E29": "33e6056ee6f627b6727fb15b125f6ded9754db169bccd76c10a8c6de46a55308"
+  },
+  "state": "complete"
+}

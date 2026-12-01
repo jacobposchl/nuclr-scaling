@@ -169,6 +169,13 @@ class AllenRegistry:
             subject_uid = namespace(spec.get("subject_namespace", "allen"), subject_id)
             # A stable sort preserves original order within each probe.
             order = np.argsort(probes, kind="stable")
+            if "unit_regions" in spec:
+                allowed = spec["unit_regions"]
+                if (not isinstance(allowed, list) or not allowed
+                        or any(not isinstance(region, str) or not region for region in allowed)
+                        or len(set(allowed)) != len(allowed)):
+                    raise ValueError("unit_regions must be a nonempty list of unique region acronyms")
+                order = order[np.isin(np.asarray(regions)[order], allowed)]
             rows = []
             for i in order:
                 row = {"dataset_id": dataset_id, "session_id": str(session_id),
@@ -253,7 +260,7 @@ class AllenRegistry:
                             if end < b:
                                 remaining.append((float(end), b))
                     intervals = remaining
-            return {"rows": rows, "order": order, "intervals": intervals,
+            return {"rows": rows, "order": order, "source_unit_count": len(local_ids), "intervals": intervals,
                     "subject_id": subject_id, "subject_uid": subject_uid,
                     "num_spikes": len(f["spikes/timestamps"])}
 
@@ -268,14 +275,17 @@ class AllenRegistry:
             lo, hi = lower_bound(ts, start), lower_bound(ts, end)
             timestamps = ts[lo:hi] - start
             original_indices = f["spikes/unit_index"][lo:hi].astype(np.int64)
-        if len(original_indices) and (original_indices.min() < 0 or original_indices.max() >= len(desc["rows"])):
+        if len(original_indices) and (original_indices.min() < 0 or original_indices.max() >= desc["source_unit_count"]):
             raise ValueError("Spike unit index is outside the unit table")
-        inverse = np.empty(len(desc["order"]), dtype=np.int64)
-        inverse[desc["order"]] = np.arange(len(inverse))
+        # Excluded source neurons map to -1; retained neurons keep probe-sorted indices.
+        inverse = np.full(desc["source_unit_count"], -1, dtype=np.int64)
+        inverse[desc["order"]] = np.arange(len(desc["order"]))
+        mapped_indices = inverse[original_indices]
+        retained = mapped_indices >= 0
         return SimpleNamespace(
             units=UnitTable(np.array([r["unit_uid"] for r in desc["rows"]]),
                             np.array([r["probe_uid"] for r in desc["rows"]])),
-            spikes=SpikeTable(timestamps, inverse[original_indices]),
+            spikes=SpikeTable(timestamps[retained], mapped_indices[retained]),
         )
 
 

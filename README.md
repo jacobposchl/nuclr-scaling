@@ -437,6 +437,17 @@ rate leakage but does not guarantee rate independence; pooled content should
 later be evaluated with fresh held-out-animal probes. Content-only analyses
 must select coordinates 1 through 255. This experimental mode supports one GPU.
 
+`train_nuclr_allen_ibl_visual_rate_separated` uses the same settings with only
+visual cortex neurons during training. Its registry's explicit `unit_regions`
+allowlist includes source acronyms mapping to Beryl VIS regions, including layers.
+The lazy loader removes excluded neurons' spikes and remaps retained unit indices
+before dropout and tokenization. Recording periods and optotagging exclusions are
+unchanged; no firing-rate filter is applied. The explicit split contains 103 VB,
+58 VC, and 119 IBL recordings (47,845 neurons). The other 333 IBL recordings have
+fewer than two visual units and are excluded. Ten retained IBL recordings have
+only two or three visual units; the existing tokenizer skips views when dropout
+leaves fewer than two. This run starts fresh and saves each epoch.
+
 For an authorized local run, the launcher can enforce resource checks:
 
 ```bash
@@ -494,6 +505,12 @@ Analysis runners use saved embeddings and one CPU thread:
   excluding zero-rate neurons.
 - `scripts/evaluate_brain_regions.py`: within-dataset Beryl region decoding with
   five held-out-animal folds and paired animal bootstrap comparisons.
+- `scripts/evaluate_visual_pretraining.py`: compares visual-only pretraining with
+  the earlier models on matched visual neurons and pooling times. Reports cell-type
+  decoding, visual-area decoding, and raw-Hz firing-rate probes. Uses content
+  coordinates for both rate-separated variants and includes dataset-identity
+  controls for pooled VB/VC cell-type decoding. Earlier embeddings used all recorded
+  neurons during inference; the visual-only run changes that population context too.
 - `scripts/analyze_biological_neighbors.py --variant-epoch 5`: cross-dataset region
   agreement among nearest neighbors, controlling neuron and population firing
   rates. Epoch 10 is the default. The cell-type comparison is exploratory because

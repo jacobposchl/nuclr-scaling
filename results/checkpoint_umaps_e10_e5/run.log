@@ -1,0 +1,20 @@
+Using 179,540 matched neurons; rate limits {'vmin_hz': 0.7390282225883027, 'vmax_hz': 34.26415059655934, 'percentiles': [5, 95], 'zero_rate_neurons': 634, 'normalization': 'logarithmic', 'out_of_range': 'clip to endpoint colors', 'population': 'all neurons pooled across datasets'}
+Cell types: {'Unlabeled': 177483, 'Sst': 1651, 'Vip': 239, 'Pvalb': 167}
+Fitting 10m-scaled E10: 179,540 neurons, 256 dimensions
+Fitting 10m-vb E10: 179,540 neurons, 256 dimensions
+Fitting 42m-deep E5: 179,540 neurons, 256 dimensions
+Fitting 10m-vc E10: 179,540 neurons, 256 dimensions
+Fitting 10m-ibl E10: 179,540 neurons, 256 dimensions
+Fitting 42m-wide E10: 179,540 neurons, 512 dimensions
+Fitting 95m-wide E10: 179,540 neurons, 768 dimensions
+Completed 42m-deep E5 in 1.2 min
+Completed 10m-scaled E10 in 1.2 min
+Completed 10m-vb E10 in 1.2 min
+Completed 10m-vc E10 in 1.2 min
+Completed 10m-ibl E10 in 1.2 min
+Completed 42m-wide E10 in 1.2 min
+Completed 95m-wide E10 in 1.3 min
+Saved results/checkpoint_umaps_e10_e5/umap_by_dataset.png
+Saved results/checkpoint_umaps_e10_e5/umap_by_firing_rate.png
+Saved results/checkpoint_umaps_e10_e5/umap_by_cell_type.png
+Complete in 1.5 minutes

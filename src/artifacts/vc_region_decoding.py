@@ -33,13 +33,14 @@ def verify_reference_cohort(rows, selected, labels, folds, saved):
     return ordered
 
 
-def verify_pooling(store, left, right):
+def verify_pooling(store, left, right, dataset=DATASET):
     sessions = []
     for aid in (left, right):
         root = store.path('collections', aid)
         index = json.loads((root / 'index.json').read_text())
-        sessions.append({r['session_id']: (r['units'], r['windows'], file_digest(root / r['shard'] / 'windows.json'))
-                         for r in index['sessions'] if r['dataset_id'] == DATASET})
+        sessions.append({(r['dataset_id'], r['session_id']):
+                         (r['units'], r['windows'], file_digest(root / r['shard'] / 'windows.json'))
+                         for r in index['sessions'] if dataset is None or r['dataset_id'] == dataset})
     if sessions[0] != sessions[1]:
         raise ValueError('VC-only and reference embeddings use different sessions or pooling windows')
 

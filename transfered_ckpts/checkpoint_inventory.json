@@ -1,0 +1,337 @@
+{
+  "created_at": "2026-12-01T04:53:15.641765+00:00",
+  "checkpoint_count": 47,
+  "checkpoint_bytes": 12796107745,
+  "note": "Regular files hard-linked to retained source checkpoints. Transfer this directory with Globus; symbolic links are not used.",
+  "checkpoints": [
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 1,
+      "file": "10m-vb/epoch_1.pt",
+      "bytes": 128248736,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_1.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 2,
+      "file": "10m-vb/epoch_2.pt",
+      "bytes": 128248736,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_2.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 3,
+      "file": "10m-vb/epoch_3.pt",
+      "bytes": 128248736,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_3.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 4,
+      "file": "10m-vb/epoch_4.pt",
+      "bytes": 128249632,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_4.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 5,
+      "file": "10m-vb/epoch_5.pt",
+      "bytes": 128249632,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_5.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 6,
+      "file": "10m-vb/epoch_6.pt",
+      "bytes": 128249632,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_6.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 7,
+      "file": "10m-vb/epoch_7.pt",
+      "bytes": 128249632,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_7.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 8,
+      "file": "10m-vb/epoch_8.pt",
+      "bytes": 128249632,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_8.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 9,
+      "file": "10m-vb/epoch_9.pt",
+      "bytes": 128249632,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_9.pt"
+    },
+    {
+      "variant": "10M vanilla VB",
+      "epoch": 10,
+      "file": "10m-vb/epoch_10.pt",
+      "bytes": 128250111,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vb/checkpoints/3qfto9q2/epoch_10.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 1,
+      "file": "10m-vc/epoch_1.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_1.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 2,
+      "file": "10m-vc/epoch_2.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_2.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 3,
+      "file": "10m-vc/epoch_3.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_3.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 4,
+      "file": "10m-vc/epoch_4.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_4.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 5,
+      "file": "10m-vc/epoch_5.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_5.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 6,
+      "file": "10m-vc/epoch_6.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_6.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 7,
+      "file": "10m-vc/epoch_7.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_7.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 8,
+      "file": "10m-vc/epoch_8.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_8.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 9,
+      "file": "10m-vc/epoch_9.pt",
+      "bytes": 128250144,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_9.pt"
+    },
+    {
+      "variant": "10M vanilla VC",
+      "epoch": 10,
+      "file": "10m-vc/epoch_10.pt",
+      "bytes": 128250623,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_10.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 1,
+      "file": "10m-ibl/epoch_1.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_1.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 2,
+      "file": "10m-ibl/epoch_2.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_2.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 3,
+      "file": "10m-ibl/epoch_3.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_3.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 4,
+      "file": "10m-ibl/epoch_4.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_4.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 5,
+      "file": "10m-ibl/epoch_5.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_5.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 6,
+      "file": "10m-ibl/epoch_6.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_6.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 7,
+      "file": "10m-ibl/epoch_7.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_7.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 8,
+      "file": "10m-ibl/epoch_8.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_8.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 9,
+      "file": "10m-ibl/epoch_9.pt",
+      "bytes": 128544096,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_9.pt"
+    },
+    {
+      "variant": "10M vanilla IBL",
+      "epoch": 10,
+      "file": "10m-ibl/epoch_10.pt",
+      "bytes": 128544575,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_10.pt"
+    },
+    {
+      "variant": "10M scaled",
+      "epoch": 5,
+      "file": "10m-scaled/epoch_5.pt",
+      "bytes": 128703904,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_5.pt"
+    },
+    {
+      "variant": "10M scaled",
+      "epoch": 10,
+      "file": "10m-scaled/epoch_10.pt",
+      "bytes": 128704383,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_10.pt"
+    },
+    {
+      "variant": "10M scaled",
+      "epoch": 15,
+      "file": "10m-scaled/epoch_15.pt",
+      "bytes": 128704383,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_15.pt"
+    },
+    {
+      "variant": "10M scaled",
+      "epoch": 20,
+      "file": "10m-scaled/epoch_20.pt",
+      "bytes": 128704383,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_20.pt"
+    },
+    {
+      "variant": "10M scaled",
+      "epoch": 25,
+      "file": "10m-scaled/epoch_25.pt",
+      "bytes": 128704383,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_25.pt"
+    },
+    {
+      "variant": "10M scaled",
+      "epoch": 30,
+      "file": "10m-scaled/epoch_30.pt",
+      "bytes": 128704383,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_30.pt"
+    },
+    {
+      "variant": "42M wide",
+      "epoch": 5,
+      "file": "42m-wide/epoch_5.pt",
+      "bytes": 511509024,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_5.pt"
+    },
+    {
+      "variant": "42M wide",
+      "epoch": 10,
+      "file": "42m-wide/epoch_10.pt",
+      "bytes": 511509503,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_10.pt"
+    },
+    {
+      "variant": "42M wide",
+      "epoch": 15,
+      "file": "42m-wide/epoch_15.pt",
+      "bytes": 511509503,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_15.pt"
+    },
+    {
+      "variant": "42M wide",
+      "epoch": 20,
+      "file": "42m-wide/epoch_20.pt",
+      "bytes": 511510463,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_20.pt"
+    },
+    {
+      "variant": "42M wide",
+      "epoch": 25,
+      "file": "42m-wide/epoch_25.pt",
+      "bytes": 511510463,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_25.pt"
+    },
+    {
+      "variant": "42M wide",
+      "epoch": 30,
+      "file": "42m-wide/epoch_30.pt",
+      "bytes": 511510463,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_30.pt"
+    },
+    {
+      "variant": "95M wide",
+      "epoch": 5,
+      "file": "95m-wide/epoch_5.pt",
+      "bytes": 1149117984,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_5.pt"
+    },
+    {
+      "variant": "95M wide",
+      "epoch": 10,
+      "file": "95m-wide/epoch_10.pt",
+      "bytes": 1149118463,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_10.pt"
+    },
+    {
+      "variant": "95M wide",
+      "epoch": 15,
+      "file": "95m-wide/epoch_15.pt",
+      "bytes": 1149118463,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_15.pt"
+    },
+    {
+      "variant": "95M wide",
+      "epoch": 20,
+      "file": "95m-wide/epoch_20.pt",
+      "bytes": 1149118463,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_20.pt"
+    },
+    {
+      "variant": "42M deep",
+      "epoch": 5,
+      "file": "42m-deep/epoch_5.pt",
+      "bytes": 507911665,
+      "source": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/checkpoints/sfjr3mie/epoch_5.pt"
+    }
+  ]
+}

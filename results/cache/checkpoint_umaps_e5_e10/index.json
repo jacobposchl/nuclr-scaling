@@ -1,0 +1,81 @@
+{
+  "cell_type_counts": {
+    "Pvalb": 167,
+    "Sst": 1651,
+    "Unlabeled": 177483,
+    "Vip": 239
+  },
+  "coding_annotations": {
+    "path": "/home/jposchl/data/processed/allen_visual_coding_neuropixels_2019/allen_vc_2019.csv",
+    "sha256": "cc643ce3816ca0069c609bc7de73b53cb05754e56bd327bbeadc9eeff3a95ff4"
+  },
+  "metadata_identity": "c61f3b11555600954711fb086eab05778981b12f9d71eeea6fb65885f40d3c6d",
+  "neurons": 179540,
+  "panels": [
+    {
+      "collection_id": "603ed6435dc036dc32d622b487e7e1daaecf0ca280f2485891f64ff99e08eec5",
+      "epoch": 10,
+      "path": "/home/jposchl/nuclr-scaling/artifacts/analyses/964ee675cb890d8d47ef198fbbafc47ac6e3f62ae833c7b648c46c963d6309b1/coordinates.npy",
+      "projection_id": "964ee675cb890d8d47ef198fbbafc47ac6e3f62ae833c7b648c46c963d6309b1",
+      "variant": "10m-scaled"
+    },
+    {
+      "collection_id": "566c9b6e270a082219f648b7381157a4564d838f4ed854005afde697b01ff170",
+      "epoch": 10,
+      "path": "/home/jposchl/nuclr-scaling/artifacts/analyses/d576d575e376f923a8bf3123e3be8a704f57dd37a2566f5be95c5374d76d65de/coordinates.npy",
+      "projection_id": "d576d575e376f923a8bf3123e3be8a704f57dd37a2566f5be95c5374d76d65de",
+      "variant": "42m-wide"
+    },
+    {
+      "collection_id": "776ba38cf6d293548639f40221295d3e0e5ea995b1ee2582dcc1e9013e4f7a58",
+      "epoch": 10,
+      "path": "/home/jposchl/nuclr-scaling/artifacts/analyses/4290d5c118a84a451ec36ba4e6c22d8018430babf346f55abcca52a400478a89/coordinates.npy",
+      "projection_id": "4290d5c118a84a451ec36ba4e6c22d8018430babf346f55abcca52a400478a89",
+      "variant": "95m-wide"
+    },
+    {
+      "variant": "10m-scaled",
+      "epoch": 5,
+      "collection_id": "4ca600893f024250e75f2f2e857572850d22f867276cb4c80a09bf59c66d3f0d",
+      "projection_id": "46a8ba7cd886a578989aea71d0d32bac3b16b84321c61cd7a0cdc9836ae80274",
+      "path": "/home/jposchl/nuclr-scaling/artifacts/analyses/46a8ba7cd886a578989aea71d0d32bac3b16b84321c61cd7a0cdc9836ae80274/coordinates.npy"
+    },
+    {
+      "variant": "42m-wide",
+      "epoch": 5,
+      "collection_id": "6a80ea48f4af21177aa3443d42be74250abf0d1505920ea1c7be31bed1ca2bd7",
+      "projection_id": "777199d7a7fe3de641a28ea109ace77099df62b8b68a43f45e5548d2ebf18ea9",
+      "path": "/home/jposchl/nuclr-scaling/artifacts/analyses/777199d7a7fe3de641a28ea109ace77099df62b8b68a43f45e5548d2ebf18ea9/coordinates.npy"
+    },
+    {
+      "variant": "95m-wide",
+      "epoch": 5,
+      "collection_id": "34622c7cdb8a7fb5ce044c64869219f2c2a0b173b7e995efc9705df8533876f0",
+      "projection_id": "70a90b69ce8907980b2c6a7b0b8bab3cb1525be94fdf0b85da494a782ab58de7",
+      "path": "/home/jposchl/nuclr-scaling/artifacts/analyses/70a90b69ce8907980b2c6a7b0b8bab3cb1525be94fdf0b85da494a782ab58de7/coordinates.npy"
+    }
+  ],
+  "rate_scale": {
+    "normalization": "logarithmic",
+    "out_of_range": "clip to endpoint colors",
+    "percentiles": [
+      5,
+      95
+    ],
+    "population": "all neurons pooled across datasets",
+    "vmax_hz": 34.26415059655934,
+    "vmin_hz": 0.7390282225883027,
+    "zero_rate_neurons": 634
+  },
+  "umap": {
+    "init": "random",
+    "metric": "euclidean",
+    "min_dist": 0.1,
+    "n_components": 2,
+    "n_epochs": 200,
+    "n_jobs": 1,
+    "n_neighbors": 15,
+    "random_state": 42,
+    "transform_seed": 42
+  }
+}

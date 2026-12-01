@@ -81,7 +81,7 @@ def plot_sequential_curves(path, records):
     plt.close(fig)
 
 
-def analyze_sequential_directions(store, source_analysis=None, *, collection_id=None):
+def analyze_sequential_directions(store, source_analysis=None, *, collection_id=None, positive_rate_only=False):
     if (source_analysis is None) == (collection_id is None):
         raise ValueError("Provide either a prior probe analysis or a pooled collection")
     saved = None
@@ -108,12 +108,17 @@ def analyze_sequential_directions(store, source_analysis=None, *, collection_id=
               "features": "unscaled_embeddings_in_orthonormal_complements",
               "variance": "sum_of_within_test_fold_centered_squares_relative_to_original",
               "weighting": "equal_per_neuron", "implementation": implementation_stamp()}
+    if positive_rate_only:
+        if source_analysis is not None:
+            raise ValueError("Positive-rate selection requires a direct collection")
+        recipe["selection"] = "firing_rate_hz > 0"
     with store.build("analyses", recipe, "Sequential firing-rate directions and variance retained", parents) as (stage, aid):
         if stage is None:
             return aid
         max_rows = sum(item["units"] for cid in collection_ids for item in
                        json.loads((store.path("collections", cid) / "index.json").read_text())["sessions"])
-        embeddings, original_rows = load_unit_means(store, collection_ids, max_rows=max_rows)
+        embeddings, original_rows = load_unit_means(store, collection_ids, max_rows=max_rows,
+            row_filter=(lambda row: row['firing_rate_hz'] > 0) if positive_rate_only else None)
         rows = original_rows
         folds = None
         if saved is not None:

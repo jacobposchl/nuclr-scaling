@@ -1,0 +1,24 @@
+defaults:
+  - train_nuclr_allen_ibl_rate_separated
+  - _self_
+
+# Fresh pretraining, restricted to visual cortex before tokenization and dropout.
+# Same Beryl VIS region definition as the post-pretraining visual-cortex analyses.
+# Registry lists exact source acronyms, including cortical layers.
+dataset:
+  registry: configs/registries/allen_visual_cortex_non_opto_ibl.json
+  split_manifest: configs/splits/allen_visual_cortex_non_opto_ibl_all.json
+
+num_epochs: 10
+batch_size: 81
+micro_batch_size: 3
+samples_per_recording: null
+
+ckpt:
+  enable: true
+  every_n_epochs: 1
+  save_last: true
+  load_from: null
+  resume: false
+wandb:
+  name: allen-ibl-visual-cortex-rate-separated-10epochs-batch81
