@@ -1,0 +1,19 @@
+defaults:
+  - train_nuclr_allen_ibl_full
+  - _self_
+
+# Same scientific setup and all 613 sessions, using PARCC's shared files.
+data_root: /vast/projects/dyer1/lab/shared/neural_data
+dataset:
+  registry: configs/registries/parcc_allen_full_non_opto_ibl.json
+
+# Requested micro-batch 6 and effective batch near 80: 14 accumulation passes.
+batch_size: 84
+micro_batch_size: 6
+# Full B200 allocation: 28 logical CPUs, with one loader worker per CPU.
+# For smaller allocations, override num_workers to match their CPU budget.
+num_workers: 28
+pin_memory: true
+persistent_workers: true
+wandb:
+  name: allen-ibl-parcc

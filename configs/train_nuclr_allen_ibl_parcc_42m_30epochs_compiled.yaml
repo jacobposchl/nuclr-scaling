@@ -1,0 +1,20 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_30epochs_compiled
+  - _self_
+
+# Width scaling: 42,040,832 encoder parameters (42,567,168 with projector).
+# Same depth, 64-dimensional heads, non-RD objective, data and LR schedule.
+model:
+  dim: 512
+  self_heads: 8
+  rate_separation: false
+
+# Calibrate before launch; override with the selected micro-batch if needed.
+batch_size: 84
+micro_batch_size: 7
+num_epochs: 30
+ckpt:
+  every_n_epochs: 5
+  save_last: true
+wandb:
+  name: allen-ibl-parcc-42m-30epochs-batch84-compiled

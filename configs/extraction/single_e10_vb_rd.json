@@ -1,0 +1,10 @@
+{
+  "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
+  "store": "artifacts",
+  "work_directory": "artifacts/extraction_runs/single-e10-vb-rd",
+  "datasets": [{"dataset_id": "allen_visual_behavior", "sessions": "all"}],
+  "checkpoints": [
+    {"label": "NuCLR-RD-VB-only-E10", "family": "NuCLR-RD", "epoch": 10, "rate_separation": true,
+     "path": "runs/single-dataset-10epochs-20261125/nuclr_rd-vb/checkpoints/574yf163/epoch_10.pt"}
+  ]
+}

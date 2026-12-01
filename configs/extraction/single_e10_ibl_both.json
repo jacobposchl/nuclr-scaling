@@ -1,0 +1,12 @@
+{
+  "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
+  "store": "artifacts",
+  "work_directory": "artifacts/extraction_runs/single-e10-ibl-both",
+  "datasets": [{"dataset_id": "ibl_brain_wide_bench_2026", "sessions": "all"}],
+  "checkpoints": [
+    {"label": "NuCLR-IBL-only-E10", "family": "NuCLR", "epoch": 10, "rate_separation": false,
+     "path": "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_10.pt"},
+    {"label": "NuCLR-RD-IBL-only-E10", "family": "NuCLR-RD", "epoch": 10, "rate_separation": true,
+     "path": "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_10.pt"}
+  ]
+}

@@ -1,0 +1,245 @@
+{
+  "runs": {
+    "whisker": {
+      "id": "x9wfiirx",
+      "name": "avg-embs-nuclr20 patched_transformer_v2a",
+      "config": {
+        "batch_size": 512,
+        "dataset": {
+          "_target_": "src.datasets.ibl_benchmark.IBLBrainWideBench2026",
+          "pretrain_subject_factor": null,
+          "recording_level_qc": "behavior",
+          "task": "whisker",
+          "train_trial_factor": null
+        },
+        "decoder": {
+          "_target_": "src.models.decoders.patched_transformer_v2a.PatchedTransformerV2a",
+          "bin_size": 0.02,
+          "dec_layers": 4,
+          "dim": 256,
+          "enc_layers": 8,
+          "lin_dropout": 0.1,
+          "num_heads": 4,
+          "patch_size": 0.2,
+          "rot_ratio": 0.5,
+          "rot_tmin": 0.02,
+          "rotate_value": true
+        },
+        "early_stopping": {
+          "enable": true,
+          "min_epochs": null,
+          "patience": 10
+        },
+        "eval_transform": {
+          "_target_": "torch_brain.transforms.Compose",
+          "transforms": [
+            {
+              "_target_": "src.transforms.drop_qc_neural.DropQCNeuralFailProbes"
+            }
+          ]
+        },
+        "lr": {
+          "min_factor": 0.001,
+          "peak": 0.0005,
+          "rise": 10
+        },
+        "model_ema": {
+          "beta": 0.999,
+          "elastic": false,
+          "enable": true
+        },
+        "num_epochs": 30,
+        "num_workers": 25,
+        "precision": "bf16",
+        "seed": 42,
+        "train_transform": {
+          "_target_": "torch_brain.transforms.Compose",
+          "transforms": [
+            {
+              "_target_": "src.transforms.unit_dropout.UnitDropout",
+              "min_units": 0.25
+            },
+            {
+              "_target_": "src.transforms.drop_qc_neural.DropQCNeuralFailProbes"
+            }
+          ]
+        },
+        "unit_encoder": {
+          "_target_": "src.models.unit_encoders.emb_table.EmbTable",
+          "embs_path": "/vast/home/v/vinam/vast/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt"
+        },
+        "unit_encoder_train": {
+          "enable": false
+        },
+        "unit_encoder_window_gap": 0,
+        "wd": 0.0001
+      },
+      "url": "https://forge.coreweave.com/wandb/nuclr_zeroshot/final_may01_whisker/runs/x9wfiirx"
+    },
+    "wheel_speed": {
+      "id": "1y4kil8m",
+      "name": "avg-embs-nuclr20 patched_transformer_v2a",
+      "config": {
+        "batch_size": 512,
+        "dataset": {
+          "_target_": "src.datasets.ibl_benchmark.IBLBrainWideBench2026",
+          "pretrain_subject_factor": null,
+          "recording_level_qc": "behavior",
+          "task": "wheel_speed",
+          "train_trial_factor": null
+        },
+        "decoder": {
+          "_target_": "src.models.decoders.patched_transformer_v2a.PatchedTransformerV2a",
+          "bin_size": 0.02,
+          "dec_layers": 4,
+          "dim": 256,
+          "enc_layers": 8,
+          "lin_dropout": 0.1,
+          "num_heads": 4,
+          "patch_size": 0.2,
+          "rot_ratio": 0.5,
+          "rot_tmin": 0.02,
+          "rotate_value": true
+        },
+        "early_stopping": {
+          "enable": true,
+          "min_epochs": null,
+          "patience": 10
+        },
+        "eval_transform": {
+          "_target_": "torch_brain.transforms.Compose",
+          "transforms": [
+            {
+              "_target_": "src.transforms.drop_qc_neural.DropQCNeuralFailProbes"
+            }
+          ]
+        },
+        "lr": {
+          "min_factor": 0.001,
+          "peak": 0.0005,
+          "rise": 10
+        },
+        "model_ema": {
+          "beta": 0.999,
+          "elastic": false,
+          "enable": true
+        },
+        "num_epochs": 30,
+        "num_workers": 25,
+        "precision": "bf16",
+        "seed": 42,
+        "train_transform": {
+          "_target_": "torch_brain.transforms.Compose",
+          "transforms": [
+            {
+              "min_units": 0.25,
+              "_target_": "src.transforms.unit_dropout.UnitDropout"
+            },
+            {
+              "_target_": "src.transforms.drop_qc_neural.DropQCNeuralFailProbes"
+            }
+          ]
+        },
+        "unit_encoder": {
+          "_target_": "src.models.unit_encoders.emb_table.EmbTable",
+          "embs_path": "/vast/home/v/vinam/vast/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt"
+        },
+        "unit_encoder_train": {
+          "enable": false
+        },
+        "unit_encoder_window_gap": 0,
+        "wd": 0.0001
+      },
+      "url": "https://forge.coreweave.com/wandb/nuclr_zeroshot/final_may01_wheel_speed/runs/1y4kil8m"
+    },
+    "reward": {
+      "id": "40v2mt1m",
+      "name": "avg-embs-nuclr20 patched_transformer_v2a",
+      "config": {
+        "batch_size": 512,
+        "dataset": {
+          "_target_": "src.datasets.ibl_benchmark.IBLBrainWideBench2026",
+          "pretrain_subject_factor": null,
+          "recording_level_qc": "behavior",
+          "task": "reward",
+          "train_trial_factor": null
+        },
+        "decoder": {
+          "_target_": "src.models.decoders.patched_transformer_v2a.PatchedTransformerV2a",
+          "bin_size": 0.02,
+          "dec_layers": 4,
+          "dim": 256,
+          "enc_layers": 8,
+          "lin_dropout": 0.1,
+          "num_heads": 4,
+          "patch_size": 0.2,
+          "rot_ratio": 0.5,
+          "rot_tmin": 0.02,
+          "rotate_value": true
+        },
+        "early_stopping": {
+          "enable": true,
+          "min_epochs": null,
+          "patience": 10
+        },
+        "eval_transform": {
+          "_target_": "torch_brain.transforms.Compose",
+          "transforms": [
+            {
+              "_target_": "src.transforms.drop_qc_neural.DropQCNeuralFailProbes"
+            }
+          ]
+        },
+        "lr": {
+          "min_factor": 0.001,
+          "peak": 0.0005,
+          "rise": 10
+        },
+        "model_ema": {
+          "beta": 0.999,
+          "elastic": false,
+          "enable": true
+        },
+        "num_epochs": 30,
+        "num_workers": 25,
+        "precision": "bf16",
+        "seed": 42,
+        "train_transform": {
+          "_target_": "torch_brain.transforms.Compose",
+          "transforms": [
+            {
+              "_target_": "src.transforms.unit_dropout.UnitDropout",
+              "min_units": 0.25
+            },
+            {
+              "_target_": "src.transforms.drop_qc_neural.DropQCNeuralFailProbes"
+            }
+          ]
+        },
+        "unit_encoder": {
+          "_target_": "src.models.unit_encoders.emb_table.EmbTable",
+          "embs_path": "/vast/home/v/vinam/vast/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt"
+        },
+        "unit_encoder_train": {
+          "enable": false
+        },
+        "unit_encoder_window_gap": 0,
+        "wd": 0.0001
+      },
+      "url": "https://forge.coreweave.com/wandb/nuclr_zeroshot/final_may01_reward/runs/40v2mt1m"
+    }
+  },
+  "retrieved_at": "2026-11-26T23:38:37.827919+00:00",
+  "source_checkout": "/vast/projects/dyer1/lab/user/jacob/zen/repo",
+  "source_file_sha256": {
+    "src/models/decoders/patched_transformer_v2a.py": "bbac71db130c0ee73a815c5a2f8864e366d9c6626e6e1dd7411e6567290ea290",
+    "src/trainers/nuclr_behavior.py": "c7a5f2f80bd892a56c84f57a31b9682e7837cefc2c24318f4549d173cffcc62a",
+    "src/trainers/zeroshot_base.py": "866dbf11a7873e4bd6458ed1f00a0ba5f318cc593773ca3aaf1fd77b75c6dd55",
+    "src/metrics/metrics.py": "40076e25079add322b37036d5d2a56603d3209fd8f6b402f263f607c92d348be",
+    "src/utils/stitcher.py": "c2036b5c9d480f803a0919e8fd2a965d8313b988ffc493d694d24f28b62c3c97",
+    "src/utils/ema.py": "ff07dc87fee64be7fc8f498a68246cab922e72eb95d0f2487d96c7f29ec2279c",
+    "src/samplers/trial_sampler.py": "0d71b83a08faf877570cc0f5628ac691de06d8ac33691dc59d72854041473540",
+    "src/datasets/ibl_benchmark/zs_behavior_rid_split.py": "c528f239aa4bb9b381069c7247559c81aa49c731b4f71805e30f2c6ba06534db"
+  },
+  "reference_decoder_class_ast_sha256": "10b3e703da5d0c36aeb816804a46fef2fb22ee58312ab34c5c632d532d215994"
+}

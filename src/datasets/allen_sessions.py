@@ -119,9 +119,30 @@ class AllenRegistry:
                       "mtime_ns": st.st_mtime_ns}
             if mode == "sha256":
                 record["sha256"] = file_digest(path)
+            cache = self.spec(dataset_id).get("stimulus_epochs_cache")
+            if cache:
+                sidecar = Path(cache) / f"{session}.json"
+                record["stimulus_epochs_sidecar_sha256"] = file_digest(sidecar)
             files.append(record)
         return {"dataset_id": dataset_id, "spec": self.spec(dataset_id),
                 "fingerprint_mode": mode, "files": files}
+
+    def stimulus_epochs(self, source, spec, session_id):
+        """Read native epochs or a verified sidecar without modifying shared data."""
+        if "stimulus_epochs" in source:
+            return source["stimulus_epochs"]
+        cache = spec.get("stimulus_epochs_cache")
+        if not cache:
+            raise ValueError(f"Missing stimulus_epochs for session {session_id}; provide verified metadata")
+        from .allen_metadata import local_stimulus_digest, validate_epochs
+        record = json.loads((Path(cache) / f"{session_id}.json").read_text())
+        if (str(record["session_id"]) != str(session_id)
+                or text(source["session"].attrs["id"]) != str(session_id)
+                or record["local_stimulus_sha256"] != local_stimulus_digest(source)):
+            raise ValueError(f"Stimulus sidecar does not match source session {session_id}")
+        validate_epochs(record["epochs"])
+        return {key: np.array([row[key] for row in record["epochs"]])
+                for key in ("start", "end", "type")}
 
     def describe(self, dataset_id, session_id):
         spec = self.spec(dataset_id)
@@ -173,7 +194,7 @@ class AllenRegistry:
                 if (not isinstance(stimulus_types, list) or not stimulus_types
                         or any(not isinstance(value, str) or not value for value in stimulus_types)):
                     raise ValueError("stimulus_types must be a nonempty list of stimulus labels")
-                epochs = f["stimulus_epochs"]
+                epochs = self.stimulus_epochs(f, spec, session_id)
                 stimulus_intervals = [(float(a), float(b))
                                       for a, b, label in zip(epochs["start"][:], epochs["end"][:], epochs["type"][:])
                                       if text(label) in stimulus_types]
@@ -203,7 +224,7 @@ class AllenRegistry:
                             raise ValueError("Conflicting optotagging timing and stimulus-end fallback")
                         # Allen tagging follows visual stimulation. For explicitly listed
                         # sessions without timings, discard the uncertain recording tail.
-                        stimulus_ends = f["stimulus_epochs/end"][:]
+                        stimulus_ends = self.stimulus_epochs(f, spec, session_id)["end"][:]
                         if not len(stimulus_ends) or not np.isfinite(stimulus_ends).all():
                             raise ValueError("Missing finite stimulus end for optotagging exclusion")
                         cutoff = float(stimulus_ends.max())

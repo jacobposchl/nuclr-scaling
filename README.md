@@ -4,7 +4,10 @@ This project starts with a port of Zen's NuCLR pretraining implementation.
 The project includes a mixed-Allen data scaffold and an artifact workflow for
 checkpoint registration, embedding collections, and reusable analyses. See
 [Collections and analyses](docs/COLLECTIONS.md) for dataset choices and usage.
-The all-session pretraining preset uses the local visual-area derivatives of all
+IBL behavioral decoding is configured separately; see
+[ZEN decoding](docs/ZEN_DECODING.md) for the reference splits, embedding-source
+presets, and reward-pilot validation results.
+The all-session pretraining presets select all
 103 Visual Behavior 2022 sessions and 58 Visual Coding 2019 sessions, with no
 subjects held out. A diagnostic mixed-Allen
 GPU training epoch and a batch-size benchmark have run; scientific scaling
@@ -39,6 +42,144 @@ with Zen configs and checkpoint dictionaries. This project does not import code
 from the original checkout during normal use.
 
 ## Setup and commands for later use
+
+### PARCC cluster setup and pretraining variants
+
+Use this checkout's Python 3.12 `.venv` on PARCC. The `*_parcc` presets use the
+shared lab data directly; they do not depend on the workstation's `/home` paths
+or the Zen environment. `requirements-parcc.lock` records the installed versions
+and resolved Git dependency commits. Recreate that environment with Python 3.12
+and `uv pip install --python .venv/bin/python -r requirements-parcc.lock`, inside
+an existing allocation. The selected sources are:
+
+- Behavior: `/vast/projects/dyer1/lab/shared/neural_data/allen_visual_behavior_neuropixels_2022/processed` (103 sessions).
+- Coding: `/vast/projects/dyer1/lab/shared/neural_data/allen_visual_coding_neuropixels_2019` (58 sessions).
+- IBL: `/vast/projects/dyer1/lab/shared/ibl-benchmark/data/processed/v0.1.0/selected_units/ibl_brain_wide_bench_2026` (452 sessions across the supplied pretrain/eval folders).
+
+IBL uses the upstream `selected_units` release, matching the imported joint
+experiment; the separate `all_units` release is a different population. Allen
+keeps all units in the shared source files. Shared HDF5 files are read-only.
+The cluster registry supplies verified stimulus-epoch sidecars where Coding lacks
+native metadata. Their hashes enter dataset provenance, and each training run
+copies the used sidecars alongside its frozen registry and session manifest.
+
+| Config | Pretraining sessions |
+| --- | --- |
+| `train_nuclr_behavior_parcc` | All 103 Behavior |
+| `train_nuclr_coding_parcc` | All 58 Coding |
+| `train_nuclr_ibl_parcc` | All 452 IBL |
+| `train_nuclr_allen_parcc` | All 161 Allen |
+| `train_nuclr_allen_ibl_parcc` | All 613 combined |
+
+These presets share the imported joint setup: 10 epochs, checkpoint every epoch
+plus `last.pt`, 20-second windows, duration-based sampling, no subject holdout,
+and no automatic embedding extraction. Following the requested batch settings,
+the PARCC presets use effective batch 84/micro-batch 6 (14 accumulation passes on one GPU).
+They use 28 persistent data-loader workers and pinned host memory for the full
+B200 allocation's 28 logical CPUs and 224 GB RAM. The launcher limits CPU math
+libraries to one thread per process. For MIG allocations, override `num_workers`
+to match the smaller CPU budget. These workers share the CPUs with the training
+process; using all 28 does not establish that this is the fastest worker count.
+The imported joint preset retains its original effective batch 81. The old
+Allen-only preset with 300 samples per recording is a separate sampling policy.
+Equal epoch counts across these variants mean different amounts of training;
+match sample/update budgets separately when testing scaling scientifically.
+
+The launcher detects whether an **existing running** allocation is full B200,
+MIG 90, or MIG 45, and selects its matching CPU count. It does not allocate a node.
+Each run requires a fresh output directory. For example:
+
+```bash
+bash scripts/launch_existing_allen_gpu.sh EXISTING_JOB_ID runs/unique-variant \
+  --config train_nuclr_allen_ibl_parcc \
+  --override batch_size=84 --override micro_batch_size=6
+```
+
+These are the requested starting settings. The first full production epoch with
+28 workers took 36.0 minutes. Earlier two- and eight-worker diagnostics are
+historical comparisons; learning quality across batch settings has not been
+compared.
+See the November 22 results in [validation notes](docs/VALIDATION.md). Repeated
+`--override` arguments also select seeds, epoch budgets, or checkpoint cadence.
+For the earlier 50-epoch/save-every-10 plan, additionally pass
+`--override num_epochs=50 --override ckpt.every_n_epochs=10`; `last.pt` still
+updates after every completed epoch. Resume uses the run's saved settings.
+
+Optional kernel fusion is available with `--override compile_kernels=true`, or
+the `train_nuclr_allen_ibl_parcc_50epochs_compiled` full-B200 preset (50 epochs,
+checkpoints every five epochs, micro-batch 21/effective batch 84). It compiles feed-forward and
+rotary operations while keeping attention and loss control flow eager. Parameter
+names remain compatible with existing checkpoints. Compiler startup is excluded
+from the benchmark below; compiled dropout consumes random numbers differently,
+so switching execution modes does not preserve a bitwise training trajectory.
+
+For a fresh 30-epoch run with the same optimized settings and five-epoch
+checkpoint cadence, use `--config train_nuclr_allen_ibl_parcc_30epochs_compiled`.
+Its learning-rate schedule spans 30 epochs; it does not resume the older
+50-epoch schedule.
+
+The B200 sweep tested micro-batches 6, 7, 12, 14, 21, 28, 42 and 84 at effective
+batch 84 with eager and compiled kernels. Sizes through 21 passed the largest
+population stress test; 28, 42 and 84 ran out of memory. Longer comparisons use
+real loading with 28 workers, identical windows and augmentations, and repeated
+passes. See the [full results and measurement limits](docs/VALIDATION.md).
+The final warmup-excluded comparison measured 121.2 pairs/s at compiled micro-21
+versus 86.8 at eager micro-6: about 40% higher throughput and an estimated
+24.7 minutes per full joint epoch (20.5 hours for 50, excluding run overhead).
+This is a sampled throughput estimate, not a completed optimized training run.
+The November 22 run retains its saved execution settings and checkpoints. The
+November 23 optimized run uses the separate 30-epoch preset.
+
+Validate paths/environment first, then calibrate in that same allocation:
+
+```bash
+bash scripts/run_existing_gpu.sh EXISTING_JOB_ID .venv/bin/python \
+  scripts/validate_parcc_setup.py --output .validation-output/parcc-preflight.json
+bash scripts/run_existing_gpu.sh EXISTING_JOB_ID .venv/bin/python \
+  scripts/benchmark_pretraining_batches.py --output .validation-output/unique-batch-calibration
+```
+
+The calibration uses fixed duration-sampled windows and augmentations across
+candidates, the production accumulation loop, a warmup pass, repeated timings,
+and a separate maximum-population memory stress test. It discards all weights.
+Its short warm-cache throughput measurements do not establish convergence or
+guarantee full-epoch throughput. For embedding extraction on PARCC, pass
+`--registry configs/registries/parcc_allen_full_non_opto_ibl.json` to the artifact
+CLI, or use the registry frozen in the corresponding run.
+
+### Probe-balanced joint pretraining
+
+`train_nuclr_allen_ibl_parcc_probe_balanced_30epochs` trains standard NuCLR
+(256-dimensional embeddings) from scratch for 30 epochs on the same 613 sessions.
+Each training pair contains one probe insertion. Across 179,306 pairs per epoch,
+each eligible probe receives either floor(N/P) or ceil(N/P) samples; the extra
+samples are assigned randomly each epoch. Recording duration and neuron count
+do not determine probe sampling frequency. Temporal starts are sampled uniformly
+over valid starts within that probe's recording, respecting gaps and optotagging
+exclusions. Views remain 20 seconds long with start times at most 120 seconds apart.
+
+The loss averages within each probe pair, then weights valid probe pairs equally,
+including across gradient accumulation and the final partial batch. Unit dropout
+retains 50–100% with a minimum of two neurons; disjoint dropout draws are retried
+on the same temporal windows until the views share a neuron. This prevents small
+probes from losing more training samples. Source probes with fewer than two
+neurons or no complete temporal window are explicitly excluded in provenance.
+
+The run uses effective batch 84, micro-batch 21, BF16, compiled kernels, and 28
+workers. Checkpoints are saved every five epochs and `last.pt` after every epoch.
+The epoch pair budget matches the duration-based baseline, but a pair now contains
+one probe rather than every probe in a session, so neuron exposure is different.
+The figure's 609 VB, 332 VC, and 679 IBL probes imply approximately 38%, 20%, and 42%
+of samples; dataset shares are not forced to one third.
+
+`scripts/queue_probe_balanced_pretraining.sh` waits for a specified existing
+Slurm step and its successful completion marker, then requests an exclusive step
+in that same allocation. Its frozen source snapshot runs regression tests and a
+real-data GPU preflight before launching training. It never creates an allocation
+and stops if the supplied allocation expires or validation fails. Queue state,
+tests, validation, and training logs are kept alongside its `plan.json`.
+
+### Installation on other machines
 
 Use Python 3.11+ (the local `.venv` uses Python 3.12) and a CUDA environment
 compatible with the PyTorch 2.10 attention
@@ -176,17 +317,20 @@ exactly 300 samples per epoch, drawn without replacement from its available
 jittered 20-second windows. Windows are redrawn each epoch. The final partial
 batch is retained: 48,300 samples produce 6,038 optimizer updates per epoch.
 This balances recordings; datasets with more recordings still contribute more
-samples. Checkpoints retain epoch 10; `last.pt` is atomically replaced after every
+samples. Checkpoints retain every completed epoch; `last.pt` is atomically replaced after every
 completed epoch and includes the model, loss projector, optimizer, and scheduler.
 
-Run from the repository root using an **existing** compatible GPU allocation:
+For matched duration-based comparisons on PARCC, use the separate cluster preset
+below instead of the recording-quota preset described above. Run from the
+repository root using an **existing** compatible GPU allocation:
 
 ```bash
-bash scripts/launch_existing_allen_gpu.sh EXISTING_JOB_ID runs/unique-run-name
+bash scripts/launch_existing_allen_gpu.sh EXISTING_JOB_ID runs/unique-run-name \
+  --config train_nuclr_allen_parcc
 ```
 
-The launcher does not request an allocation. It currently targets the B200 MIG
-45 GB partition and uses this repository's `.venv`; `NUCLR_PYTHON` can override
+The launcher does not request an allocation. It detects the supplied B200/MIG
+partition and uses this repository's `.venv`; `NUCLR_PYTHON` can override
 the interpreter. The runner freezes the session manifest and registry, saves a resolved
 configuration, and records `status.json`, `steps.jsonl`, and `epochs.jsonl` in
 the run directory. Keep the controller alive or detach it from the terminal.
@@ -268,6 +412,14 @@ embedding extraction and external W&B logging. Creating the config does not
 launch training.
 
 ### Rate-separated experiment
+
+On PARCC's full B200, `train_nuclr_allen_ibl_parcc_rate_separated_30epochs`
+uses the same 613-session cohort and execution settings as the completed baseline:
+30 fresh epochs, micro-batch 21, effective batch 84, 28 workers, BF16 and compiled
+kernels. It keeps the upstream rate-loss weights and saves periodic checkpoints
+every five epochs, plus `last.pt` every epoch. The correlation penalty is evaluated
+within each micro-batch of 21 window pairs; accumulation does not pool correlations
+over the effective batch of 84.
 
 `train_nuclr_allen_ibl_rate_separated` starts a fresh 10-epoch run with the same
 three-dataset full non-optotagging sampling, effective batch 81, and micro-batch 3.

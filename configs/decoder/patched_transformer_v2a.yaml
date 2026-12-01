@@ -1,0 +1,11 @@
+_target_: src.models.decoders.patched_transformer_v2a.PatchedTransformerV2a
+dim: 256
+num_heads: 4
+rot_ratio: 0.5
+bin_size: 0.02
+patch_size: 0.2
+enc_layers: 8
+dec_layers: 4
+lin_dropout: 0.1
+rot_tmin: 0.02
+rotate_value: true

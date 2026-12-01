@@ -1,0 +1,6 @@
+# Original shared embedding cache used by the three reference W&B runs.
+_target_: src.models.unit_encoders.emb_table.EmbTable
+embs_path: /vast/projects/dyer1/lab/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt
+ctx_duration: 20.0
+# Legacy ZEN silently used zero for absent IDs. Coverage is recorded in this port.
+missing_policy: zero

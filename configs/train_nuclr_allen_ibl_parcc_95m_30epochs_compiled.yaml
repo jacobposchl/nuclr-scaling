@@ -1,0 +1,14 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_42m_30epochs_compiled
+  - _self_
+
+# Same original sampling as the 42M run, with width increased to 768.
+# 94,518,528 encoder parameters; 95,701,248 including the projector.
+model:
+  dim: 768
+  self_heads: 12
+batch_size: 84
+micro_batch_size: 4
+num_epochs: 30
+wandb:
+  name: allen-ibl-parcc-95m-30epochs-batch84-compiled

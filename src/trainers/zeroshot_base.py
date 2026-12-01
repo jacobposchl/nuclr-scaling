@@ -1,0 +1,501 @@
+# Ported from the lab ZEN implementation; see docs/ZEN_DECODING.md.
+from typing import Literal
+from pathlib import Path
+import json
+import math
+import time
+
+from omegaconf import OmegaConf
+from src.decoding.protocol import split_manifest
+
+from hydra.utils import instantiate
+import numpy as np
+import matplotlib.pyplot as plt
+import torch
+import torch.multiprocessing as mp
+from torch.utils.data import DataLoader
+from torch import Tensor
+
+import wandb
+
+from src.metrics.metrics import METRIC_DICT, LOSS_DICT
+from src.utils.stitcher import BehaviorStitcher
+from src.samplers import DistributedSamplerWrapper
+from src.samplers.trial_sampler import TrialSampler
+from src.utils.util import (
+    Precision,
+    move_to_device,
+)
+from src.trainers.base import Trainer
+from src.datasets.behavior_wrapper import BehaviorDatasetWrapper
+from src.decoding.behavior_wrapper import ZenBehaviorDatasetWrapper
+
+# using hydra's instantiate as it allows instantiation from classmethods
+# from src.utils.util import instantiate
+from src.utils.distributed import all_reduce
+from src.metrics import affine_match
+
+
+class ZeroshotBehaviorTrainer(Trainer):
+    optimizer: torch.optim.Optimizer
+    lr_scheduler: torch.optim.lr_scheduler.LRScheduler
+    # wraps the train/val/test datasets; subclasses can swap it (e.g. SPINT)
+    dataset_wrapper_cls: type[BehaviorDatasetWrapper] = ZenBehaviorDatasetWrapper
+
+    def setup(self, ckpt: dict | None):
+        # The first port deliberately supports one GPU. Do not silently use the
+        # reference evaluator's distributed concatenation with empty local shards.
+        if self.world_size != 1:
+            raise ValueError("ZEN IBL currently requires one visible GPU")
+        if self.cfg.finetune_rid is not None:
+            raise ValueError("Use the fixed ZEN split; finetuning is a separate protocol")
+        if self.cfg.unit_encoder_train.enable:
+            raise ValueError("This comparison requires frozen unit embeddings")
+        if self.cfg.dataset.recording_level_qc != "behavior":
+            raise ValueError("ZEN behavioral decoding requires recording_level_qc=behavior")
+        if self.cfg.dataset.get("split_pretrain_across_trials", False):
+            raise ValueError("ZEN uses disjoint recording splits, not pretrain trial splits")
+        if self.cfg.dataset.pretrain_subject_factor is not None or self.cfg.dataset.train_trial_factor is not None:
+            raise ValueError("Reference ZEN decoding uses all recordings/trials in each split")
+        if not 0 <= self.cfg.lr.rise < self.cfg.num_epochs:
+            raise ValueError("lr.rise must be >= 0 and less than num_epochs")
+        self.protocol = split_manifest(self.cfg.data_root)
+        self.protocol["data_schema"] = self.cfg.dataset.get("schema", "zen")
+        self.protocol["evaluation_domain"] = "ts1_test_domain" if self.protocol["data_schema"] == "bwb_v0.1.0" else "test_domain"
+        if ckpt is not None and self.cfg.ckpt.resume:
+            if ckpt.get("decoder_protocol") != self.protocol:
+                raise ValueError("Decoder data root or split protocol changed on resume")
+            previous_cfg = OmegaConf.to_container(OmegaConf.create(ckpt["cfg"]), resolve=True)
+            current_cfg = OmegaConf.to_container(self.cfg, resolve=True)
+            for key in ("dataset", "unit_encoder", "decoder", "data_root", "seed", "batch_size", "lr", "num_epochs"):
+                old = previous_cfg[key]
+                new = current_cfg[key]
+                if old != new:
+                    raise ValueError(f"Cannot change {key} while resuming a decoder run")
+        self._early_stopping_dict = dict(ckpt.get("early_stopping", {})) if ckpt is not None and self.cfg.ckpt.resume else {}
+        if not self._early_stopping_dict:
+            self._early_stopping_dict.update(best_val_metric=float("-inf"), best_test_metric=float("nan"), best_epoch=-1)
+        self.add_checkpoint_items(early_stopping=self._early_stopping_dict)
+        self.precision = Precision(self.cfg.precision)
+        self.setup_train_loader()
+        self.setup_val_loader()
+        self.setup_test_loader()
+
+    def train(self):
+        # Save after evaluation so resumption restores the selected epoch and
+        # patience counter. The pretraining trainer's lifecycle is untouched.
+        if self.cfg.get("eval_only", False):
+            if self.cfg.ckpt.load_from is None or not self.cfg.ckpt.resume:
+                raise ValueError("eval_only requires a checkpoint and ckpt.resume=true")
+            self.epoch -= 1  # _load_ckpt advances to the next training epoch.
+            self.set_model_mode("eval")
+            result = {"checkpoint": self.cfg.ckpt.load_from, "epoch": self.epoch + 1,
+                      "uses_ema": self.cfg.model_ema.enable, "dropout_enabled": False}
+            for split in ("val", "test"):
+                if split == "test" and not self.cfg.test.enable:
+                    continue
+                primary, metrics = self.inference_epoch(getattr(self, f"{split}_loader"), split)
+                result[split] = {"primary": primary, "metrics": metrics}
+            (self.result_dir / "evaluation.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+            self.push_logs()
+            self.logger.wandb_run.finish()
+            return result
+        if self.cfg.val.first:
+            self.val_epoch()
+        end_epoch = self.cfg.num_epochs
+        limit = self.cfg.get("stop_after_epochs")
+        if limit is not None:
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+                raise ValueError("stop_after_epochs must be a positive integer or null")
+            end_epoch = min(end_epoch, self.epoch + limit)
+        for epoch in range(self.epoch, end_epoch):
+            self.epoch = epoch
+            self.logger.info(f"Decoder epoch {epoch + 1}/{self.cfg.num_epochs}")
+            started = time.perf_counter()
+            self.train_epoch()
+            trained = time.perf_counter()
+            stop = False
+            if epoch % self.cfg.val.every_n_epochs == 0 or epoch == end_epoch - 1:
+                stop = self.val_epoch()
+            evaluated = time.perf_counter()
+            self._save_checkpoint()
+            self._save_last_checkpoint()
+            if self.rank == 0:
+                timing = {"epoch": epoch + 1, "train_seconds": trained - started,
+                          "evaluation_seconds": evaluated - trained,
+                          "checkpoint_seconds": time.perf_counter() - evaluated,
+                          "total_seconds": time.perf_counter() - started}
+                (self.result_dir / f"timing_epoch_{epoch + 1:03d}.json").write_text(json.dumps(timing, indent=2) + "\n")
+                self.logger.info(f"Epoch timing: {timing}")
+            if stop:
+                self.logger.info(f"Early stopping after epoch {epoch + 1}")
+                break
+        self.logger.wandb_run.finish()
+        return dict(self._early_stopping_dict)
+
+    def _setup_ckpt(self):
+        super()._setup_ckpt()
+        if self.rank == 0:
+            self.result_dir = Path(self.cfg.results_dir) / self.logger.run_id
+            self.result_dir.mkdir(parents=True, exist_ok=True)
+            OmegaConf.save(self.cfg, self.result_dir / "config.yaml", resolve=True)
+            (self.result_dir / "protocol.json").write_text(json.dumps(self.protocol, indent=2) + "\n")
+            (self.result_dir / "embeddings.json").write_text(json.dumps(self.unit_encoder.provenance, indent=2) + "\n")
+            (self.result_dir / "checkpoints.json").write_text(json.dumps({
+                "directory": str(self.ckpt_dir) if self.ckpt_dir is not None else None,
+                "selection": "best.pt is selected by mean validation metric; use ema_decoder_state_dict when EMA is enabled",
+            }, indent=2) + "\n")
+
+    def forward(self, X, Y) -> Tensor | tuple[Tensor, Tensor]:
+        """
+        Return:
+            A single tensor if it's just the predictions
+            A tuple of 2 tensors: (prediction, extra_loss) if you want to include an extra loss term
+        """
+        raise NotImplementedError()
+
+    def set_model_mode(self, mode: Literal["train", "eval"]):
+        raise NotImplementedError()
+
+    def grad_clip(self):
+        return
+
+    def train_epoch(self):
+        self.set_model_mode("train")
+        self.train_loader.sampler.set_epoch(self.epoch)  # type: ignore
+
+        loss_name = self.train_dataset.loss_name
+        loss_fn = LOSS_DICT[loss_name]
+
+        completed_batches = 0
+        started = time.perf_counter()
+        cadence = self.cfg.get("progress_every_n_batches", 10)
+        if not isinstance(cadence, int) or cadence <= 0:
+            raise ValueError("progress_every_n_batches must be a positive integer")
+        for batch in self.logger.get_pbar(self.train_loader, "Train"):
+            if batch is None:
+                continue
+            X, Y = batch
+            self.optimizer.zero_grad()
+            X, Y = move_to_device((X, Y), self.device)
+
+            with torch.autocast(device_type="cuda", dtype=self.precision.dtype):
+                res = self.forward(X, Y)
+                pred, extra_loss = (res, None) if isinstance(res, Tensor) else res
+
+                loss = loss_fn(pred, Y["values"])
+                assert loss.isfinite().all(), "Loss is not finite"
+
+                if extra_loss is not None:
+                    assert extra_loss.isfinite().all(), "Extra loss is not finite"
+                    loss = loss + extra_loss
+
+                loss = all_reduce(loss)
+
+            self.logger.log("train/loss", loss.item(), pbar=True)
+            self.log_lr()
+
+            loss.backward()
+            self.grad_clip()
+            self.optimizer.step()
+            self.lr_scheduler.step()
+            self.log_grad_stats()
+            self.push_logs()
+
+            self.train_step += 1
+            completed_batches += 1
+            if self.rank == 0 and (completed_batches == 1 or completed_batches % cadence == 0):
+                progress = {"phase": "train", "epoch": self.epoch + 1,
+                            "completed_batches": completed_batches,
+                            "total_batches": len(self.train_loader),
+                            "elapsed_seconds": time.perf_counter() - started,
+                            "loss": loss.item()}
+                temporary = self.result_dir / "progress.tmp"
+                temporary.write_text(json.dumps(progress, indent=2) + "\n")
+                temporary.replace(self.result_dir / "progress.json")
+                self.logger.info(f"Train progress: {progress}")
+        if not completed_batches:
+            raise ValueError("No valid training samples survived the context/QC filters")
+
+    @torch.no_grad()
+    def val_epoch(self):
+        if self.cfg.debug == "train":
+            return
+
+        self.set_model_mode("eval")
+        prim_val_metric, val_metrics = self.inference_epoch(self.val_loader, "val")
+        if self.cfg.test.enable:
+            prim_test_metric, test_metrics = self.inference_epoch(
+                self.test_loader, "test"
+            )
+        else:
+            prim_test_metric = float("nan")
+            test_metrics = {}
+        self.push_logs()
+
+        metrics = val_metrics | test_metrics
+        early_stop = self.should_early_stop(prim_val_metric, prim_test_metric, metrics)
+        return early_stop
+
+    def should_early_stop(self, val_metric: float, test_metric: float, others=None) -> bool:
+        if not math.isfinite(val_metric):
+            raise ValueError("Nonfinite mean validation metric; refusing checkpoint selection")
+        if val_metric >= self._early_stopping_dict["best_val_metric"]:
+            self._early_stopping_dict.update(
+                best_val_metric=val_metric, best_test_metric=test_metric,
+                best_epoch=self.epoch, **(others or {}),
+            )
+            self._save_best_checkpoint()
+            if self.rank == 0:
+                # Epoch labels in local artifacts are one-based, matching files.
+                result = {**self._early_stopping_dict, "best_epoch_1based": self.epoch + 1}
+                result = {key: value if not isinstance(value, float) or math.isfinite(value) else None
+                          for key, value in result.items()}
+                (self.result_dir / "best.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+        self.logger.log_dict({f"early_stop/{k}": v for k, v in self._early_stopping_dict.items()})
+        self.push_logs()
+        if not self.cfg.early_stopping.enable or self.cfg.early_stopping.patience is None:
+            return False
+        minimum = self.cfg.early_stopping.min_epochs
+        if minimum is not None and self.epoch < minimum:
+            return False
+        return self.epoch >= self._early_stopping_dict["best_epoch"] + self.cfg.early_stopping.patience
+
+    @torch.no_grad()
+    def inference_epoch(
+        self, loader, name: str, plot_every: int | None = 1
+    ) -> tuple[float, dict]:
+        """
+        Args:
+            loader: the dataloader
+            name: name used as a prefix for logging
+            plot_every: plot every n-th recording's predictions in the logs
+        Returns:
+            the main metric
+        """
+
+        plot_every = self.cfg.get("plot_every", None)
+        started = time.perf_counter()
+        intervals = loader.dataset.get_sampling_intervals()
+        stitchers = {rid: BehaviorStitcher() for rid, domain in intervals.items() if len(domain)}
+        if not stitchers:
+            raise ValueError(f"No eligible behavior intervals for {name}")
+
+        for batch in self.logger.get_pbar(loader, name):
+            if batch is None:
+                continue
+            X, Y = batch
+            X: dict = move_to_device(X, self.device)
+            Y: dict = move_to_device(Y, self.device)
+
+            with torch.autocast(device_type="cuda", dtype=self.precision.dtype):
+                res = self.forward(X, Y)
+                pred, _extra_loss = (res, None) if isinstance(res, Tensor) else res
+
+                start_ptr = 0
+                for i, rid in enumerate(Y["session_id"]):
+                    end_ptr = start_ptr + Y["seqlen"][i]
+                    stitchers[rid].update(
+                        preds=pred[start_ptr:end_ptr],
+                        targets=Y["values"][start_ptr:end_ptr],
+                        timestamps=Y["ts"][start_ptr:end_ptr] + Y["absolute_time"][i],
+                    )
+                    start_ptr = end_ptr
+
+        plt.close()
+
+        self.barrier()
+
+        metric_names = loader.dataset.metric_names
+        primary_metric_name = metric_names[0]
+
+        # Aggregate and log
+        dicts = {x: {} for x in metric_names}
+        rids = sorted(list(stitchers.keys()))
+        for i, rid in enumerate(rids):
+            stitcher = stitchers[rid]
+            if not stitcher.pred_cache:
+                raise ValueError(f"No valid predictions for {name} recording {rid}")
+            pred, target = stitcher.compute()
+            pred, target = pred.float(), target.float()
+            pred_matched = affine_match(pred, target)
+
+            for metric_name in metric_names:
+                metric_fn = METRIC_DICT[metric_name]
+                value = metric_fn(pred, target).item()
+                if not math.isfinite(value):
+                    raise ValueError(f"Nonfinite {metric_name} for {name} recording {rid}")
+                dicts[metric_name][rid] = value
+
+            if self.rank == 0 and plot_every is not None:
+                if i % plot_every == 0:
+                    fig, ax = plt.subplots(figsize=(5, 4))
+                    ax.plot(target[50 * 0 : 50 * 5].cpu().float())
+                    ax.plot(pred[50 * 0 : 50 * 5].cpu().float())
+                    self.logger.log(f"{name}_plots/{rid}", wandb.Image(fig))
+                    plt.close()
+
+                    fig, ax = plt.subplots(figsize=(5, 4))
+                    ax.plot(target[50 * 0 : 50 * 5].cpu().float())
+                    ax.plot(pred_matched[50 * 0 : 50 * 5].cpu().float())
+                    self.logger.log(f"{name}_matched_plots/{rid}", wandb.Image(fig))
+                    plt.close()
+
+        means = {
+            f"{name}/avg_{metric}": np.array(list(dicts[metric].values())).mean()
+            for metric in dicts.keys()
+        }
+        medians = {
+            f"{name}/median_{metric}": np.median(np.array(list(dicts[metric].values())))
+            for metric in dicts.keys()
+        }
+        full = {
+            f"{name}_all_sess/{mname}/{rid}": v
+            for mname in dicts.keys()
+            for rid, v in dicts[mname].items()
+        }
+        self.logger.log_dict(means)
+        self.logger.log_dict(medians)
+        self.logger.log_dict(full)
+
+        if self.rank == 0:
+            result = {"epoch": self.epoch + 1, "split": name, "per_recording": dicts,
+                      "means": means, "medians": medians,
+                      "elapsed_seconds": time.perf_counter() - started,
+                      "excluded_recordings_without_behavior_intervals": sorted(
+                          set(loader.dataset.recording_ids) - stitchers.keys())}
+            (self.result_dir / f"{name}_epoch_{self.epoch + 1:03d}.json").write_text(
+                json.dumps(result, indent=2, allow_nan=False) + "\n")
+
+        all_metrics = means | medians
+        return all_metrics[f"{name}/avg_{primary_metric_name}"], all_metrics
+
+    def setup_train_loader(self):
+        regime = "pretrain"
+        recording_ids = None
+        if self.cfg.finetune_rid is not None:
+            regime = "eval"
+            recording_ids = [self.cfg.finetune_rid]
+
+        base_ds = instantiate(
+            self.cfg.dataset,
+            root=self.cfg.data_root,
+            regime=regime,
+            recording_ids=recording_ids,
+            split="train",
+            transform=instantiate(self.cfg.train_transform),
+        )
+        ds = self.dataset_wrapper_cls(base_ds, allow_none_sample=True)
+
+        sampler = DistributedSamplerWrapper(
+            sampler=TrialSampler(
+                sampling_intervals=ds.get_sampling_intervals(),
+                seed=self.cfg.seed,
+                shuffle=True,
+            ),
+            drop_last=True,
+        )
+        sampler.set_epoch(self.epoch)
+
+        multi_wrkrs = self.cfg.num_workers > 0
+        loader = DataLoader(
+            dataset=ds,
+            sampler=sampler,
+            collate_fn=ds.collate_fn,
+            batch_size=self.cfg.batch_size // self.world_size,
+            num_workers=self.cfg.num_workers,
+            multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
+            persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
+            pin_memory=self.cfg.pin_memory,
+            drop_last=True,
+        )
+
+        self.logger.info(
+            f"Train: {len(ds.recording_ids)} sessions"
+            f", {len(ds.get_unit_ids())} units"
+            f", {len(loader)} batches/epoch"
+        )
+
+        if not len(loader):
+            raise ValueError("No full training batches; reduce batch_size or inspect behavior intervals")
+        self.train_dataset = ds
+        self.train_loader = loader
+
+    def setup_val_loader(self):
+        regime = "pretrain"
+        recording_ids = None
+        if self.cfg.finetune_rid is not None:
+            regime = "eval"
+            recording_ids = [self.cfg.finetune_rid]
+
+        base_ds = instantiate(
+            self.cfg.dataset,
+            root=self.cfg.data_root,
+            regime=regime,
+            recording_ids=recording_ids,
+            split="val",
+            transform=instantiate(self.cfg.eval_transform),
+        )
+        ds = self.dataset_wrapper_cls(base_ds, allow_none_sample=True)
+
+        sampler = DistributedSamplerWrapper(TrialSampler(ds.get_sampling_intervals()))
+
+        multi_wrkrs = self.cfg.num_workers > 0
+        loader = DataLoader(
+            dataset=ds,
+            sampler=sampler,
+            collate_fn=ds.collate_fn,
+            batch_size=self.cfg.batch_size // self.world_size,
+            num_workers=self.cfg.num_workers,
+            multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
+            persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
+            pin_memory=self.cfg.pin_memory,
+            drop_last=False,
+        )
+
+        self.logger.info(
+            f"Val: {len(ds.recording_ids)} sessions"
+            f", {len(ds.get_unit_ids())} units"
+            f", {len(loader)} batches/epoch"
+        )
+
+        self.val_dataset = ds
+        self.val_loader = loader
+
+    def setup_test_loader(self):
+        recording_ids = None
+        if self.cfg.finetune_rid is not None:
+            recording_ids = [self.cfg.finetune_rid]
+
+        base_ds = instantiate(
+            self.cfg.dataset,
+            root=self.cfg.data_root,
+            regime="eval",
+            recording_ids=recording_ids,
+            split="test",
+            transform=instantiate(self.cfg.eval_transform),
+        )
+        ds = self.dataset_wrapper_cls(base_ds)
+        sampler = DistributedSamplerWrapper(TrialSampler(ds.get_sampling_intervals()))
+
+        multi_wrkrs = self.cfg.num_workers > 0
+        loader = DataLoader(
+            dataset=ds,
+            sampler=sampler,
+            collate_fn=ds.collate_fn,
+            batch_size=self.cfg.batch_size // self.world_size,
+            num_workers=self.cfg.num_workers,
+            multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
+            persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
+            pin_memory=self.cfg.pin_memory,
+            drop_last=False,
+        )
+
+        self.logger.info(
+            f"Test: {len(ds.recording_ids)} sessions"
+            f", {len(ds.get_unit_ids())} units"
+            f", {len(loader)} batches/epoch"
+        )
+
+        self.test_dataset = ds
+        self.test_loader = loader

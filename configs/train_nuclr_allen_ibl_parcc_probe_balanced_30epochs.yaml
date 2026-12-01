@@ -1,0 +1,30 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_30epochs_compiled
+  - _self_
+
+# Standard 256-dimensional NuCLR, all 613 sessions, no dataset reweighting.
+trainer:
+  _target_: src.trainers.probe_balanced_pretrainer.ProbeBalancedPreTrainer
+dataset:
+  _target_: src.datasets.probe_balanced.ProbeBalancedDataset
+  window_length: ${views.duration}
+loss:
+  weighting: equal_probe
+samples_per_recording: null
+# Preserve the prior epoch's pair budget; pairs now contain one probe each.
+# Thus optimizer-update counts remain comparable, but neuron exposure changes.
+samples_per_epoch: 179306
+num_epochs: 30
+batch_size: 84
+micro_batch_size: 21
+train_transform:
+  transforms:
+    - _target_: src.datasets.probe_balanced.ProbeUnitDropout
+      min_units: 0.5
+ckpt:
+  load_from: null
+  resume: false
+  every_n_epochs: 5
+  save_last: true
+wandb:
+  name: allen-ibl-parcc-probe-balanced-30epochs-batch84

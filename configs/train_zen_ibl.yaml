@@ -1,0 +1,95 @@
+# ZEN IBL decoder protocol from the three final_may01 reference W&B runs.
+defaults:
+  - trainer: nuclr_behavior
+  - decoder: patched_transformer_v2a
+  - dataset: ibl_brain_wide_bench_2026
+  - unit_encoder: zen_nuclr_ibl_e10
+  - _self_
+
+task: whisker  # whisker, wheel_speed, reward
+data_root: ${oc.env:IBL_DATA_ROOT,/vast/projects/dyer1/lab/shared/ibl-benchmark/data/processed/v0.1.0/selected_units}
+artifact_root: artifacts
+output_dir: runs/zen-ibl/${task}/${now:%Y%m%d-%H%M%S}
+results_dir: ${output_dir}/results
+dataset:
+  task: ${task}
+  split_pretrain_across_trials: false
+  schema: bwb_v0.1.0
+
+finetune_rid: null
+unit_encoder_train:
+  enable: false
+unit_encoder_window_gap: 0.0
+unit_dropout_min_units: 0.25
+train_transform:
+  _target_: torch_brain.transforms.Compose
+  transforms:
+    - _target_: src.transforms.unit_dropout.UnitDropout
+      min_units: ${unit_dropout_min_units}
+    - _target_: src.transforms.drop_qc_neural.DropQCNeuralFailProbes
+eval_transform:
+  _target_: torch_brain.transforms.Compose
+  transforms:
+    - _target_: src.transforms.drop_qc_neural.DropQCNeuralFailProbes
+
+num_workers: 25
+pin_memory: false
+# Release each phase's workers before starting the next phase (25, not 75).
+persistent_workers: false
+precision: bf16
+seed: 42
+num_epochs: 30
+# Bound a pilot without changing the optimizer's full 30-epoch schedule.
+stop_after_epochs: null
+eval_only: false
+progress_every_n_batches: 10
+batch_size: 512
+lr:
+  peak: 5e-4
+  rise: 10
+  min_factor: 1e-3
+wd: 1e-4
+grad_clip:
+  enable: true
+  max_norm: 1.0
+val:
+  first: false
+  every_n_epochs: 1
+gradual_unfreeze:
+  epoch: null
+model_ema:
+  enable: true
+  beta: 0.999
+  elastic: false
+test:
+  enable: true
+early_stopping:
+  enable: true
+  patience: 10
+  min_epochs: null
+
+wandb:
+  mode: offline
+  project: nuclr-scaling-zen-ibl
+  name: zen-${task}
+  dir: ${output_dir}/wandb
+ckpt:
+  enable: true
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 1
+  save_last: true
+  load_from: null
+  resume: true
+  load_ema_in_decoder: false
+ddp:
+  force: false
+  master_addr: localhost
+  master_port: null
+plot_every: null
+log_weights: false
+log_grads: false
+disable_pbar: false
+debug: null
+hydra:
+  job:
+    chdir: false

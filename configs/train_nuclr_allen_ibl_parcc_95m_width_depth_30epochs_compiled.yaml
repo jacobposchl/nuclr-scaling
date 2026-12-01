@@ -1,0 +1,13 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_42m_depth_30epochs_compiled
+  - _self_
+
+# Increase width 256 -> 384 at the same 40-block depth.
+# 94,606,464 encoder parameters; 94,902,912 including the projector.
+# This approximately matches the 95,701,248-parameter width-only model.
+model:
+  dim: 384
+  self_heads: 6
+micro_batch_size: 2
+wandb:
+  name: allen-ibl-parcc-95m-width-depth-standard-30epochs-batch84-compiled

@@ -108,6 +108,40 @@ class OptotaggingIntervalsTests(unittest.TestCase):
                 second = wrapper._get_second_view(first)
                 self.assertTrue(any(a <= second.start and second.end <= b for a, b in selected))
 
+    def test_verified_sidecar_is_read_only_and_fingerprinted(self):
+        from src.datasets.allen_metadata import local_stimulus_digest
+        from src.artifacts.store import file_digest
+
+        with h5py.File(self.path, "r+") as f:
+            f.create_group("session").attrs["id"] = "1"
+            f["natural_scenes/timestamps"] = [5.]
+            f["natural_scenes/start"], f["natural_scenes/end"] = [5.], [10.]
+            digest = local_stimulus_digest(f)
+        record = dict(session_id="1", local_stimulus_sha256=digest,
+                      epochs=[dict(start=0., end=105., type="natural_scenes")])
+        sidecar = self.path.with_suffix(".json")
+        sidecar.write_text(json.dumps(record))
+        self.spec["stimulus_epochs_cache"] = str(sidecar.parent)
+        self.spec["optotagging"] = {"intervals_by_session": {},
+                                   "end_at_last_stimulus_sessions": ["1"]}
+        before = file_digest(self.path)
+        self.assertEqual(self.registry.describe("test", "1")["intervals"],
+                         [(0., 60.), (80., 105.)])
+        self.assertEqual(before, file_digest(self.path))
+        fingerprint = self.registry.fingerprint("test", ["1"])
+        record["epochs"][0]["end"] = 110.
+        sidecar.write_text(json.dumps(record))
+        self.assertNotEqual(fingerprint, self.registry.fingerprint("test", ["1"]))
+        record["local_stimulus_sha256"] = "incorrect"
+        sidecar.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.registry.describe("test", "1")
+        # Native metadata continues to work without relying on a sidecar.
+        with h5py.File(self.path, "r+") as f:
+            f["stimulus_epochs/end"] = [100.]
+        self.assertEqual(self.registry.describe("test", "1")["intervals"],
+                         [(0., 60.), (80., 100.)])
+
 
 if __name__ == "__main__":
     unittest.main()

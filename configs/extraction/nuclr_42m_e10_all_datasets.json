@@ -1,0 +1,14 @@
+{
+  "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
+  "store": "artifacts",
+  "work_directory": "artifacts/extraction_runs/nuclr-42m-e10-all-datasets",
+  "datasets": [
+    {"dataset_id": "allen_visual_behavior", "sessions": "all"},
+    {"dataset_id": "allen_visual_coding", "sessions": "all"},
+    {"dataset_id": "ibl_brain_wide_bench_2026", "sessions": "all"}
+  ],
+  "checkpoints": [
+    {"label": "NuCLR-42M-E10", "family": "NuCLR", "epoch": 10, "rate_separation": false,
+     "path": "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/2qqepo1o/epoch_10.pt"}
+  ]
+}

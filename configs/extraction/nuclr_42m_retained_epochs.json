@@ -1,0 +1,56 @@
+{
+  "registry": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/configs/registries/parcc_allen_full_non_opto_ibl.json",
+  "store": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts",
+  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/extraction_runs/nuclr-42m-retained-epochs",
+  "datasets": [
+    {
+      "dataset_id": "allen_visual_behavior",
+      "sessions": "all"
+    },
+    {
+      "dataset_id": "allen_visual_coding",
+      "sessions": "all"
+    },
+    {
+      "dataset_id": "ibl_brain_wide_bench_2026",
+      "sessions": "all"
+    }
+  ],
+  "checkpoints": [
+    {
+      "label": "NuCLR-42M-E5",
+      "family": "NuCLR",
+      "epoch": 5,
+      "rate_separation": false,
+      "path": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_5.pt"
+    },
+    {
+      "label": "NuCLR-42M-E15",
+      "family": "NuCLR",
+      "epoch": 15,
+      "rate_separation": false,
+      "path": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_15.pt"
+    },
+    {
+      "label": "NuCLR-42M-E20",
+      "family": "NuCLR",
+      "epoch": 20,
+      "rate_separation": false,
+      "path": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_20.pt"
+    },
+    {
+      "label": "NuCLR-42M-E25",
+      "family": "NuCLR",
+      "epoch": 25,
+      "rate_separation": false,
+      "path": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_25.pt"
+    },
+    {
+      "label": "NuCLR-42M-E30",
+      "family": "NuCLR",
+      "epoch": 30,
+      "rate_separation": false,
+      "path": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_30.pt"
+    }
+  ]
+}

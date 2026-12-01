@@ -13,6 +13,14 @@ are future extensions. The existing GPU training entry point remains separate.
 
 ## Dataset choices
 
+On PARCC, use `configs/registries/parcc_allen_full_non_opto_ibl.json` with
+`--registry` for inventory or extraction. It selects the shared full-population
+Allen files and IBL's `selected_units` release. Coding stimulus epochs are read
+from verified sidecars without changing shared HDF5 files. Sidecar hashes enter
+the collection identity. The workstation paths and historical derivatives
+described below should not be used as cluster defaults; see the PARCC section
+in the README for exact source paths and pretraining presets.
+
 The registry is `configs/data_registry.json`. Paths are relative to
 `/home/jposchl/data/processed`; `--root` can override this location.
 
@@ -149,6 +157,42 @@ a subset average also recomputes its rate. Legacy windows lacking these counts
 produce an unknown rate, rather than retaining a rate from different windows.
 
 ## Run commands only in an allocated CPU job
+
+For CPU extraction calibration across 32 and 64 allocated CPUs:
+
+```bash
+bash scripts/run_cpu_extraction_calibration.sh EXISTING_JOB_ID \
+  .validation-output/unique-cpu-calibration /absolute/path/to/checkpoint.pt --wait
+```
+
+This controller never requests an allocation. With `--wait` it polls only the
+supplied job until running; without it a pending job is rejected. It requires
+one existing Genoa CPU allocation with at least 64 CPUs. All Python, model
+execution, dataset reads and checks run in steps inside that allocation.
+
+The calibration uses all-session PARCC metadata to sample four population-cost
+strata within each of Behavior, Coding and IBL. Sessions are drawn proportional
+to their eligible window counts, then windows uniformly within each selected
+session. The default sample is 96 tasks of four non-overlapping-duration windows
+each (draws can repeat); identical inputs are used for every layout. Inference
+preserves full probe populations, uses float32 and excludes unit dropout.
+
+Layouts are 8 processes × 4 threads and 16 × 2 at 32 CPUs, then 16 × 4 and
+32 × 2 at 64 CPUs. Workers are pinned to disjoint CPU sets within the step's
+affinity mask, preferring distinct physical cores. CPU topology and per-worker
+memory peaks are recorded. Two passes per layout run in reversed order in the
+second round; process startup/model loading/warmup are reported separately.
+Timed work includes HDF5 reads, tokenization, inference and compressed shard
+writes with flush/fsync. No CUDA devices are exposed.
+
+`summary.json` reports sample throughput and stratified full-checkpoint time
+estimates, with separate dataset estimates in each pass's `result.json`.
+Extrapolation uses per-stratum measured work and observed effective worker
+parallelism. It is not a full-cohort measurement: filesystem caches, tail load
+imbalance, small-shard write costs and the selected checkpoint affect the result.
+The ten-checkpoint estimate simply multiplies by ten, with no assumed input-cache
+reuse. A few identical small/medium/large outputs are compared across layouts.
+The sample HDF5 files are diagnostics, not published analysis collections.
 
 Do not run Python, extraction, tests, hashing of datasets, or analyses on the
 login node. The following commands assume a correctly installed environment

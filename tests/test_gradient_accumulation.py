@@ -194,7 +194,7 @@ class AccumulationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source.json"
-            source.write_text("{}")
+            source.write_text(json.dumps({"datasets": {}, "partitions": {"pretrain": [], "eval": []}}))
             trainer = make_trainer([example_pairs()[1]] * 7, micro_batch_size=1, batch_size=3)
             cfg = trainer.cfg
             cfg.dataset = {"registry": str(source), "split_manifest": str(source)}

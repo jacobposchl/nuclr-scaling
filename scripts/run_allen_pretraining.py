@@ -19,6 +19,53 @@ from src.utils import instantiate
 from src.utils.run_resources import check_free_storage, require_idle_gpu
 
 
+def preserve_completed_checkpoints(checkpoint, destination, completed_epochs):
+    """Keep earlier periodic checkpoints visible when resume creates a new run ID."""
+    from src.artifacts.store import file_digest
+    source, destination = Path(checkpoint).parent, Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    inherited = []
+    for path in sorted(source.glob('epoch_*.pt')):
+        epoch = int(path.stem.removeprefix('epoch_'))
+        if epoch > completed_epochs:
+            continue
+        target = destination / path.name
+        if target.exists():
+            if not os.path.samefile(path, target) and file_digest(path) != file_digest(target):
+                raise ValueError(f'Conflicting completed checkpoint: {target}')
+        else:
+            os.link(path, target)
+        inherited.append(str(target))
+    return inherited
+
+
+def freeze_data_inputs(cfg, output):
+    """Snapshot selections and small sidecars; never copy or edit source HDF5."""
+    for key in ("split_manifest", "registry"):
+        source = Path(cfg.dataset[key])
+        destination = output / (key + ".json")
+        destination.write_bytes(source.read_bytes())
+        cfg.dataset[key] = str(destination)
+    registry_path = Path(cfg.dataset.registry)
+    registry = json.loads(registry_path.read_text())
+    manifest = json.loads(Path(cfg.dataset.split_manifest).read_text())
+    source_caches = {key: Path(spec["stimulus_epochs_cache"])
+                     for key, spec in registry["datasets"].items()
+                     if "stimulus_epochs_cache" in spec}
+    for entries in manifest["partitions"].values():
+        for entry in entries:
+            dataset = entry["dataset_id"]
+            if dataset not in source_caches:
+                continue
+            cache = output / "metadata" / dataset
+            cache.mkdir(parents=True, exist_ok=True)
+            for session in entry["sessions"]:
+                name = f"{session}.json"
+                (cache / name).write_bytes((source_caches[dataset] / name).read_bytes())
+            registry["datasets"][dataset]["stimulus_epochs_cache"] = str(cache)
+    write_json(registry_path, registry)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
@@ -48,18 +95,12 @@ def main():
         cfg = OmegaConf.load(output / "resolved_config.yaml")
         cfg.ckpt.load_from = str(Path(args.resume).resolve(strict=True))
         cfg.ckpt.resume = True
-        # Older saved runs may have disabled or less frequent epoch checkpoints.
+        # Keep the run's saved periodic checkpoint cadence when resuming.
         cfg.ckpt.enable = True
-        cfg.ckpt.every_n_epochs = 1
     else:
         with initialize_config_dir(config_dir=str(Path.cwd() / "configs"), version_base="1.2"):
             cfg = compose(config_name=args.config, overrides=args.override)
-        # Freeze the explicit session list and registry for future resumes.
-        for key in ("split_manifest", "registry"):
-            source = Path(cfg.dataset[key])
-            destination = output / (key + ".json")
-            destination.write_bytes(source.read_bytes())
-            cfg.dataset[key] = str(destination)
+        freeze_data_inputs(cfg, output)
     cfg.ckpt.dir = str(output / "checkpoints")
     cfg.wandb.dir = str(output / "wandb")
     cfg.wandb.mode = "disabled"
@@ -87,6 +128,9 @@ def main():
     publish()
     try:
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        if args.resume:
+            status['inherited_epoch_checkpoints'] = preserve_completed_checkpoints(
+                args.resume, trainer.ckpt_dir, trainer.epoch)
         torch.cuda.reset_peak_memory_stats()
         # Include the actual source/session provenance populated by setup.
         OmegaConf.save(trainer.cfg, output / "resolved_config.yaml", resolve=True)

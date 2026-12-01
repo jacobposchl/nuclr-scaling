@@ -34,6 +34,7 @@ num_workers: 25
 pin_memory: false
 persistent_workers: true
 precision: bf16
+compile_kernels: false  # Opt-in local kernel fusion; checkpoint keys stay unchanged.
 seed: 42
 
 # training

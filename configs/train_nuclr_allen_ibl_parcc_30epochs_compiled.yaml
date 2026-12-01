@@ -1,0 +1,12 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_50epochs_compiled
+  - _self_
+
+# Fresh 30-epoch schedule; full B200, micro-batch 21, effective batch 84.
+# Inherits all sessions/windows, Allen optotagging exclusions, BF16 and 28 workers.
+num_epochs: 30
+ckpt:
+  every_n_epochs: 5
+  save_last: true
+wandb:
+  name: allen-ibl-parcc-30epochs-batch84-micro21-compiled

@@ -1,0 +1,12 @@
+{
+  "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
+  "store": "artifacts",
+  "work_directory": "artifacts/extraction_runs/single-e10-vc-both",
+  "datasets": [{"dataset_id": "allen_visual_coding", "sessions": "all"}],
+  "checkpoints": [
+    {"label": "NuCLR-VC-only-E10", "family": "NuCLR", "epoch": 10, "rate_separation": false,
+     "path": "runs/single-dataset-10epochs-20261125/nuclr-vc/checkpoints/02msvnep/epoch_10.pt"},
+    {"label": "NuCLR-RD-VC-only-E10", "family": "NuCLR-RD", "epoch": 10, "rate_separation": true,
+     "path": "runs/single-dataset-10epochs-20261125/nuclr_rd-vc/checkpoints/rsx1g1rt/epoch_10.pt"}
+  ]
+}

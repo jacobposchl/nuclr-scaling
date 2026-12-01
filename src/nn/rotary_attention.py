@@ -29,6 +29,7 @@ class RotaryCrossAttention(nn.Module):
         super().__init__()
         self.heads = heads
         self.rotate_value = rotate_value
+        self.rotate = RotaryTimeEmbedding.rotate
         self.dim_head = dim_head = dim_head or (dim // heads)
 
         # build networks
@@ -67,16 +68,16 @@ class RotaryCrossAttention(nn.Module):
 
         if rotary_q is not None:
             assert rotary_ctx is not None
-            q = RotaryTimeEmbedding.rotate(q, rotary_q, 1)
-            k = RotaryTimeEmbedding.rotate(k, rotary_ctx, 1)
+            q = self.rotate(q, rotary_q, 1)
+            k = self.rotate(k, rotary_ctx, 1)
             if self.rotate_value:
-                v = RotaryTimeEmbedding.rotate(v, rotary_ctx, 1)
+                v = self.rotate(v, rotary_ctx, 1)
 
         out = attn_func(q, k, v)
 
         if rotary_q is not None and self.rotate_value:
             rotary_q_inv = RotaryTimeEmbedding.invert(rotary_q)
-            out = RotaryTimeEmbedding.rotate(out, rotary_q_inv, 1)
+            out = self.rotate(out, rotary_q_inv, 1)
 
         out = out.view(n_q, h * d)
         out = self.to_out(out)
@@ -98,6 +99,7 @@ class RotarySelfAttention(nn.Module):
         self.heads = heads
         # self.atn_dropout = atn_dropout
         self.rotate_value = rotate_value
+        self.rotate = RotaryTimeEmbedding.rotate
         self.dim_head = dim_head = dim_head or (dim // heads)
 
         # build networks
@@ -131,16 +133,16 @@ class RotarySelfAttention(nn.Module):
             attn_func = _attn_fixedlen
 
         if rotary is not None:
-            q = RotaryTimeEmbedding.rotate(q, rotary, 1)
-            k = RotaryTimeEmbedding.rotate(k, rotary, 1)
+            q = self.rotate(q, rotary, 1)
+            k = self.rotate(k, rotary, 1)
             if self.rotate_value:
-                v = RotaryTimeEmbedding.rotate(v, rotary, 1)
+                v = self.rotate(v, rotary, 1)
 
         out = attn_func(q, k, v)
 
         if rotary is not None and self.rotate_value:
             rotary_inv = RotaryTimeEmbedding.invert(rotary)
-            out = RotaryTimeEmbedding.rotate(out, rotary_inv, 1)
+            out = self.rotate(out, rotary_inv, 1)
 
         if seqlen is not None:
             # out is n,h,d

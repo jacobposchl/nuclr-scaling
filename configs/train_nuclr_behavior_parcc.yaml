@@ -1,0 +1,8 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc
+  - _self_
+
+dataset:
+  split_manifest: configs/splits/allen_behavior_all.json
+wandb:
+  name: behavior-parcc

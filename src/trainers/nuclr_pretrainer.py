@@ -228,6 +228,9 @@ class NuCLRPreTrainer(Trainer):
 
         self.model = self.model.to(self.device)
         self.model.train()
+        if self.cfg.get("compile_kernels", False):
+            self.model.enable_compiled_kernels()
+            self.logger.info("Compiled feed-forward and rotary kernels enabled; first batches include compilation")
         self.add_checkpoint_items(model=self.model)
 
     def setup_ssl_loss(self, ckpt: dict | None):

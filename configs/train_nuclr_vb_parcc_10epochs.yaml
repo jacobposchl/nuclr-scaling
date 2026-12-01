@@ -1,0 +1,7 @@
+defaults:
+  - train_nuclr_single_parcc_10epochs
+  - _self_
+dataset:
+  split_manifest: configs/splits/allen_behavior_all.json
+wandb:
+  name: nuclr-vb-all-non-opto-10epochs

@@ -110,6 +110,27 @@ class NuCLR(nn.Module):
             self.rate_head = nn.Linear(dim, 1)
             self.content_head = nn.Linear(dim, dim - 1)
 
+    def enable_compiled_kernels(self):
+        """Fuse local kernels without wrapping the model or renaming weights.
+
+        Attention and data-dependent loss control flow remain eager. Dynamic
+        shapes accommodate different neuron counts. Compilation changes dropout
+        RNG consumption, so resumed training is not bitwise reproducible.
+        """
+        if getattr(self, "_compiled_kernels_enabled", False):
+            return
+        # Spatial/temporal ranks and large-population indexing create multiple
+        # guarded variants of the shared FFN forward. The default limit of 8
+        # can silently send later populations back to eager execution.
+        torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)
+        rotate = torch.compile(RotaryTimeEmbedding.rotate, dynamic=True)
+        for module in self.modules():
+            if isinstance(module, FFN):
+                module.forward = torch.compile(module.forward, dynamic=True)
+            elif isinstance(module, RotarySelfAttention):
+                module.rotate = rotate
+        self._compiled_kernels_enabled = True
+
     def forward(self, bins: Tensor, spax_seqlen: Tensor) -> Tensor:
         r"""
         Args:

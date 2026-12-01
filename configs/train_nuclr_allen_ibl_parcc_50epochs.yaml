@@ -1,0 +1,13 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc
+  - _self_
+
+# All 613 sessions and duration-based windows; Allen optotagging excluded
+# by the inherited registry. No subjects or sessions held out.
+num_epochs: 50
+samples_per_recording: null
+ckpt:
+  every_n_epochs: 5
+  save_last: true
+wandb:
+  name: allen-ibl-parcc-50epochs-batch84

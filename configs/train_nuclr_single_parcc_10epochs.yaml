@@ -1,0 +1,13 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_30epochs_compiled
+  - _self_
+
+# Common matched B200 setup; dataset-specific presets select exactly one cohort.
+num_epochs: 10
+samples_per_recording: null
+ckpt:
+  enable: true
+  every_n_epochs: 1
+  save_last: true
+  load_from: null
+  resume: false

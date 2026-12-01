@@ -1,0 +1,7 @@
+defaults:
+  - train_nuclr_rd_single_parcc_10epochs
+  - _self_
+dataset:
+  split_manifest: configs/splits/ibl_all_sessions.json
+wandb:
+  name: nuclr-rd-ibl-all-10epochs

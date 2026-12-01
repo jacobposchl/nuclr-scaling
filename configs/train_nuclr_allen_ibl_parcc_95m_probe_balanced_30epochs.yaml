@@ -1,0 +1,17 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_probe_balanced_30epochs
+  - _self_
+
+# Width scaling at fixed depth and head dimension: 94,518,528 encoder
+# parameters; 95,701,248 including the contrastive projector.
+model:
+  dim: 768
+  self_heads: 12
+  rate_separation: false
+
+# Keep the effective update size; select the micro-batch by GPU calibration.
+batch_size: 84
+micro_batch_size: 14
+num_epochs: 30
+wandb:
+  name: allen-ibl-parcc-95m-probe-balanced-30epochs-batch84-compiled

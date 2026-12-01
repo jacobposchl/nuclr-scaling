@@ -1,0 +1,6 @@
+_target_: src.models.unit_encoders.emb_table.EmbTable
+artifact_root: ${artifact_root}
+collection_id: 6611b70c9da3c6c5cd5bd77e8950d0309f2fcb34544b76293a2585480193678e
+dataset_id: ibl_brain_wide_bench_2026
+ctx_duration: 20.0
+missing_policy: error

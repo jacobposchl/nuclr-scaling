@@ -1,0 +1,23 @@
+defaults:
+  - train_nuclr_allen_ibl_rate_separated
+  - _self_
+
+# Match the completed PARCC baseline's cohort and B200 execution settings.
+# The upstream variant's rate supervision and correlation weights are unchanged.
+data_root: /vast/projects/dyer1/lab/shared/neural_data
+dataset:
+  registry: configs/registries/parcc_allen_full_non_opto_ibl.json
+num_epochs: 30
+batch_size: 84
+micro_batch_size: 21
+num_workers: 28
+pin_memory: true
+persistent_workers: true
+precision: bf16
+compile_kernels: true
+samples_per_recording: null
+ckpt:
+  every_n_epochs: 5
+  save_last: true
+wandb:
+  name: allen-ibl-parcc-rate-separated-30epochs-batch84-micro21-compiled

@@ -1,0 +1,24 @@
+{
+  "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
+  "store": "artifacts",
+  "work_directory": "artifacts/extraction_runs/nuclr-and-rd-all-checkpoints",
+  "datasets": [
+    {"dataset_id": "allen_visual_behavior", "sessions": "all"},
+    {"dataset_id": "allen_visual_coding", "sessions": "all"},
+    {"dataset_id": "ibl_brain_wide_bench_2026", "sessions": "all"}
+  ],
+  "checkpoints": [
+    {"label":"NuCLR-E5","family":"NuCLR","epoch":5,"rate_separation":false,"path":"runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_5.pt"},
+    {"label":"NuCLR-E10","family":"NuCLR","epoch":10,"rate_separation":false,"path":"runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_10.pt"},
+    {"label":"NuCLR-E15","family":"NuCLR","epoch":15,"rate_separation":false,"path":"runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_15.pt"},
+    {"label":"NuCLR-E20","family":"NuCLR","epoch":20,"rate_separation":false,"path":"runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_20.pt"},
+    {"label":"NuCLR-E25","family":"NuCLR","epoch":25,"rate_separation":false,"path":"runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_25.pt"},
+    {"label":"NuCLR-E30","family":"NuCLR","epoch":30,"rate_separation":false,"path":"runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_30.pt"},
+    {"label":"NuCLR-RD-E5","family":"NuCLR-RD","epoch":5,"rate_separation":true,"path":"runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_5.pt"},
+    {"label":"NuCLR-RD-E10","family":"NuCLR-RD","epoch":10,"rate_separation":true,"path":"runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_10.pt"},
+    {"label":"NuCLR-RD-E15","family":"NuCLR-RD","epoch":15,"rate_separation":true,"path":"runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_15.pt"},
+    {"label":"NuCLR-RD-E20","family":"NuCLR-RD","epoch":20,"rate_separation":true,"path":"runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_20.pt"},
+    {"label":"NuCLR-RD-E25","family":"NuCLR-RD","epoch":25,"rate_separation":true,"path":"runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_25.pt"},
+    {"label":"NuCLR-RD-E29","family":"NuCLR-RD","epoch":29,"rate_separation":true,"path":"runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/last.pt"}
+  ]
+}

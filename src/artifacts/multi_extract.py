@@ -1,0 +1,266 @@
+"""Resumable multi-checkpoint extraction with shared, parallel CPU input preparation."""
+
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack
+import fcntl
+import json
+import multiprocessing as mp
+import os
+from pathlib import Path
+import shutil
+import time
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+import torch
+from torch_brain.batching import collate
+
+from src.artifacts.collections import expand_selection
+from src.artifacts.inference import forward_windows, inference_policy, prepare_inference
+from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
+from src.datasets.allen_sessions import AllenRegistry, windows
+from src.models.unit_encoders.nuclr import NuCLR
+
+
+def atomic_json(path, value):
+    temporary = path.with_suffix('.tmp')
+    write_json(temporary, value)
+    temporary.replace(path)
+
+
+_INPUT_REGISTRY = _TOKENIZER = None
+_DESCRIPTIONS = {}
+
+
+def initialize_inputs(registry_path, tokenizer):
+    global _INPUT_REGISTRY, _TOKENIZER, _DESCRIPTIONS
+    torch.set_num_threads(1)
+    _INPUT_REGISTRY = AllenRegistry(registry_path)
+    _TOKENIZER = SimpleNamespace(**tokenizer)
+    _DESCRIPTIONS = {}
+
+
+def prepare_batch(task):
+    dataset, session, offset, bounds = task
+    key = dataset, session
+    if key not in _DESCRIPTIONS:
+        # Bound worker metadata memory over hundreds of recordings.
+        if len(_DESCRIPTIONS) >= 4:
+            _DESCRIPTIONS.clear()
+        _DESCRIPTIONS[key] = _INPUT_REGISTRY.describe(*key)
+    desc = _DESCRIPTIONS[key]
+    tokens, counts = [], []
+    for start, end in bounds:
+        data = _INPUT_REGISTRY.window(*key, start, end, desc)
+        tokens.append(NuCLR.tokenize(_TOKENIZER, data))
+        counts.append(np.bincount(data.spikes.unit_index, minlength=len(desc['rows'])))
+    # NumPy transport avoids torch shared-memory file descriptor limits.
+    return offset, {k: v.numpy() for k, v in collate(tokens).items()}, np.stack(counts)
+
+
+def bounded_batches(pool, tasks, prefetch):
+    pending, iterator = deque(), iter(tasks)
+    for _ in range(prefetch):
+        task = next(iterator, None)
+        if task is None:
+            break
+        pending.append(pool.submit(prepare_batch, task))
+    while pending:
+        result = pending.popleft().result()
+        task = next(iterator, None)
+        if task is not None:
+            pending.append(pool.submit(prepare_batch, task))
+        yield result
+
+
+def write_batch(handle, total, offset, embeddings, rates):
+    if 'windows' in handle:
+        handle['windows'][offset:offset+len(embeddings)] = embeddings
+        handle['window_firing_rate_hz'][offset:offset+len(embeddings)] = rates
+    # Preserve the reference extractor's chronological float64 reduction order.
+    for values in embeddings:
+        total += values
+
+
+def validate_shard(folder):
+    marker = json.loads((folder/'complete.json').read_text())
+    for name, checksum in marker['files'].items():
+        if file_digest(folder/name) != checksum:
+            raise ValueError(f'Corrupt resumable shard: {folder/name}')
+    return marker['summary']
+
+
+def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000):
+    """Produce ordinary ArtifactStore collections; only complete sessions are reused."""
+    if config.get('output', 'unit_mean') not in ('both', 'unit_mean'):
+        raise ValueError("output must be both or unit_mean")
+    if min(workers, batch_windows, max_batch_units) < 1:
+        raise ValueError('Worker and batch limits must be positive')
+    if device == 'cuda' and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
+        raise RuntimeError('An allocated bf16-capable GPU is required')
+    torch.set_num_threads(2)
+    store = ArtifactStore(config.get('store', 'artifacts'))
+    root = Path(config['work_directory'])
+    root.mkdir(parents=True, exist_ok=True)
+    with (root/'runner.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units)
+
+
+def _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units):
+    started = time.monotonic()
+    registry = AllenRegistry(config['registry'])
+    selection = expand_selection(registry, config['datasets'])
+    sources = [registry.fingerprint(dataset, [s['session_id'] for s in selection if s['dataset_id'] == dataset])
+               for dataset in sorted({s['dataset_id'] for s in selection})]
+    implementation = implementation_stamp()
+    entries, tokenizer = [], None
+    labels = [item['label'] for item in config['checkpoints']]
+    if not labels or len(set(labels)) != len(labels):
+        raise ValueError('Checkpoint labels must be nonempty and unique')
+    for item in config['checkpoints']:
+        # Verify the checkpoint epoch rather than relying on last.pt's filename.
+        raw = torch.load(item['path'], map_location='cpu', weights_only=False)
+        actual_epoch = int(raw['epoch']) + 1
+        if actual_epoch != item['epoch']:
+            raise ValueError(f"Wrong epoch for {item['label']}: {actual_epoch}")
+        del raw
+        cid = store.register_checkpoint(item['path'], {
+            'run_directory': str(Path(item['path']).resolve().parents[2]),
+            'completed_epochs': actual_epoch, 'family': item['family'],
+        }, item['label'])
+        model = NuCLR.from_pretrained(store.checkpoint_path(cid)).float().eval()
+        if model.rate_separation != item['rate_separation']:
+            raise ValueError(f"Wrong model variant for {item['label']}")
+        spec = {k: getattr(model, k) for k in
+                ('ctx_duration', 'bin_size', 'num_latents', 'bins_per_latent')}
+        if tokenizer is not None and spec != tokenizer:
+            raise ValueError('Shared input preparation requires identical tokenization')
+        tokenizer = spec
+        recipe = {'operation': 'extract_multi_v1', 'checkpoint_id': cid, 'sources': sources,
+                  'selection': selection, 'window': {'duration_seconds': model.ctx_duration,
+                  'step_seconds': model.ctx_duration, 'max_windows_per_session': config.get('max_windows_per_session'),
+                  'order': 'chronological'}, 'population': 'all_source_units_grouped_by_probe_no_dropout',
+                  'representation': 'encoder', 'normalization': 'none', 'output': config.get('output', 'unit_mean'),
+                  'device': device, 'dtype': 'bfloat16' if device == 'cuda' else 'float32',
+                  'batch_windows': batch_windows, 'max_batch_units': max_batch_units,
+                  'inference': inference_policy(device), 'implementation': implementation}
+        if model.rate_separation:
+            recipe['embedding_layout'] = {'rate_coordinate': 0, 'rate_target': 'window_firing_rate_hz',
+                                          'content_coordinates': list(range(1, model.emb_dim))}
+        aid = store.identity('collections', recipe)
+        entry = dict(item, checkpoint_id=cid, collection_id=aid, recipe=recipe,
+                     model=prepare_inference(model.to(device), device), dimension=model.emb_dim, summary=[])
+        entries.append(entry)
+    plan = {'collections': [{k: e[k] for k in ('label', 'checkpoint_id', 'collection_id', 'recipe')}
+                            for e in entries]}
+    if (root/'plan.json').exists() and json.loads((root/'plan.json').read_text()) != plan:
+        raise ValueError('Extraction plan changed; use a new work directory')
+    atomic_json(root/'plan.json', plan)
+    print(f"START checkpoints={len(entries)} sessions={len(selection)} device={device} workers={workers}", flush=True)
+    context = mp.get_context('spawn')
+    completed_windows = 0
+    with ProcessPoolExecutor(max_workers=workers, mp_context=context, initializer=initialize_inputs,
+                             initargs=(config['registry'], tokenizer)) as pool, \
+            ThreadPoolExecutor(max_workers=1) as writer:
+        for number, selected in enumerate(selection):
+            dataset, session = selected['dataset_id'], selected['session_id']
+            shard_name = f'session-{number:05d}'
+            desc = registry.describe(dataset, session)
+            units = len(desc['rows'])
+            bounds = list(windows(desc['intervals'], tokenizer['ctx_duration'], tokenizer['ctx_duration'],
+                                  config.get('max_windows_per_session')))
+            if units < 2 or not bounds:
+                raise ValueError(f'Empty session or too few units: {dataset}/{session}')
+            summary = dict(selected, shard=shard_name, units=units, windows=len(bounds))
+            active = []
+            for entry in entries:
+                folder = root/entry['collection_id']/shard_name
+                if folder.exists():
+                    if validate_shard(folder) != summary:
+                        raise ValueError('Resumed shard metadata mismatch')
+                else:
+                    active.append(entry)
+                entry['summary'].append(summary)
+            if not active:
+                print(f'RESUMED session={number+1}/{len(selection)} {dataset}/{session}', flush=True)
+                continue
+            size = min(batch_windows, max(1, max_batch_units//units))
+            tasks = [(dataset, session, offset, bounds[offset:offset+size])
+                     for offset in range(0, len(bounds), size)]
+            pending_writes = deque()
+            counts_total = np.zeros(units, dtype=np.int64)
+            with ExitStack() as stack:
+                outputs = []
+                for entry in active:
+                    folder = root/entry['collection_id']/shard_name
+                    partial = folder.with_name(folder.name+'.partial')
+                    if partial.exists():
+                        shutil.rmtree(partial)
+                    partial.mkdir(parents=True)
+                    handle = stack.enter_context(h5py.File(partial/'embeddings.h5', 'w'))
+                    if config.get('output', 'unit_mean') == 'both':
+                        handle.create_dataset('windows', (len(bounds), units, entry['dimension']), dtype='float32',
+                                              chunks=(1, min(units, 256), entry['dimension']), compression='lzf')
+                        handle.create_dataset('window_firing_rate_hz', (len(bounds), units), dtype='float64')
+                    outputs.append((entry, folder, partial, handle, np.zeros((units, entry['dimension']), np.float64)))
+                try:
+                    for offset, arrays, counts in bounded_batches(pool, tasks, max(2, 2*workers)):
+                        tokens = {k: torch.from_numpy(v).to(device) for k, v in arrays.items()}
+                        counts_total += counts.sum(axis=0)
+                        rates = counts/tokenizer['ctx_duration']
+                        for entry, folder, partial, handle, total in outputs:
+                            z = forward_windows(entry['model'], tokens, len(counts), units, device)
+                            pending_writes.append(writer.submit(write_batch, handle, total, offset, z, rates))
+                            if len(pending_writes) >= 2:
+                                pending_writes.popleft().result()
+                        completed_windows += len(counts)*len(active)
+                        if offset == 0 or offset//size % 20 == 0:
+                            atomic_json(root/'progress.json', dict(session=number+1, sessions=len(selection),
+                                dataset=dataset, session_id=session, window=offset+len(counts), windows=len(bounds),
+                                checkpoint_window_evaluations=completed_windows,
+                                elapsed_seconds=time.monotonic()-started))
+                finally:
+                    # Never close an HDF5 file while the writer still owns it.
+                    for future in pending_writes:
+                        future.result()
+                for entry, folder, partial, handle, total in outputs:
+                    handle.create_dataset('unit_mean', data=(total/len(bounds)).astype(np.float32))
+                    handle.create_dataset('observation_count', data=np.full(units, len(bounds), np.int64))
+                    handle.flush()
+                    os.fsync(handle.id.get_vfd_handle())
+            for entry, folder, partial, handle, total in outputs:
+                rows = [dict(row, split=selected['split'],
+                             firing_rate_hz=float(count/(len(bounds)*tokenizer['ctx_duration'])))
+                        for row, count in zip(desc['rows'], counts_total)]
+                write_json(partial/'units.json', rows)
+                write_json(partial/'windows.json', [dict(index=i, start=a, end=b) for i, (a, b) in enumerate(bounds)])
+                write_json(partial/'complete.json', {'summary': summary,
+                    'files': {name: file_digest(partial/name) for name in ('embeddings.h5', 'units.json', 'windows.json')}})
+                partial.rename(folder)
+            print(f"SESSION {number+1}/{len(selection)} {dataset}/{session} units={units} windows={len(bounds)} "
+                  f"checkpoints={len(active)} elapsed_minutes={(time.monotonic()-started)/60:.2f}", flush=True)
+    after = [registry.fingerprint(s['dataset_id'], [f['session_id'] for f in s['files']]) for s in sources]
+    if after != sources or implementation_stamp() != implementation:
+        raise RuntimeError('Sources or implementation changed during extraction; publication refused')
+    published = []
+    for entry in entries:
+        store.checkpoint_path(entry['checkpoint_id'])
+        with store.build('collections', entry['recipe'], entry['label'],
+                         [{'kind': 'checkpoints', 'id': entry['checkpoint_id']}]) as (stage, aid):
+            if stage is not None:
+                for summary in entry['summary']:
+                    target = stage/summary['shard']
+                    target.mkdir()
+                    for name in ('embeddings.h5', 'units.json', 'windows.json'):
+                        # Hard links publish without making a second full data copy.
+                        os.link(root/aid/summary['shard']/name, target/name)
+                write_json(stage/'index.json', {'sessions': entry['summary'], 'dimension': entry['dimension']})
+        published.append(dict(label=entry['label'], epoch=entry['epoch'], collection_id=aid,
+                              path=str(store.path('collections', aid).resolve())))
+        atomic_json(root/'collections.json', published)
+        print(f"PUBLISHED {entry['label']} {aid}", flush=True)
+    atomic_json(root/'completed.json', {'collections': published, 'elapsed_seconds': time.monotonic()-started})
+    return published

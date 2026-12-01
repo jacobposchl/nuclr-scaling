@@ -1,0 +1,9 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc
+  - _self_
+
+# Matched duration-based setup for the 161-session Allen comparison.
+dataset:
+  split_manifest: configs/splits/allen_all_sessions.json
+wandb:
+  name: allen-parcc

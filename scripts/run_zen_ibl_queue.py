@@ -1,0 +1,220 @@
+"""Run selected reference IBL decoders in one existing GPU allocation.
+
+Execute from a frozen runtime snapshot containing source.sha256. All model
+work, tests, and data checks take place in the supplied Slurm step.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+TASKS = ("whisker", "wheel_speed", "reward")
+COLLECTIONS = {
+    "zen_nuclr_ibl_e10": "6611b70c9da3c6c5cd5bd77e8950d0309f2fcb34544b76293a2585480193678e",
+    "zen_nuclr_scaled_e10": "59658f60a138831d9ae27777b278d8f5557d8caab2e9abf208c41f20f753d914",
+    "zen_nuclr_42m_e10": "059a4d4647708698263259aa4900a7b361d679aba31e0177ccf845a7b665562b",
+    "zen_reference": None,
+}
+REFERENCE_CACHE = Path("/vast/projects/dyer1/lab/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def write_json(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def run_summary(output):
+    directories = list((output / "results").glob("*"))
+    if not directories:
+        return {}
+    if len(directories) != 1:
+        raise RuntimeError(f"Expected one fresh decoder run: {output}")
+    result_dir = directories[0]
+    timings = [read_json(p) for p in sorted(result_dir.glob("timing_epoch_*.json"))]
+    timings = [value for value in timings if value is not None]
+    return {
+        "run_id": result_dir.name,
+        "results": str(result_dir),
+        "completed_epochs": max((item["epoch"] for item in timings), default=0),
+        "mean_epoch_seconds": (sum(item["total_seconds"] for item in timings) / len(timings)
+                               if timings else None),
+        "progress": read_json(result_dir / "progress.json"),
+        "best": read_json(result_dir / "best.json"),
+        "best_checkpoint": str(output / "checkpoints" / result_dir.name / "best.pt"),
+        "last_checkpoint": str(output / "checkpoints" / result_dir.name / "last.pt"),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--artifact-root", type=Path, required=True)
+    parser.add_argument("--allocation-id", required=True)
+    parser.add_argument("--tasks", nargs="+", choices=TASKS, default=["reward"])
+    parser.add_argument("--embeddings", choices=COLLECTIONS, default="zen_nuclr_ibl_e10")
+    args = parser.parse_args()
+    if len(set(args.tasks)) != len(args.tasks):
+        parser.error("Each task can appear only once")
+    if (os.environ.get("SLURM_JOB_ID") != args.allocation_id
+            or not os.environ.get("SLURM_STEP_ID")):
+        parser.error("Requires a step in the specified existing allocation")
+    if int(os.environ.get("SLURM_CPUS_PER_TASK", "0")) < 28:
+        parser.error("This queue requires the existing 28-CPU allocation")
+
+    root = args.root.resolve()
+    runtime = Path(__file__).resolve().parents[1]
+    os.chdir(runtime)
+    root.mkdir(parents=True, exist_ok=True)
+    state = {
+        "state": "starting", "started_at": now(),
+        "job_id": args.allocation_id, "step_id": os.environ["SLURM_STEP_ID"],
+        "embedding_collection": COLLECTIONS[args.embeddings], "unit_encoder": args.embeddings,
+        "embedding_cache": str(REFERENCE_CACHE) if args.embeddings == "zen_reference" else None,
+        "batch_size": 512, "num_workers": 25, "seed": 42,
+        "num_epochs": 30, "early_stopping": {"enable": True, "patience": 10,
+                                              "min_epochs": None, "ties_reset_patience": True},
+        "runs": {task: {"state": "pending", "output": str(root / task)} for task in args.tasks},
+    }
+
+    def publish(**updates):
+        state.update(updates, updated_at=now())
+        write_json(root / "queue-status.json", state)
+
+    def verify_source():
+        result = subprocess.run(["sha256sum", "--check", "--quiet", "source.sha256"],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError("Frozen runtime changed: " + result.stdout + result.stderr)
+
+    def execute(command, log_path, *, task=None):
+        verify_source()
+        print(json.dumps({"started_at": now(), "command": command, "log": str(log_path)}), flush=True)
+        with log_path.open("x") as log:
+            child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+            publish(child_pid=child.pid, current_log=str(log_path))
+            while True:
+                try:
+                    code = child.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    code = None
+                if task is not None:
+                    state["runs"][task].update(run_summary(root / task))
+                publish()
+                if code is not None:
+                    break
+        verify_source()
+        if code:
+            raise RuntimeError(f"Command exited {code}; see {log_path}")
+
+    try:
+        if any((root / task).exists() for task in args.tasks):
+            raise RuntimeError("Fresh queue requires unused task output directories")
+        publish(state="testing", current="reference_protocol_and_decoder_tests")
+        execute([sys.executable, "-m", "unittest", "discover", "-s", "tests",
+                 "-p", "test_zen*.py", "-v"], root / "tests.log")
+
+        from hydra import compose, initialize_config_dir
+        from omegaconf import OmegaConf
+        reference = json.loads((runtime / "configs/references/zen_ibl_may01.json").read_text())
+        commands = {}
+        for task in args.tasks:
+            overrides = [
+                f"task={task}", f"unit_encoder={args.embeddings}",
+                f"artifact_root={args.artifact_root.resolve()}", f"output_dir={root / task}",
+                "stop_after_epochs=null", "ckpt.load_from=null", "early_stopping.enable=true",
+                "early_stopping.patience=10", "num_epochs=30", "batch_size=512", "num_workers=25",
+                "seed=42", "wandb.mode=offline", f"wandb.name={args.embeddings}-{task}-seed42-full",
+                "disable_pbar=true",
+            ]
+            with initialize_config_dir(config_dir=str(runtime / "configs"), version_base="1.2"):
+                cfg = compose(config_name="train_zen_ibl", overrides=overrides)
+            resolved = OmegaConf.to_container(cfg, resolve=True)
+            for key, value in reference["runs"][task]["config"].items():
+                if key == "unit_encoder":
+                    continue
+                actual = resolved[key]
+                if key == "dataset":
+                    actual = {name: actual[name] for name in value}
+                if actual != value:
+                    raise ValueError(f"Reference mismatch for {task}.{key}")
+            if args.embeddings == "zen_reference":
+                if (Path(cfg.unit_encoder.embs_path).resolve(strict=True) != REFERENCE_CACHE.resolve(strict=True)
+                        or cfg.unit_encoder.missing_policy != "zero"):
+                    raise ValueError("Unexpected original ZEN cache or missing-unit policy")
+            elif cfg.unit_encoder.collection_id != COLLECTIONS[args.embeddings]:
+                raise ValueError("Unexpected embedding collection")
+            if (cfg.unit_encoder_train.enable or cfg.stop_after_epochs is not None or cfg.ckpt.load_from is not None
+                    or not cfg.ckpt.enable):
+                raise ValueError("Unexpected embedding or checkpoint configuration")
+            OmegaConf.save(cfg, root / f"{task}.yaml", resolve=True)
+            commands[task] = [sys.executable, "-u", "train.py", "--config-name", "train_zen_ibl", *overrides]
+        write_json(root / "plan.json", {"created_at": now(), "tasks": args.tasks,
+                    "commands": commands, "reference": reference,
+                    "unit_encoder": args.embeddings, "embedding_collection": COLLECTIONS[args.embeddings],
+                    "embedding_cache": str(REFERENCE_CACHE) if args.embeddings == "zen_reference" else None,
+                    "preflight_tasks": [task for task in args.tasks
+                                        if task != "reward" or args.embeddings != "zen_nuclr_ibl_e10"],
+                    "encoder_exposure": ("Original cache extraction domains have not been audited"
+                                         if args.embeddings == "zen_reference" else
+                                         "Encoder and mean embeddings include decoder-held-out recordings"),
+                    "source_manifest": str(runtime / "source.sha256")})
+
+        for task in (task for task in args.tasks
+                     if task != "reward" or args.embeddings != "zen_nuclr_ibl_e10"):
+            publish(state="validating", current=task)
+            output = root / "validation" / task
+            execute([sys.executable, "-u", "scripts/validate_zen_decoder.py", "--task", task,
+                     "--embeddings", args.embeddings, "--batch-size", "512",
+                     "--output", str(output)], root / f"validate-{task}.log")
+            report = read_json(output / "validation.json")
+            if not report or report.get("status") != "passed":
+                raise RuntimeError(f"Missing successful {task} validation")
+            state["runs"][task]["validation"] = str(output / "validation.json")
+            state["runs"][task]["embedding_coverage"] = report["embedding_source"].get("coverage", {})
+            state["runs"][task]["embedding_dimension"] = report["embedding_source"]["dimension"]
+            state["runs"][task]["embedding_sha256"] = report["embedding_source"].get("sha256")
+            publish()
+
+        for task in args.tasks:
+            state["runs"][task].update(state="running", started_at=now())
+            publish(state="running", current=task)
+            execute(commands[task], root / f"{task}.log", task=task)
+            summary = run_summary(root / task)
+            if not summary.get("best") or not summary.get("completed_epochs"):
+                raise RuntimeError(f"Run exited without complete validation/checkpoint results: {task}")
+            if not all(Path(summary[key]).is_file() for key in ("best_checkpoint", "last_checkpoint")):
+                raise RuntimeError(f"Missing decoder checkpoints: {task}")
+            n_epochs = summary["completed_epochs"]
+            best_epoch = summary["best"]["best_epoch_1based"]
+            if n_epochs < 30 and n_epochs < best_epoch + 10:
+                raise RuntimeError(f"Run ended without reaching cap or patience: {task}")
+            state["runs"][task].update(summary, state="complete", finished_at=now(),
+                                       stop_reason="epoch_cap" if n_epochs == 30 else "early_stopping")
+            publish()
+        publish(state="complete", current=None, child_pid=None, finished_at=now())
+        write_json(root / "summary.json", state)
+    except BaseException as error:
+        publish(state="failed", error=f"{type(error).__name__}: {error}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

@@ -36,8 +36,10 @@ def extract(store, checkpoint_id, registry, config, label=""):
     import torch
     from torch_brain.batching import collate
     from src.models.unit_encoders.nuclr import NuCLR
+    from .inference import forward_windows, inference_policy, prepare_inference
 
-    allowed = {"datasets", "step_seconds", "max_windows_per_session", "output", "fingerprint", "device"}
+    allowed = {"datasets", "step_seconds", "max_windows_per_session", "output", "fingerprint", "device",
+               "batch_windows", "max_batch_units"}
     if set(config) - allowed:
         raise ValueError(f"Unknown extraction options: {set(config) - allowed}")
     mode = config.get("output", "unit_mean")
@@ -50,6 +52,11 @@ def extract(store, checkpoint_id, registry, config, label=""):
         raise RuntimeError("CUDA extraction requires an available GPU with bf16 support")
     checkpoint_path = store.checkpoint_path(checkpoint_id)
     model = NuCLR.from_pretrained(checkpoint_path).to(device).float().eval()
+    model = prepare_inference(model, device)
+    batch_windows = config.get("batch_windows", 16 if device == "cuda" else 1)
+    max_batch_units = config.get("max_batch_units", 12000)
+    if min(batch_windows, max_batch_units) < 1:
+        raise ValueError("Batch limits must be positive")
     selection = expand_selection(registry, config["datasets"])
     sources = [registry.fingerprint(dataset, [s["session_id"] for s in selection if s["dataset_id"] == dataset],
                                     config.get("fingerprint", "stat"))
@@ -65,6 +72,8 @@ def extract(store, checkpoint_id, registry, config, label=""):
               "population": "all_source_units_grouped_by_probe_no_dropout",
               "representation": "encoder", "normalization": "none", "output": mode,
               "device": device, "dtype": "bfloat16" if device == "cuda" else "float32",
+              "inference": inference_policy(device),
+              "batch_windows": batch_windows, "max_batch_units": max_batch_units,
               "implementation": implementation_stamp()}
     if model.rate_separation:
         recipe["embedding_layout"] = {"rate_coordinate": 0, "rate_target": "window_firing_rate_hz",
@@ -95,21 +104,23 @@ def extract(store, checkpoint_id, registry, config, label=""):
                         "windows", shape=(len(bounds), len(rows), model.emb_dim), dtype="float32",
                         chunks=(1, min(len(rows), 256), model.emb_dim), compression="lzf")
                     window_rates = out.create_dataset("window_firing_rate_hz", shape=(len(bounds), len(rows)), dtype="float64")
-                for index, (start, end) in enumerate(bounds):
-                    data = registry.window(dataset, session, start, end, desc)
-                    counts = np.bincount(data.spikes.unit_index, minlength=len(rows))
-                    spike_counts += counts
-                    tokens = collate([model.tokenize(data)])
-                    tokens = {key: value.to(device) for key, value in tokens.items()}
-                    with torch.inference_mode(), torch.autocast(
-                            device_type=device, dtype=torch.bfloat16, enabled=device == "cuda"):
-                        z = model(**tokens).float().cpu().numpy()
-                    if not np.isfinite(z).all():
-                        raise ValueError(f"Nonfinite embeddings in {dataset}/{session}")
-                    total += z
-                    if mode in ("windows", "both"):
-                        window_array[index] = z
-                        window_rates[index] = counts / (end - start)
+                size = min(batch_windows, max(1, max_batch_units // len(rows)))
+                for offset in range(0, len(bounds), size):
+                    batch_bounds = bounds[offset:offset + size]
+                    prepared, batch_counts = [], []
+                    for start, end in batch_bounds:
+                        data = registry.window(dataset, session, start, end, desc)
+                        batch_counts.append(np.bincount(data.spikes.unit_index, minlength=len(rows)))
+                        prepared.append(model.tokenize(data))
+                    tokens = {key: value.to(device) for key, value in collate(prepared).items()}
+                    embeddings = forward_windows(model, tokens, len(batch_bounds), len(rows), device)
+                    for i, (z, counts) in enumerate(zip(embeddings, batch_counts)):
+                        # Identical chronological float64 accumulation for every batch size.
+                        total += z
+                        spike_counts += counts
+                        if mode in ("windows", "both"):
+                            window_array[offset + i] = z
+                            window_rates[offset + i] = counts / model.ctx_duration
                 if mode in ("unit_mean", "both"):
                     out.create_dataset("unit_mean", data=(total / len(bounds)).astype(np.float32))
                 out.create_dataset("observation_count", data=np.full(len(rows), len(bounds), dtype=np.int64))

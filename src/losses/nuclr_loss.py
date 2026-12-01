@@ -21,11 +21,15 @@ class NuCLRLoss(nn.Module):
         dcl: bool,
         projector: bool = True,
         full_denom: bool = False,
+        weighting: str = "positive_matches",
     ):
         super().__init__()
         self.tau: float = tau
         self.dcl = dcl
         self.full_denom = full_denom
+        if weighting not in {"positive_matches", "equal_probe"}:
+            raise ValueError("weighting must be positive_matches or equal_probe")
+        self.weighting = weighting
 
         self.tau_inv = 1.0 / self.tau
 
@@ -57,7 +61,9 @@ class NuCLRLoss(nn.Module):
         pidx = torch.tensor(np.unique(probe_ids, return_inverse=True)[1], device=dev)
 
         # seqlen here = num neurons in all views for each sample
-        seqlen = seqlen.view(-1, N_VIEWS).sum(1)
+        # Python slice bounds need host integers. Copy once instead of syncing
+        # repeatedly for every GPU scalar used as a slice endpoint.
+        seqlen = seqlen.view(-1, N_VIEWS).sum(1).tolist()
         bs = len(seqlen)
 
         loss_numers, loss_denoms = x.new_zeros(bs), x.new_zeros(bs)
@@ -69,6 +75,8 @@ class NuCLRLoss(nn.Module):
             _pidx = pidx[ptr : ptr + n]
             _uidx = uidx[ptr : ptr + n]
             ptr += n  # Advance even when this pair of views has no common units.
+            if self.weighting == "equal_probe" and len(torch.unique(_pidx)) != 1:
+                raise ValueError("equal_probe requires exactly one probe insertion per view pair")
 
             sim = _x @ _x.T * self.tau_inv
 
@@ -111,11 +119,13 @@ class NuCLRLoss(nn.Module):
                 loss_denoms[b] = 0
                 num_matches[b] = 0
 
-        # Compute loss weight as num_pos_pairs_in_view / total_pos_pairs_in_all_views
-        total_matches = all_reduce(num_matches.sum())
+        # Equal-probe mode counts valid probe pairs, regardless of neuron count.
+        # The accumulator uses this same weight across the whole optimizer update.
+        weights = (num_matches > 0).to(num_matches.dtype) if self.weighting == "equal_probe" else num_matches
+        total_matches = all_reduce(weights.sum())
         # all_reduce returns a rank mean, which may be between zero and one.
         safe_total = torch.where(total_matches > 0, total_matches, torch.ones_like(total_matches))
-        loss_weights = num_matches / safe_total
+        loss_weights = weights / safe_total
 
         # Compute weighted-averaged loss
         loss_numer = all_reduce((loss_numers * loss_weights).sum())

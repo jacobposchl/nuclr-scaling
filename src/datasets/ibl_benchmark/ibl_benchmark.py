@@ -165,10 +165,14 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
         recording_ids: list[str] | None = None,
         transform: Any | None = None,
         split_pretrain_across_trials: bool = False,
+        schema: Literal["zen", "bwb_v0.1.0"] = "zen",
     ):
 
         assert regime in get_args(BenchmarkRegime)
         assert split in get_args(Split)
+        if schema not in ("zen", "bwb_v0.1.0"):
+            raise ValueError(f"Unknown IBL behavior schema: {schema}")
+        self.schema = schema
 
         if recording_level_qc == "behavior":
             if regime == "pretrain" and split_pretrain_across_trials:
@@ -206,7 +210,12 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
     def enable_behavior(self):
         assert self.task in get_args(BehaviorTask)
         self._behavior_enabled = True
-        self.task_cfg = TASK_CFG[self.task]
+        self.task_cfg = TASK_CFG[self.task].copy()
+        if self.schema == "bwb_v0.1.0":
+            value_keys = {"whisker": "whisker.whisker_motion_energy",
+                          "wheel_speed": "wheel.wheel_speed", "wheel_vel": "wheel.wheel_vel"}
+            if self.task in value_keys:
+                self.task_cfg["valkey"] = value_keys[self.task]
 
         self.normalize_behavior = self.task_cfg["type"] == "regression"
         if self.normalize_behavior:
@@ -224,7 +233,11 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
 
             match self.task:
                 case "whisker":
-                    stats = rec.normalize.whisker.motion_energy
+                    if self.schema == "bwb_v0.1.0":
+                        scope = "pretrain" if self.regime == "pretrain" else "ts1"
+                        stats = rec.get_nested_attribute(f"{scope}_normalize.whisker.whisker_motion_energy")
+                    else:
+                        stats = rec.normalize.whisker.motion_energy
                     ans = (stats.mean, stats.std)
 
                 case "wheel_speed" | "wheel_vel":
@@ -307,14 +320,20 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
         trial_factor: float | None = None,
     ) -> Interval | None:
         domain_key = f"{split}_domain"
+        if self.schema == "bwb_v0.1.0":
+            # v0.1.0's ts1 domains are the causal train/val/test partitions.
+            # ts2 domains are interleaved chunks and must not be substituted.
+            scope = "pretrain" if self.regime == "pretrain" else "ts1"
+            domain_key = f"{scope}_{split}_domain"
         if self.regime == "pretrain" and not self.split_pretrain_across_trials:
             # we are using entire recordings in pretrain
             domain_key = "domain"
 
+        movement_key = "movement_window" if self.schema == "bwb_v0.1.0" else "movement_intervals"
         match self.task:
             case "wheel_speed" | "wheel_vel":
                 interval = (
-                    recording.task_aligned_intervals.movement_intervals
+                    recording.task_aligned_intervals.get_nested_attribute(movement_key)
                     & recording.wheel.domain
                     & recording.get_nested_attribute(domain_key)
                 )
@@ -322,7 +341,7 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
                 if "whisker" not in recording:
                     return None
                 interval = (
-                    recording.task_aligned_intervals.movement_intervals
+                    recording.task_aligned_intervals.get_nested_attribute(movement_key)
                     & recording.whisker.domain
                     & recording.get_nested_attribute(domain_key)
                 )

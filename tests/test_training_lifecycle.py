@@ -1,6 +1,7 @@
 """Run in an allocated job: checkpoint cadence, atomic saves, and all-data mode."""
 
 from pathlib import Path
+import json
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,32 @@ from test_artifacts import fixture
 
 
 class TrainingLifecycleTests(unittest.TestCase):
+    def test_run_snapshots_sidecars_from_both_partitions(self):
+        from scripts.run_allen_pretraining import freeze_data_inputs
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "cache"
+            cache.mkdir()
+            for session in ("1", "2"):
+                write_json(cache / f"{session}.json", {"session_id": session})
+            registry = root / "source_registry.json"
+            write_json(registry, {"datasets": {"coding": {"stimulus_epochs_cache": str(cache)}}})
+            manifest = root / "source_manifest.json"
+            write_json(manifest, {"partitions": {
+                "pretrain": [{"dataset_id": "coding", "sessions": ["1"]}],
+                "eval": [{"dataset_id": "coding", "sessions": ["2"]}]}})
+            cfg = OmegaConf.create({"dataset": {"registry": str(registry), "split_manifest": str(manifest)}})
+            output = root / "run"
+            output.mkdir()
+            freeze_data_inputs(cfg, output)
+            frozen = json.loads(Path(cfg.dataset.registry).read_text())
+            saved_cache = Path(frozen["datasets"]["coding"]["stimulus_epochs_cache"])
+            (cache / "1.json").write_text("changed")
+            for session in ("1", "2"):
+                self.assertEqual(json.loads((saved_cache / f"{session}.json").read_text()),
+                                 {"session_id": session})
+
     def test_logging_preserves_shell_expressions_in_git_diff(self):
         cfg = OmegaConf.create({"seed": 42})
         diff = '+python_bin=${NUCLR_PYTHON:-$project_root/.venv/bin/python}\n'

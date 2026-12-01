@@ -1,0 +1,19 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_30epochs_compiled
+  - _self_
+
+# Depth-only: preserve width 256 and the temporal/spatiotemporal stage ratio.
+# 8 temporal + 16 spatial/temporal stages = 40 attention + FFN blocks.
+# 42,099,456 encoder parameters; 42,231,552 including the projector.
+# Standard duration-based windows and positive-match loss weighting.
+model:
+  dim: 256
+  self_heads: 4
+  t_layers: 8
+  st_layers: 16
+  rate_separation: false
+batch_size: 84
+micro_batch_size: 3
+num_epochs: 30
+wandb:
+  name: allen-ibl-parcc-42m-depth-standard-30epochs-batch84-compiled

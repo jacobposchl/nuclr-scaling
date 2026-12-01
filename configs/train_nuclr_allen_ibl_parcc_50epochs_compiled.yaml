@@ -1,0 +1,11 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_50epochs
+  - _self_
+
+# Full B200 preset: same data/model, effective batch 84, four accumulation passes.
+# Micro-batch 21 passed the 1,307-neuron population stress check (~141 GiB allocated).
+# Compile only feed-forward and rotary kernels; initial batches warm the cache.
+micro_batch_size: 21
+compile_kernels: true
+wandb:
+  name: allen-ibl-parcc-50epochs-batch84-micro21-compiled

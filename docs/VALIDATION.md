@@ -1,3 +1,283 @@
+# PARCC setup after importing main — November 22, 2026
+
+The checkout was fast-forwarded from `354b68a` to `224f9de`. Cluster-specific
+presets use the shared Allen releases and IBL v0.1.0 `selected_units`, with
+verified read-only Coding stimulus sidecars. The launcher detects the partition
+of an existing allocation and forwards config/override arguments. Runs snapshot
+sidecars as well as the registry/session manifest. A standalone Python 3.12.3
+environment was installed in `.venv`; exact installed dependencies and resolved
+Git commits are recorded in `requirements-parcc.lock`.
+
+Checks ran inside existing full-B200 job `10766420`, never on the login node:
+
+- Dependency compatibility check passed.
+- Regression suite: 94 tests, 91 passed and 3 optional checks skipped. The skipped
+  tests were the opt-in Allen real-data extraction smoke test and two Zen-source
+  parity checks. This is not a new source-parity validation.
+- All five PARCC presets composed and loaded all their selected session headers.
+  The combined preset contains 103 Behavior, 58 Coding, and 452 IBL sessions,
+  179,540 source-retained neurons and 179,306 available 20-second windows.
+- All 58 Coding sidecars matched shared-file session IDs and stimulus hashes.
+  New tests check read-only use, mismatch rejection, provenance invalidation,
+  native-metadata precedence, and freezing sidecars from both partitions.
+- Mocked launcher tests cover all three B200 partitions and reject pending or
+  unsupported jobs before `srun`. Shell syntax and whitespace checks passed.
+
+Detailed reports: `.validation-output/parcc-tests-20261122-fixed.log` and
+`.validation-output/parcc-preflight-20261122.json`. The project environment uses
+PyTorch 2.10.0, xformers 0.0.34, torch-brain 0.2.0, scikit-learn 1.8.0 and
+umap-learn 0.5.12. Shared datasets were not modified.
+
+## B200 batch calibration
+
+### Rate-separated 30-epoch launch — November 23, 2026
+
+Pulled `origin/main` to `34af6af` and restored the local PARCC paths and B200
+optimizations without merge conflicts. The pre-pull changes remain recoverable
+in stash `codex-preserve-parcc-b200-before-rate-variant-20261123`.
+
+`train_nuclr_allen_ibl_parcc_rate_separated_30epochs` inherits the new upstream
+rate-separated model/loss, retaining both weights at 0.1 and rate scale 10 Hz.
+It matches the completed baseline's 613-session cohort, 30 fresh epochs,
+micro-batch 21/effective batch 84, BF16, 28 workers and compiled kernels.
+Periodic checkpoints remain every five epochs, with `last.pt` every epoch.
+The correlation penalty is computed per micro-batch, not over accumulated 84
+window pairs. The completed baseline's artifacts are preserved.
+
+In existing B200 allocation 10766420, 28 targeted checks passed and one optional
+compiled-encoder parity test was skipped. These cover the rate branch, target
+construction, content-only contrastive loss, correlation gradients, accumulation,
+checkpoint reload, scheduling, lifecycle and resource checks. A separate actual
+compiled GPU test passed three largest-population forward/backward iterations
+at micro-batch 21, including Adam state and accumulated gradients. Both new heads
+received nonzero finite gradients. Peak allocation was 140.90 GiB and peak
+reservation 151.17 GiB for the 1,307-neuron Behavior population. Diagnostic
+weights were discarded before launching the fresh run.
+
+Artifacts: `.validation-output/rate-variant-20261123/validation.json` and
+`.validation-output/rate-variant-launch-20261123.log`. The new run is
+`runs/allen-ibl-parcc-rate-separated-30epochs-20261123`. Slurm denied an attempted
+extension of the current allocation; its cutoff remains November 24 at
+08:02:35 EST. The run may need continuation from its last completed checkpoint
+if the 30-epoch target exceeds the remaining reservation.
+
+### Optimized 30-epoch run — November 23, 2026
+
+Started `runs/allen-ibl-parcc-30epochs-compiled-20261123` in existing B200
+allocation 10766420 using `train_nuclr_allen_ibl_parcc_30epochs_compiled`.
+This is a fresh run with a 30-epoch learning-rate schedule, micro-batch 21,
+effective batch 84 (four accumulation passes), compiled kernels, BF16 and 28
+workers. All 613 sessions and the same non-optotagging window selection remain
+included. Periodic checkpoints are saved every five epochs and `last.pt` after
+every completed epoch. The resolved configuration was checked and the first
+85 optimizer updates completed with finite losses.
+
+The prior 50-epoch run was stopped; its completed epoch-2 checkpoint and saved
+configuration remain in `runs/allen-ibl-parcc-50epochs-20261122`. Its unfinished
+third epoch is not part of the fresh run. Switch provenance is recorded in
+`.validation-output/optimal-30epochs-switch-20261123.json`. The throughput-based
+estimate is about 12.3 hours for 30 epochs plus startup and checkpoint overhead.
+Early progress estimates include compilation and should not be extrapolated
+from the first update.
+
+### Full-memory sweep and longer confirmation — November 22–23, 2026
+
+`scripts/benchmark_b200_full_sweep.py` tested micro-batches 6, 7, 12, 14, 21,
+28, 42 and 84 with eager and compiled kernels in existing allocation 10766420.
+Every condition kept effective batch 84, BF16, all 28 loader workers, and the
+same seeded windows and per-window augmentations. Unlike the earlier cached
+experiment, these measurements include real data loading and the production
+accumulation loop. Losses, gradients, usable cohorts and optimizer-update counts
+were checked. Benchmark weights are discarded.
+
+Each size first underwent three forward/backward passes with both views holding
+the largest retained population: 1,307 neurons from Behavior session 1119946360.
+The stress check includes initialized Adam state and accumulation with resident
+gradients. It is deliberately more demanding than the typical mixed batch;
+its memory figures are not average training memory. Both execution modes fit
+through micro-batch 21 and ran out of memory at 28, 42 and 84. This does not imply
+that every ordinary batch of 28 or 84 would fail, but those sizes did not pass
+the fixed-size safety check for these variable populations.
+
+The initial compiled sweep reached Dynamo's default eight-specialization limit,
+causing some later shapes to fall back to eager execution. Compiled-kernel
+enablement now raises this limit to at least 64. The compiled grid was repeated
+without that warning; the earlier affected timings are superseded. The first
+1,260-window screening favored 7 and 12. Longer 5,040-window passes covered
+611 of the 613 sessions and favored 12: 108.87 pairs/s versus 102.02 for 7 and
+85.02 for eager 6. These figures include loader ramp-up on each pass.
+
+Because that ramp-up could bias the short screening against larger batches,
+a final comparison tested compiled 21, 14 and 12 plus eager 6 on 5,040 timed
+windows, after 420 untimed windows in the same uninterrupted loader iterator.
+Each condition has one complete warmup pass and two measured passes. Compilation
+and initial loader ramp-up are excluded, while loading throughout the measured
+interval is included. Each pass has 65 optimizer updates: five untimed and 60
+timed. Epoch estimates use 179,306 window pairs and exclude checkpoint overhead;
+they are not measurements of a complete optimized epoch or convergence.
+
+The timed cohort covers 610 sessions, with 5,037 usable pairs (1,242 Behavior,
+772 Coding and 3,023 IBL), 2,776,265 neurons across both views and 2,074,986 matched
+loss contributions. These counts agree across the final candidates and repeats.
+Results from the final comparison:
+
+| Micro-batch / execution | Accumulation passes | Timed pairs/s, both repeats | Median pairs/s | Stress allocated GiB | Stress reserved GiB |
+|---|---:|---:|---:|---:|---:|
+| 6 / eager | 14 | 86.72, 86.80 | 86.76 | 47.44 | 50.42 |
+| 12 / compiled | 7 | 112.91, 114.31 | 113.61 | 80.56 | 86.16 |
+| 14 / compiled | 6 | 115.48, 117.14 | 116.31 | 93.97 | 100.53 |
+| 21 / compiled | 4 | 121.45, 121.01 | 121.23 | 140.79 | 150.64 |
+
+Micro-batch 21 is fastest among these tested settings, approximately 4.2% faster
+than 14. Typical mixed-batch peak allocation in its timed passes was 45.26 GiB;
+the larger stress peak reflects the variable population sizes. The B200 reports
+178.35 GiB usable memory. Micro-batch 21 therefore leaves about 27.7 GiB beyond
+the stress test's peak reserved memory. The opt-in full-B200 compiled 50-epoch
+preset now selects micro-batch 21, effective batch 84, 28 workers, BF16 and
+checkpoints every five epochs. This does not rewrite the active run's saved
+configuration. No convergence comparison or universal batch-size optimum is
+claimed.
+
+The fastest tested setting increases throughput by 39.7% over eager micro-6,
+reducing projected epoch time by 28.4%: 24.65 minutes versus 34.44 minutes.
+Fifty epochs extrapolate to 20.54 hours versus 28.70 hours before compilation,
+checkpoint writing and other run-level overhead. The observed original first
+epoch took 36.0 minutes. All final candidates passed, with no compiler fallback
+warning or nonfinite loss/gradient failures in this comparison.
+
+Artifacts: `.validation-output/b200-full-sweep-20261122/`. `results-v2/` contains
+the eager grid, `results-v3/` the corrected compiled grid and first longer
+confirmation, and `steady-confirmation/` the final comparison. The controller
+preserves the last completed checkpoint and resumes the original run afterward.
+Two epochs were checkpointed before this sweep; the interrupted third epoch is
+repeated. Resume now preserves the saved five-epoch periodic checkpoint cadence
+instead of overriding it to every epoch; `last.pt` still updates every epoch.
+
+### Follow-up kernel optimization
+
+The input-cached profiler showed substantial small-operation and synchronization
+overhead. CPU synchronization time includes waiting for real GPU work and is
+not a direct estimate of avoidable idle time. A first exact change transfers all
+loss slicing lengths to Python once rather than reading GPU scalars repeatedly.
+It preserved losses, input gradients and projector gradients exactly on four
+real mixed-population batches, but improved throughput by only about 1%.
+
+Opt-in compilation fuses feed-forward and rotary kernels without changing model
+parameter names, attention segmentation, loss weighting or dataset selection.
+Two bounded experiments reproduced approximately 22% higher throughput at
+micro-batch 6. The second comparison used identical 168-pair inputs cached on
+the GPU, one warmup and three timed passes. The active experiment was suspended
+only during isolated measurements and resumed afterward with its in-memory
+state intact. The failed first extended diagnostic was a harness error (a list
+conversion applied twice), not a model failure; it resumed training automatically
+and was corrected before obtaining the results below.
+
+| Implementation | Micro-batch | Effective batch | Pairs/s |
+|---|---:|---:|---:|
+| Original | 6 | 84 | 87.09 |
+| Host loss slice lengths | 6 | 84 | 87.95 |
+| Fused feed-forward/rotary plus host lengths | 6 | 84 | 106.45 |
+| Same fused implementation | 12 | 84 | 117.44 |
+| Same fused implementation | 14 | 84 | 118.46 |
+
+These timings exclude compilation, input loading, checkpoint writing, and
+production progress hooks. They do not establish full-epoch throughput or
+worst-case memory safety for larger micro-batches. Isolated feed-forward output
+and input/parameter gradient checks passed for FP32 and BF16; maximum measured
+BF16 output difference was 0.001953125. Compiled dropout uses a different RNG
+sequence, so exact stochastic trajectory parity is not claimed. Diagnostic
+scripts, logs and JSON results are in `.validation-output/b200-optimize-20261122/`.
+
+Integrated compiled-encoder forward and gradient tests passed for two different
+population shapes, along with checkpoint-key compatibility and idempotent
+enablement. Of 96 discovered regression checks, 93 passed and three optional
+checks were skipped after rechecking the accumulation tests. The initial custom
+test wrapper lacked a multiprocessing entry-point guard, causing the distributed
+test to fail; the wrapper was fixed, and all nine accumulation tests passed via
+the standard unittest entry point. Logs: `tests.log` and
+`accumulation-recheck.log` in the diagnostic directory. Live training resumed
+after all isolated GPU tests, with its original implementation still active.
+
+### Earlier batch and input-pipeline measurements
+
+After this calibration, the user selected **micro-batch 6, effective batch 84**
+(14 accumulation passes) for all PARCC presets. The tables and configuration
+checks below record the earlier calibration settings. At the measured micro-6
+rate of 16.37 pairs/s, the full 613-session joint epoch extrapolates to about
+183 minutes. This estimate used two loader workers; the later input-pipeline
+diagnostic below supersedes it for other worker counts.
+
+A subsequent bounded diagnostic at micro-batch 6/effective batch 84 used the
+same 168 pairs for each condition, one warmup and two timed passes. Throughput
+averaged 17.4 pairs/s with two workers, 51.6 with eight, and 86.9 with prepared
+inputs cached in host memory. The eight-worker result projects to about 58
+minutes per joint epoch, but is not a full-epoch measurement. Loader inputs in
+this diagnostic used pinned memory. Results and the diagnostic script are in
+`.validation-output/b200-profile-20261122/`.
+
+The user subsequently requested all allocated CPU capacity: PARCC presets now
+use 28 persistent loader workers, pinned memory, micro-batch 6 and effective
+batch 84. The launcher limits OMP, MKL and OpenBLAS to one thread per process.
+The initial production epoch subsequently took 2,162 seconds (36.0 minutes).
+The full-memory sweep above provides the later comparisons with 28 workers;
+the earlier two- and eight-worker estimates do not describe this setup.
+
+After the setup checks passed, `scripts/benchmark_pretraining_batches.py` ran on
+the same existing B200 allocation using the project environment and the production
+training loop. Each candidate used fresh weights, the same 384 seeded window pairs
+(98 Behavior, 55 Coding, 231 IBL), fixed per-window augmentations, two loader
+workers, BF16, a complete warmup pass, and two measured passes. All 384 pairs
+contributed in every pass, losses/gradients were finite, and optimizer update
+counts matched accumulation settings. No checkpoints or final embeddings were
+saved; all calibration weights were discarded.
+
+At effective batch 96:
+
+| Micro-batch | Median window pairs/s | Stress peak GiB |
+| --- | ---: | ---: |
+| 3 | 16.21 | 23.90 |
+| 6 | 16.37 | 47.44 |
+| 8 | 14.31 | 63.14 |
+| 12 | 13.66 | 94.62 |
+| 16 | 14.00 | 126.08 |
+| 24 | Not timed | Out of memory in stress test |
+
+The stress test repeats a 20-second window from the largest retained population,
+Behavior session `1119946360` with 1,307 units, retaining all units in both views.
+It includes Adam states and already-accumulated gradients. This is deliberately
+conservative, not a typical mixed batch. The GPU reported 178.35 GiB total.
+Micro-batch 3 peaked at 12.43 GiB during ordinary mixed-data training. The failure
+at 24 establishes a stress-case failure, not a measured ordinary-batch failure.
+
+With micro-batch 3, effective batches 48, 96 and 192 measured 14.44, 16.21 and
+13.32 pairs/s respectively. These are short sequential warm-cache measurements
+with two repeats; shared-system and timing variability limit causal comparisons.
+They do not identify the best effective batch for convergence or downstream probes.
+
+The practical starting choice is **micro-batch 3, effective batch 96**, now in the
+PARCC base preset and inherited by its dataset variants. Micro-batch 3 was within
+1% of the fastest tested micro-batch while using about half its stress memory.
+The automatic selection rule chooses the smallest micro-batch within 5% of the
+fastest rate and with at least 15% stress headroom. Effective batch 96 is the
+measured reference setting, not a new claim about learning quality. The imported
+non-PARCC presets retain their original settings. Individual dataset variants
+may have different throughput optima.
+
+After applying the recommendation, all five PARCC presets were recomposed and
+checked for micro-batch 3, effective batch 96, 32 accumulation steps, 10 epochs,
+and checkpoint-every-epoch settings. That final check is recorded in
+`.validation-output/parcc-final-configs-20261122.log`.
+
+At the selected measured rate, 179,306 joint windows extrapolate to roughly
+3.1 hours per epoch before additional full-run I/O/checkpoint overhead. This is
+an estimate from a bounded sample, not a measured full epoch. A full pretraining
+experiment was not launched.
+
+Raw results, sampled windows, inventory, resolved configuration, package/source
+provenance, and candidate logs are under
+`.validation-output/b200-calibration-20261122/`; `summary.json` records the
+micro-batch selection and all candidate results.
+
 # CPU validation — November 12, 2026
 
 This section records the November 12 CPU stage. Later GPU results are recorded

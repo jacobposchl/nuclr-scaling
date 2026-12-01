@@ -1,0 +1,12 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_rate_separated_30epochs
+  - _self_
+
+num_epochs: 10
+samples_per_recording: null
+ckpt:
+  enable: true
+  every_n_epochs: 1
+  save_last: true
+  load_from: null
+  resume: false
