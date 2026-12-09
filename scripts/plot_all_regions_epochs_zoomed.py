@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 
 from scripts.compare_all_regions_epochs import render
+from scripts.publish_output import publish_output
 from src.artifacts.store import ArtifactStore, file_digest, write_json
 
 
@@ -29,6 +30,8 @@ def main():
         y_limits_percent={'VB': [50, 64], 'VC': [48, 68], 'IBL': [15, 27]},
         scripts={name:file_digest(Path(__file__).with_name(name)) for name in
                  ('plot_all_regions_epochs_zoomed.py', 'compare_all_regions_epochs.py')}))
+    args.output = publish_output(args.output, 'plot_all_regions_epochs_zoomed', artifact_root=store.root,
+                                 parents=[dict(kind='analyses', id=source.name)])
     print('ZOOM_COMPLETE', args.output, flush=True)
 
 

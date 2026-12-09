@@ -53,14 +53,16 @@ class Logger:
         )
 
     @skip_if_dummy
-    def init_wandb(self, cfg: DictConfig):
+    def init_wandb(self, cfg: DictConfig, upload_code: bool = True):
+        self.upload_code = upload_code
         Path(cfg.dir).mkdir(exist_ok=True, parents=True)
         wandb.init(**cfg)  # type: ignore
         wandb.define_metric("train/step")
         wandb.define_metric("*", step_metric="train/step")
         assert wandb.run is not None
         self.wandb_run = wandb.run
-        self.wandb_run.log_code(root=".", include_fn=wandb_code_include_fn)
+        if upload_code:
+            self.wandb_run.log_code(root=".", include_fn=wandb_code_include_fn)
         self.run_id = self.wandb_run.id
 
     @skip_if_dummy
@@ -74,7 +76,7 @@ class Logger:
 
             # Add git info to config
             config["git"] = {"commit_id": commit_id}
-            if diff:
+            if diff and getattr(self, "upload_code", True):
                 config["git"]["diff"] = diff
         except Exception:
             # If git info can't be retrieved, continue without it
@@ -173,8 +175,12 @@ def _pbar_value_format(value):
 
 
 def wandb_code_include_fn(path: str):
-    # TODO fill in all inclusions and exclusions
     _path = Path(path)
+    # Execution snapshots and retained outputs have their own artifact records.
+    # Walking them into every live training code snapshot duplicates history.
+    if any(part in {"artifacts", "runs", "figures", ".git", ".validation-deps", ".uv-cache"}
+           for part in _path.parts):
+        return False
     if sys.prefix in str(_path):
         # Ignore any paths containing the Python path (virtual env)
         return False

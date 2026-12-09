@@ -1,0 +1,31 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_42m_30epochs_compiled
+  - _self_
+
+# Fresh width-scaled 42,040,832-parameter NuCLR: VB88 + VC58 + IBL391.
+dataset:
+  registry: configs/registries/parcc_allen_ibl_probe_qc.json
+  split_manifest: configs/splits/allen_ibl_pretrain_probe_qc.json
+  probe_qc: exclude_fail
+
+num_epochs: 30
+batch_size: 84
+micro_batch_size: 7
+num_workers: 8
+compile_kernels: false  # Keep the validated four-GPU eager setup.
+samples_per_recording: null
+
+ckpt:
+  enable: true
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 5
+  save_last: true
+  load_from: null
+  resume: false
+
+wandb:
+  name: nuclr-42m-vb88-vc58-ibl391-probe-qc-30epochs
+  tags: [nuclr, pretraining, width-42m, vb88, vc58, ibl391, probe-qc]
+
+
+output_dir: ${artifact_root}/.working/pretraining/allen-ibl-pretrain537-probe-qc-42m-30epochs/${now:%Y%m%d-%H%M%S-%f}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "root": "/vast/projects/dyer1/lab/shared/neural_data",
+  "datasets": {
+    "allen_visual_behavior": {
+      "directory": "allen_visual_behavior_neuropixels_2022/processed",
+      "release": "visual_behavior_2022_shared_all_regions",
+      "domain": "domain",
+      "region_key": "structure_acronym",
+      "probe_key": "probe_id",
+      "unit_policy": "all_units_retained_by_source_preprocessing",
+      "notes": "103 local sessions with all source-retained brain regions. Sample the full available recording, excluding optotagging blocks. Existing preprocessing ends spikes five minutes before optotagging; discarded source data cannot be recovered by changing this registry.",
+      "optotagging": {
+        "interval_path": "intervals/blocks/optotagging"
+      }
+    }
+  }
+}

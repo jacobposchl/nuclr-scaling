@@ -1,7 +1,7 @@
 """Frozen neuron identities for ZEN, from a legacy cache or a collection.
 
 Collection row order is never assumed to match a recording's unit order. The
-IBL dataset exposes session/unit IDs, whereas collections include a dataset
+behavior datasets expose session/unit IDs, whereas collections include a dataset
 prefix. Construct the former explicitly from the collection's metadata.
 """
 
@@ -17,6 +17,7 @@ from torch import nn
 from torch_brain.batching import chain
 
 from src.artifacts.store import ArtifactStore, file_digest
+from src.artifacts.lifecycle import resolve_path
 
 
 @dataclass
@@ -56,7 +57,7 @@ class EmbTable(nn.Module):
         self.ctx_duration = float(ctx_duration)
         self.missing_policy = missing_policy
         if embs_path is not None:
-            path = Path(embs_path).expanduser().resolve(strict=True)
+            path = resolve_path(embs_path, root=artifact_root).resolve(strict=True)
             data = torch.load(path, map_location="cpu", weights_only=False)
             values = torch.cat([data["train_embs"], data["eval_embs"]]).float()
             ids = [str(x) for x in list(data["train_uids"]) + list(data["eval_uids"])]
@@ -144,7 +145,14 @@ class EmbTable(nn.Module):
             required = set()
             for rid in ds.recording_ids:
                 units = ds.get_recording(rid).units
-                keep = units.qc_neural.astype(str) != "FAIL"
+                if hasattr(units, "qc_neural"):
+                    keep = units.qc_neural.astype(str) != "FAIL"
+                elif self.provenance.get("dataset_id") == "allen_visual_behavior":
+                    # VB lacks the IBL neural-QC field. Match the existing
+                    # DropQCNeuralFailProbes transform: retain its source units.
+                    keep = np.ones(len(units.id), dtype=bool)
+                else:
+                    raise ValueError(f"{ds.split}/{rid}: missing neural-QC metadata")
                 required.update(str(uid) for uid in units.id[keep])
             missing = sorted(required - self.id_to_idx_map.keys())
             if not required or len(missing) == len(required):

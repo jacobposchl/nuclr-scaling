@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "entity": "nuclr-scaling",
+  "entity_source": "User-confirmed W&B team",
+  "project": "analysis",
+  "pretraining_project": "pretraining",
+  "analysis_project": "analysis",
+  "source_projects": ["research", "sandbox"],
+  "project_status": "two-project workflow; research and sandbox retired after verified preservation",
+  "large_file_policy": "upload_new_scientific_payloads; explicitly reference historical archive payloads",
+  "remote_inventory_status": "original history preserved; checkpoint and all-product inventories published",
+  "historical_analysis_backfill_status": "35 analyses uploaded and verified after user authorization: 20 complete, 15 selected files; see catalog/migration/historical-analysis-upload-verification.json",
+  "pilot": {
+    "pretraining_run": "runs/single-dataset-10epochs-20261125/nuclr-ibl",
+    "checkpoint_id": "1aba1059e9b257327aab750188304c3b947b3a4f3b53cec61768637d0b0f92fd",
+    "collection_id": "6611b70c9da3c6c5cd5bd77e8950d0309f2fcb34544b76293a2585480193678e",
+    "decoder_run_ids": ["xxq1w39m", "af2xrc4m"]
+  }
+}

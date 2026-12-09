@@ -6,7 +6,6 @@ Coordinates are never clipped, quantized, centered per session, or mirrored.
 """
 
 from dataclasses import dataclass, fields
-import json
 from pathlib import Path
 
 import h5py

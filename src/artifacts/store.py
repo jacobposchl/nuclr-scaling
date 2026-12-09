@@ -7,6 +7,7 @@ published artifacts. JSON identity excludes display labels and timestamps.
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import importlib.metadata
 import json
@@ -15,6 +16,8 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+
+from .lifecycle import catalog_lock, record_locations, resolve_path
 
 
 KINDS = {"checkpoints", "collections", "analyses"}
@@ -58,11 +61,51 @@ def implementation_stamp():
 class ArtifactStore:
     def __init__(self, root="artifacts"):
         self.root = Path(root).expanduser().resolve()
+        self._catalog_defer_depth = 0
+        self._catalog_dirty = False
 
     def path(self, kind, artifact_id):
         if kind not in KINDS or not re.fullmatch(r"[0-9a-f]{64}", artifact_id):
             raise ValueError("Expected a valid artifact kind and full SHA256 ID")
         return self.root / kind / artifact_id
+
+    def resolve_path(self, path):
+        """Resolve moved legacy locations without changing scientific recipes."""
+        return resolve_path(path, self.root)
+
+    def rebuild_checkpoint_catalog(self):
+        from .catalog import rebuild_checkpoint_catalog
+        return rebuild_checkpoint_catalog(self)
+
+    @contextmanager
+    def defer_checkpoint_catalog(self):
+        """Batch derived-index refreshes; publish and verify every payload normally.
+
+        Migration callers can avoid rebuilding the complete checkpoint index for
+        every imported file. The outermost exit rebuilds once, including when a
+        caller raises after publishing some checkpoints. Manifests and explicit
+        relocation mappings are committed immediately and remain authoritative.
+        """
+        self._catalog_defer_depth += 1
+        try:
+            yield self
+        finally:
+            self._catalog_defer_depth -= 1
+            if self._catalog_defer_depth == 0 and self._catalog_dirty:
+                self.rebuild_checkpoint_catalog()
+                self._catalog_dirty = False
+
+    def _refresh_checkpoint_catalog(self):
+        if self._catalog_defer_depth:
+            self._catalog_dirty = True
+        else:
+            self.rebuild_checkpoint_catalog()
+
+    def _published(self, kind, artifact_id):
+        if kind == "checkpoints":
+            self._refresh_checkpoint_catalog()
+        from .tracking import publish_artifact
+        publish_artifact(self, kind, artifact_id)
 
     def identity(self, kind, recipe):
         if kind not in KINDS:
@@ -94,8 +137,9 @@ class ArtifactStore:
         """Yield (staging path or None on a cache hit, artifact ID).
 
         Failed producers leave no completed result. Concurrent identical writes
-        are serialized with a lock; an abandoned lock is reported, never silently
-        stolen. The winner publishes by a same-filesystem directory rename.
+        are rejected by a kernel lock, released automatically after process exit.
+        Old directory locks are reported rather than silently removed. The winner
+        publishes by a same-filesystem directory rename.
         """
         recipe = json.loads(canonical(recipe))
         artifact_id = self.identity(kind, recipe)
@@ -104,39 +148,54 @@ class ArtifactStore:
         if destination.exists():
             self.read(kind, artifact_id)
             yield None, artifact_id
+            self._published(kind, artifact_id)
             return
-        lock = destination.parent / ("." + artifact_id + ".lock")
+        old_lock = destination.parent / ("." + artifact_id + ".lock")
+        if old_lock.exists():
+            raise RuntimeError(f"Legacy artifact lock requires review: {old_lock}")
+        lock_root = self.root / ".working" / "locks"
+        lock_root.mkdir(parents=True, exist_ok=True)
+        lock = (lock_root / f"{kind}-{artifact_id}.lock").open("a")
         try:
-            lock.mkdir()
-        except FileExistsError:
-            raise RuntimeError(f"Artifact is being written (or has a stale lock): {lock}") from None
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            raise RuntimeError(f"Artifact publication lock is held: {kind}/{artifact_id}") from None
         stage = None
+        published = False
         try:
             if destination.exists():
                 self.read(kind, artifact_id)
                 yield None, artifact_id
-                return
-            stage = Path(tempfile.mkdtemp(prefix=".partial-", dir=destination.parent))
-            yield stage, artifact_id
-            files = {}
-            for path in sorted(stage.rglob("*")):
-                if path.is_symlink():
-                    raise ValueError("Artifact payloads must not contain symlinks")
-                if path.is_file():
-                    if path.name == "manifest.json":
-                        raise ValueError("manifest.json is reserved for the store")
-                    files[str(path.relative_to(stage))] = file_digest(path)
-            write_json(stage / "manifest.json", {
-                "schema_version": SCHEMA_VERSION, "kind": kind, "id": artifact_id,
-                "label": label, "created_at": datetime.now(timezone.utc).isoformat(),
-                "recipe": recipe, "parents": list(parents), "files": files,
-            })
-            os.rename(stage, destination)
-            stage = None
+            else:
+                working = self.root / ".working" / "publication"
+                working.mkdir(parents=True, exist_ok=True)
+                stage = Path(tempfile.mkdtemp(prefix=f"{kind}-{artifact_id[:12]}-", dir=working))
+                yield stage, artifact_id
+                files = {}
+                for path in sorted(stage.rglob("*")):
+                    if path.is_symlink():
+                        raise ValueError("Artifact payloads must not contain symlinks")
+                    if path.is_file():
+                        if path == stage / "manifest.json":
+                            raise ValueError("manifest.json is reserved for the store")
+                        files[str(path.relative_to(stage))] = file_digest(path)
+                write_json(stage / "manifest.json", {
+                    "schema_version": SCHEMA_VERSION, "kind": kind, "id": artifact_id,
+                    "label": label, "created_at": datetime.now(timezone.utc).isoformat(),
+                    "recipe": recipe, "parents": list(parents), "files": files,
+                })
+                os.rename(stage, destination)
+                stage = None
+            published = True
         finally:
             if stage is not None:
                 shutil.rmtree(stage)
-            lock.rmdir()
+            lock.close()
+        if published:
+            # Network work never holds the artifact publication lock. A failed
+            # upload leaves retry state and does not unpublish local products.
+            self._published(kind, artifact_id)
 
     def list(self, kind=None):
         kinds = [kind] if kind else sorted(KINDS)
@@ -153,17 +212,220 @@ class ArtifactStore:
         training_provenance should contain the run identifier, dataset/session
         selections, and split artifact, or explicitly state unknown provenance.
         """
-        path = Path(path).expanduser().resolve(strict=True)
+        path = self.resolve_path(path).resolve(strict=True)
         recipe = {"checkpoint_sha256": file_digest(path), "training": training_provenance}
         with self.build("checkpoints", recipe, label) as (stage, artifact_id):
             if stage is not None:
                 write_json(stage / "reference.json", {"path": str(path), "size": path.stat().st_size})
         return artifact_id
 
-    def checkpoint_path(self, artifact_id):
-        manifest = self.read("checkpoints", artifact_id)
+    def checkpoint_id_for_path(self, path, verify=True):
+        """Reuse a producer's identity when a path identifies it unambiguously.
+
+        Equal weights alone do not merge historical scientific identities. A
+        shared legacy payload can have multiple valid registrations; ambiguous
+        paths return None so callers can use their original provenance recipe.
+        """
+        requested = Path(path).expanduser()
+        requested = Path(os.path.abspath(requested if requested.is_absolute()
+                                           else self.root.parent / requested))
+        payload = self.resolve_path(path)
+        checkpoint_root = self.root / "checkpoints"
+        if payload.is_relative_to(checkpoint_root):
+            relative = payload.relative_to(checkpoint_root)
+            if len(relative.parts) > 1 and re.fullmatch(r"[0-9a-f]{64}", relative.parts[0]):
+                artifact_id = relative.parts[0]
+                if self.checkpoint_path(artifact_id, verify=verify) == payload:
+                    return artifact_id
+        exact, candidates = [], []
+        for manifest in self.list("checkpoints"):
+            artifact_id = manifest["id"]
+            reference = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
+            original = Path(reference["path"]).expanduser()
+            if not reference.get("relative"):
+                original = Path(os.path.abspath(original if original.is_absolute()
+                                                else self.root.parent / original))
+                if original == requested:
+                    exact.append(artifact_id)
+            if self.checkpoint_path(artifact_id, verify=False) == payload:
+                candidates.append(artifact_id)
+        matches = exact or candidates
+        if len(matches) == 1:
+            self.checkpoint_path(matches[0], verify=verify)
+            return matches[0]
+        # A resumed execution can inherit a logical epoch name for a shared
+        # legacy payload. Its explicit pointer preserves the source identity
+        # even though the new working alias was never in the old manifest.
+        pointer = self.resolve_path(requested.parent / "checkpoint_artifacts.json")
+        if pointer.is_file():
+            record = json.loads(pointer.read_text())
+            if record.get("schema_version") != 1 or not isinstance(record.get("checkpoints"), dict):
+                raise ValueError(f"Invalid checkpoint pointers: {pointer}")
+            pointed = set()
+            for item in record["checkpoints"].values():
+                role = item.get("role")
+                name = f"epoch_{item.get('epoch')}.pt" if role == "epoch" else f"{role}.pt"
+                artifact_id = item.get("artifact_id")
+                if name != requested.name or not artifact_id or not item.get("path"):
+                    continue
+                if (self.resolve_path(item["path"]) == payload
+                        and self.checkpoint_path(artifact_id, verify=False) == payload):
+                    pointed.add(artifact_id)
+            if len(pointed) == 1:
+                artifact_id = pointed.pop()
+                self.checkpoint_path(artifact_id, verify=verify)
+                return artifact_id
+        return None
+
+    def publish_directory(self, source, kind, recipe, label="", parents=(), remove_source=False):
+        """Publish a completed working product through the normal store contract.
+
+        The source must not contain symlinks or a root artifact manifest. Nested
+        historical manifests are retained as evidence. Source removal is opt-in
+        and occurs only after payload
+        equality has been verified, including on a cache hit.
+        """
+        source = Path(source).expanduser()
+        if source.is_symlink():
+            raise ValueError("Publish the actual product directory, not a symbolic link")
+        source = source.resolve(strict=True)
+        if not source.is_dir():
+            raise ValueError("Expected a completed product directory")
+        files = {}
+        for path in sorted(source.rglob("*")):
+            if path.is_symlink() or path == source / "manifest.json":
+                raise ValueError(f"Cannot republish an artifact manifest or symlink: {path}")
+            if path.is_file():
+                files[str(path.relative_to(source))] = file_digest(path)
+        with self.build(kind, recipe, label, parents) as (stage, artifact_id):
+            if stage is not None:
+                for relative, checksum in files.items():
+                    destination = stage / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source / relative, destination)
+                    if file_digest(destination) != checksum:
+                        raise ValueError(f"Product changed while being published: {relative}")
+        published = self.read(kind, artifact_id)
+        if published["files"] != files:
+            raise ValueError("Existing artifact recipe has different payloads")
+        if remove_source:
+            current = {str(path.relative_to(source)): file_digest(path)
+                       for path in sorted(source.rglob("*")) if path.is_file()}
+            if current != files:
+                raise ValueError("Working product changed before retirement")
+            record_locations({str(source): str(self.path(kind, artifact_id))}, self.root)
+            shutil.rmtree(source)
+        return artifact_id
+
+    def publish_checkpoint(self, path, training_provenance, label="", remove_source=False,
+                           wandb_run=None, provenance_files=()):
+        """Publish retained checkpoint bytes and their provenance atomically.
+
+        New products own their weights. Re-registering a legacy reference keeps
+        its ID and manifest intact and materializes its bytes separately. Use
+        remove_source only for a retained, completed write, never rolling resume
+        state. A retry after interruption is idempotent.
+        """
+        # A producer may deliberately rewrite a working filename which already
+        # has a historical relocation. Publish the bytes it just wrote.
+        direct = Path(path).expanduser()
+        if remove_source and direct.is_symlink():
+            raise ValueError("Cannot retire a checkpoint through a symbolic link")
+        source = (direct if direct.exists() else self.resolve_path(path)).resolve(strict=True)
+        checksum = file_digest(source)
+        recipe = {"checkpoint_sha256": checksum, "training": training_provenance}
+        with self.build("checkpoints", recipe, label,
+                        parents=training_provenance.get("parents", ())) as (stage, artifact_id):
+            if stage is not None:
+                destination = stage / "checkpoint.pt"
+                if remove_source:
+                    try:
+                        os.link(source, destination)
+                    except OSError:
+                        shutil.copy2(source, destination)
+                else:
+                    shutil.copy2(source, destination)
+                if file_digest(destination) != checksum:
+                    raise ValueError("Checkpoint changed while being published")
+                write_json(stage / "reference.json", {
+                    "path": "checkpoint.pt", "relative": True,
+                    "size": destination.stat().st_size, "original_name": source.name,
+                })
+                for record in provenance_files:
+                    record = Path(record)
+                    if record.is_file():
+                        destination = stage / "provenance" / record.name
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(record, destination)
+        payload = self.checkpoint_path(artifact_id, verify=False)
+        if not payload.is_relative_to(self.root / "checkpoints"):
+            payload = self.materialize_checkpoint(artifact_id)
+        if wandb_run is not None:
+            from .tracking import publish_artifact
+            publish_artifact(self, "checkpoints", artifact_id, run=wandb_run)
+        if remove_source and source != payload:
+            # Publication and local catalog are complete before removing the
+            # working name. An explicit mapping preserves frozen input paths.
+            if file_digest(source) != checksum:
+                raise ValueError("Working checkpoint changed before retirement")
+            record_locations({str(source): str(payload)}, self.root)
+            source.unlink()
+        return artifact_id
+
+    def materialize_checkpoint(self, artifact_id, copy_source=False):
+        """Give a legacy checkpoint owned storage without editing its manifest.
+
+        Identical registered bytes share one payload. The original name is kept
+        until the caller verifies its migration and removes it. Retained source
+        checkpoints must be immutable; rolling files should be published via
+        publish_checkpoint, which takes a separate snapshot by default. Use
+        copy_source=True when loading a legacy registration as a training input
+        so later in-place source edits cannot affect its owned payload.
+        """
+        manifest = self.read("checkpoints", artifact_id, verify=False)
+        checksum = manifest["recipe"]["checkpoint_sha256"]
+        source = self.checkpoint_path(artifact_id)
+        if source.is_relative_to(self.root / "checkpoints"):
+            return source
+        destination = self.root / "checkpoints" / "payloads" / checksum / "checkpoint.pt"
+        with catalog_lock(self.root, "checkpoint-payload-" + checksum):
+            if destination.exists():
+                if file_digest(destination) != checksum:
+                    raise ValueError(f"Corrupt owned checkpoint payload: {destination}")
+            else:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                working = self.root / ".working" / "publication"
+                working.mkdir(parents=True, exist_ok=True)
+                stage = Path(tempfile.mkdtemp(prefix="checkpoint-payload-", dir=working))
+                try:
+                    temporary = stage / "checkpoint.pt"
+                    try:
+                        if copy_source:
+                            shutil.copy2(source, temporary)
+                        else:
+                            os.link(source, temporary)
+                    except OSError:
+                        shutil.copy2(source, temporary)
+                    if file_digest(temporary) != checksum:
+                        raise ValueError("Checkpoint changed while being materialized")
+                    os.replace(temporary, destination)
+                finally:
+                    shutil.rmtree(stage)
         reference = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
-        path = Path(reference["path"])
-        if file_digest(path) != manifest["recipe"]["checkpoint_sha256"]:
+        record_locations({reference["path"]: str(destination), str(source): str(destination)}, self.root)
+        self._refresh_checkpoint_catalog()
+        return destination
+
+    def checkpoint_path(self, artifact_id, verify=True, resolve_location=None):
+        manifest = self.read("checkpoints", artifact_id, verify=verify)
+        reference = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
+        if reference.get("relative"):
+            folder = self.path("checkpoints", artifact_id)
+            path = (folder / reference["path"]).resolve()
+            if not path.is_relative_to(folder):
+                raise ValueError("Checkpoint reference escapes its artifact")
+        else:
+            path = (resolve_location or self.resolve_path)(reference["path"])
+        if verify and file_digest(path) != manifest["recipe"]["checkpoint_sha256"]:
             raise ValueError("Checkpoint bytes changed after registration")
         return path

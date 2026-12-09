@@ -8,14 +8,16 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
 import re
 import subprocess
-import sys
 import time
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(resolve_path(path).read_text())
 
 
 def write_json(path, value):
@@ -38,9 +40,10 @@ def validate_allocation(old_step, job, current_step, status):
 def completed_checkpoint(status, target, run):
     if int(status.get('completed_epochs', 0)) < target:
         return None
-    checkpoint = Path(status['last_completed_checkpoint']).resolve()
-    directory = Path(status['checkpoint_dir']).resolve()
-    if not directory.is_relative_to(run.resolve() / 'checkpoints') or checkpoint.parent != directory:
+    checkpoint = resolve_path(status['last_completed_checkpoint'])
+    directory = resolve_path(status['checkpoint_dir'])
+    expected = resolve_path(Path(status['checkpoint_dir']) / 'last.pt')
+    if not directory.is_relative_to(resolve_path(run) / 'checkpoints') or checkpoint != expected:
         raise RuntimeError('Resume checkpoint is outside the requested training run')
     if not checkpoint.is_file() or checkpoint.stat().st_size == 0:
         raise RuntimeError('Completed checkpoint is missing or empty')
@@ -95,7 +98,7 @@ def main():
     args = parser.parse_args()
     job, current_step = os.environ.get('SLURM_JOB_ID', ''), os.environ.get('SLURM_STEP_ID', '')
     config = read_json(args.config)
-    work = Path(config['work_directory'])
+    work = working_path(config['work_directory'], root=config.get('store', 'artifacts'))
     work.mkdir(parents=True, exist_ok=True)
     with (work / 'interleave.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -107,7 +110,7 @@ def main():
         if args.workers < 1 or args.workers + 2 > int(os.environ['SLURM_CPUS_PER_TASK']):
             raise ValueError('Input workers exceed the allocated CPU budget')
         for item in config['checkpoints']:
-            path = Path(item['path'])
+            path = resolve_path(item['path'])
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError(f'Missing extraction checkpoint: {path}')
         if not step_active(args.old_step):

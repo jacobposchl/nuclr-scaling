@@ -5,6 +5,7 @@ import json
 import multiprocessing as mp
 import os
 from pathlib import Path
+from src.artifacts.lifecycle import resolve_path
 
 from scripts.compare_e10_visual_regions import DATASETS, REGIONS, evaluate
 from scripts.plot_visual_region_decoding_epochs import write_csv
@@ -31,7 +32,7 @@ def dataset_recipe(recipe, dataset):
 
 
 def load_entry(root, work, label, model):
-    directory = root / work
+    directory = resolve_path(root / work)
     plan = json.loads((directory / 'plan.json').read_text())['collections']
     completed = json.loads((directory / 'completed.json').read_text())['collections']
     matches = [e for e in plan if e['label'] == label]
@@ -138,9 +139,9 @@ def plot(folder, results):
 
 def main():
     parser = argparse.ArgumentParser(__doc__)
-    parser.add_argument('--extractions', type=Path, default=Path('artifacts/extraction_runs'))
-    parser.add_argument('--work', type=Path, default=Path('artifacts/analysis_runs/e10-single-scaled-four-models'))
-    parser.add_argument('--atlas', type=Path, default=Path('results/cache/ibl_atlas_regions'))
+    parser.add_argument('--extractions', type=Path, default=Path('artifacts/.working/extraction'))
+    parser.add_argument('--work', type=Path, default=Path('artifacts/.working/analysis/e10-single-scaled-four-models'))
+    parser.add_argument('--atlas', type=Path, default=Path('artifacts/.working/cache/ibl_atlas_regions'))
     parser.add_argument('--workers', type=int, default=3)
     args = parser.parse_args()
     if not os.environ.get('SLURM_JOB_ID') or not os.environ.get('SLURM_STEP_ID'):

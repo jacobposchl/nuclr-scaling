@@ -20,7 +20,8 @@ class ZenConfigTests(unittest.TestCase):
         references = json.loads((PROJECT / "configs/references/zen_ibl_may01.json").read_text())["runs"]
         with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):
             for task, run in references.items():
-                for embeddings in ("zen_reference", "zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10"):
+                for embeddings in ("zen_reference", "zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10",
+                                   "zen_nuclr_42m_deep_e5", "zen_nuclr_42m_deep_e10"):
                     cfg = OmegaConf.to_container(compose(config_name="train_zen_ibl", overrides=[
                         f"task={task}", f"unit_encoder={embeddings}"]), resolve=True)
                     for key, value in run["config"].items():

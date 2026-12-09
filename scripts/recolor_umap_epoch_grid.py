@@ -122,7 +122,7 @@ def main():
     parser.add_argument('--source', required=True)
     parser.add_argument('--store', type=Path, default=Path('artifacts'))
     parser.add_argument('--coding-labels', type=Path, required=True)
-    parser.add_argument('--atlas', type=Path, default=Path('results/cache/ibl_atlas_regions'))
+    parser.add_argument('--atlas', type=Path, default=Path('artifacts/.working/cache/ibl_atlas_regions'))
     args = parser.parse_args()
     if not os.environ.get('SLURM_JOB_ID') or not os.environ.get('SLURM_STEP_ID'):
         raise RuntimeError('Run on the existing CPU analysis allocation')
@@ -194,7 +194,9 @@ def main():
     result = dict(analysis_id=aid, directory=str(store.path('analyses', aid)))
     pointer = ('umap_colorways_all_neurons_analysis.json' if source['recipe']['per_dataset'] is None
                else 'umap_colorways_analysis.json')
-    write_json(Path('artifacts/extraction_runs/nuclr-and-rd-all-checkpoints') / pointer, result)
+    pointer_directory = store.root / 'catalog' / 'views' / args.source
+    pointer_directory.mkdir(parents=True, exist_ok=True)
+    write_json(pointer_directory / pointer, result)
     print(json.dumps(result), flush=True)
 
 

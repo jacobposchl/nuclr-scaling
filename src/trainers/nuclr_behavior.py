@@ -152,6 +152,19 @@ class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
             self.logger.info("Calling decoder.connnect_dataset()")
             self.decoder.connect_dataset(self.train_dataset)
 
+        ccf_cfg = self.cfg.get("ccf")
+        if bool(ccf_cfg is not None) != bool(getattr(self.decoder, "requires_ccf", False)):
+            raise ValueError("CCF decoder and coordinate configuration must be enabled together")
+        self.ccf_provenance = None
+        if ccf_cfg is not None:
+            from src.decoding.ccf import connect_ccf
+            self.ccf_provenance = connect_ccf(
+                self.decoder, (self.train_dataset, self.val_dataset, self.test_dataset),
+                ccf_cfg, self.cfg.artifact_root)
+        if ckpt is not None and ckpt.get("ccf_provenance") != self.ccf_provenance:
+            raise ValueError("CCF source or policy changed; cannot load decoder checkpoint")
+        self.add_checkpoint_items(ccf_provenance=self.ccf_provenance)
+
         self.decoder = self.decoder.to(self.device)
 
         if ckpt is not None:

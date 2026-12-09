@@ -10,7 +10,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", default="artifacts")
     parser.add_argument("--source-comparison", required=True)
-    parser.add_argument("--atlas-directory", default="results/cache/ibl_atlas_regions")
+    parser.add_argument("--atlas-directory", default="artifacts/.working/cache/ibl_atlas_regions")
     args = parser.parse_args()
     for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS"):
         os.environ[name] = "1"

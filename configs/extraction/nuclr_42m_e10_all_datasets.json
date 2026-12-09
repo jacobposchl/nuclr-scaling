@@ -1,7 +1,7 @@
 {
   "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
   "store": "artifacts",
-  "work_directory": "artifacts/extraction_runs/nuclr-42m-e10-all-datasets",
+  "work_directory": "artifacts/.working/extraction/nuclr-42m-e10-all-datasets",
   "datasets": [
     {"dataset_id": "allen_visual_behavior", "sessions": "all"},
     {"dataset_id": "allen_visual_coding", "sessions": "all"},

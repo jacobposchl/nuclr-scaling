@@ -1,0 +1,19 @@
+defaults:
+  - train_nuclr_ibl_pretrain_qc_parcc_30epochs
+  - _self_
+
+# Fresh inductive run on one B200; preserve the effective batch of 84.
+num_epochs: 50
+micro_batch_size: 14
+num_workers: 24
+ckpt:
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 5
+  save_last: true
+  load_from: null
+  resume: false
+wandb:
+  name: nuclr-ibl-pretrain391-probe-qc-10m-50epochs
+  tags: [nuclr, pretraining, ibl, probe-qc, pretrain391, width-10m, epochs-50]
+
+output_dir: ${artifact_root}/.working/pretraining/ibl-pretrain391-probe-qc-10m-50epochs/${now:%Y%m%d-%H%M%S-%f}

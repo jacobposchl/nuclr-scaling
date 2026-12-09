@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--labels', help='VC cell-type annotation CSV; unnecessary with --shared-visual-regions')
     parser.add_argument('--shared-visual-regions', action='store_true',
                         help='Decode only visual areas supported in all three datasets; omit cell-type evaluation')
-    parser.add_argument('--atlas-directory', default='results/cache/ibl_atlas_regions')
+    parser.add_argument('--atlas-directory', default='artifacts/.working/cache/ibl_atlas_regions')
     parser.add_argument('--store', default='artifacts')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()

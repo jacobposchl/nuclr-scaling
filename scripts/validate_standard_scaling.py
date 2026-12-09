@@ -29,6 +29,13 @@ def scientific_settings(cfg):
     result["model"].setdefault("rate_separation", False)
     result.pop("micro_batch_size")
     result["wandb"].pop("name")
+    # Each execution has a unique timestamped workspace. Its location is not
+    # an experimental setting; keep checkpoint cadence and export options.
+    result.pop("output_dir", None)
+    result.pop("artifact_root", None)
+    result["wandb"].pop("dir", None)
+    result["ckpt"].pop("dir", None)
+    result.get("save_embs", {}).pop("path", None)
     return result
 
 

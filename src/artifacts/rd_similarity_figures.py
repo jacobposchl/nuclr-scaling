@@ -4,6 +4,7 @@ from collections import defaultdict
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 
@@ -148,7 +149,7 @@ def analyze_similarity_figures(store, source_analysis, atlas_directory):
     required_order = ['Local NuCLR E10', 'Local NuCLR-RD E10',
                       'Transferred NuCLR E30', 'Transferred NuCLR-RD E29']
     models = {name: models[name] for name in required_order}
-    atlas = Path(atlas_directory)
+    atlas = resolve_path(atlas_directory)
     for name, checksum in source['recipe']['atlas_files'].items():
         if file_digest(atlas / name) != checksum:
             raise ValueError('Atlas differs from the original separation analysis')

@@ -21,7 +21,9 @@ def main():
 
     check_free_storage(args.store, 25.)
     store = ArtifactStore(args.store)
-    result = analyze_region_directions(store, args.source_decoding)
+    from src.artifacts.tracking import tracked_execution
+    with tracked_execution(store, 'analysis', vars(args), name='region-probe-directions'):
+        result = analyze_region_directions(store, args.source_decoding)
     print(f"COMPLETED {store.path('analyses', result)}", flush=True)
 
 

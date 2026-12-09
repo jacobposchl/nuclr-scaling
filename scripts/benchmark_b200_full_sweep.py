@@ -11,8 +11,10 @@ import itertools
 import json
 import os
 from pathlib import Path
-import signal
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
+import signal
 import time
 
 
@@ -292,11 +294,11 @@ def main():
         raise ValueError('Sample counts must be divisible by 84')
     if args.confirm_micros and any(m < 1 or 84 % m for m in args.confirm_micros):
         raise ValueError('Micro-batches must divide effective batch 84')
-    output = Path(args.output).resolve()
+    output = working_path(args.output)
     output.mkdir(parents=True, exist_ok=False)
-    run = Path(args.run)
+    run = resolve_path(args.run)
     status = json.loads((run/'status.json').read_text())
-    checkpoint = Path(status.get('last_completed_checkpoint') or status['resume_from'])
+    checkpoint = resolve_path(status.get('last_completed_checkpoint') or status['resume_from'])
     if not checkpoint.is_file() or checkpoint.stat().st_size < 1_000_000:
         raise RuntimeError('No complete recovery checkpoint')
     write(output/'before_training_status.json', status)

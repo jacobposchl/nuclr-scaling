@@ -2,16 +2,19 @@ import os
 import subprocess
 from abc import ABC, abstractmethod
 from copy import deepcopy
+from pathlib import Path
 
 import torch
 import torch.distributed as dist
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from torch.nn.parallel import DistributedDataParallel as DDP
 from tqdm import tqdm
 
 from src.utils.checkpoint import save_ckpt
 from src.utils.logger import EPOCH_PBAR_FMT, Logger
 from src.utils.util import Precision, expand_path, rank_zero_only, seed_everything
+from src.artifacts.store import ArtifactStore, file_digest
+from src.artifacts.lifecycle import atomic_json
 
 import torchfoo as tfoo
 
@@ -46,6 +49,8 @@ class Trainer(ABC):
         ckpt = self._load_ckpt()
         self.setup(ckpt)
         self._setup_ckpt()
+        # Dataset setup adds the actual cohort and QC provenance to the config.
+        self.logger.save_config(self.cfg)
 
     def train(self):
         if self.cfg.val.first:
@@ -111,7 +116,7 @@ class Trainer(ABC):
         self.logger = Logger(
             self.rank, disable_pbar=self.cfg.get("disable_pbar", False)
         )
-        self.logger.init_wandb(self.cfg.wandb)
+        self.logger.init_wandb(self.cfg.wandb, upload_code=self.cfg.get("wandb_upload_code", True))
         self.logger.info(f"Run ID: {self.logger.run_id}")
         if self.cfg.wandb.mode != "online":
             self.logger.warn(f"W&B mode: {self.cfg.wandb.mode}")
@@ -149,7 +154,8 @@ class Trainer(ABC):
         else:
             diff_path = self.ckpt_dir / "diff.patch"
             diff_path.write_bytes(diff)
-            self.logger.wandb_run.log_artifact(diff_path)
+            if self.cfg.get("wandb_upload_code", True):
+                self.logger.wandb_run.log_artifact(diff_path)
             (self.ckpt_dir / "commit_id.txt").write_text(commit_id)
 
         # Tell user what will be checkpointed
@@ -171,14 +177,20 @@ class Trainer(ABC):
         if (self.epoch + 1) % every_n_epochs != 0:
             return
 
+        checkpoint_path = self.ckpt_dir / f"epoch_{self.epoch + 1}.pt"
         self.last_ckpt_path = save_ckpt(
-            filepath=self.ckpt_dir / f"epoch_{self.epoch + 1}.pt",
+            filepath=checkpoint_path,
             train_step=self.train_step,
             epoch=self.epoch,
             run_id=self.logger.run_id,
             cfg=self.cfg,
             **self.to_ckpt,
         )
+        # Publication requires an actual completed payload, not just a save
+        # request (for example when a caller substitutes a dry-run writer).
+        if checkpoint_path.is_file():
+            self.last_ckpt_path = self._publish_retained_checkpoint(
+                checkpoint_path, role="epoch", remove_source=True)
 
     @rank_zero_only
     def _save_last_checkpoint(self):
@@ -209,22 +221,119 @@ class Trainer(ABC):
             cfg=self.cfg,
             **self.to_ckpt,
         )
+        # best.pt is a mutable selection used by the decoder's local evaluation
+        # workflow. Publish an immutable copy each time that selection improves.
+        self._publish_retained_checkpoint(self.best_ckpt_path, role="best", remove_source=False)
+
+    def _publish_retained_checkpoint(self, path, role, remove_source):
+        store = ArtifactStore(self.cfg.get("artifact_root", "artifacts"))
+        config = OmegaConf.to_container(self.cfg, resolve=True)
+        run = self.logger.wandb_run
+        is_decoder = "unit_encoder" in self.cfg and "decoder" in self.cfg
+        model = "zen" if is_decoder else "nuclr"
+        family = ("ZEN" if is_decoder else "NuCLR-RD"
+                  if config.get("model", {}).get("rate_separation") else "NuCLR")
+        provenance = {
+            "run_id": self.logger.run_id, "model": model,
+            "family": config.get("artifact_family") or family,
+            "run_directory": str(Path(self.cfg.get("output_dir", self.ckpt_dir.parent)).resolve()),
+            "completed_epochs": self.epoch + 1, "train_step": self.train_step,
+            "checkpoint_role": role, "dataset": config.get("dataset"),
+            "config": config,
+            "wandb": {"entity": getattr(run, "entity", None),
+                      "project": getattr(run, "project", None),
+                      "run_id": self.logger.run_id, "url": getattr(run, "url", None)},
+        }
+        embedding = getattr(getattr(self, "unit_encoder", None), "provenance", None)
+        parents = []
+        input_checkpoint = getattr(self, "input_checkpoint", None)
+        if input_checkpoint:
+            provenance["input_checkpoint"] = input_checkpoint
+            parents.append({"kind": "checkpoints", "id": input_checkpoint["artifact_id"]})
+        if embedding:
+            provenance["embedding"] = embedding
+            if embedding.get("collection_id"):
+                parents.append({"kind": "collections", "id": embedding["collection_id"]})
+        if parents:
+            provenance["parents"] = parents
+        files = [self.ckpt_dir / name for name in ("commit_id.txt", "diff.patch")]
+        provenance["code"] = {path.name: file_digest(path) for path in files if path.is_file()}
+        artifact_id = store.publish_checkpoint(
+            path, provenance, label=f"{model} {self.logger.run_id} epoch {self.epoch + 1} ({role})",
+            remove_source=remove_source, wandb_run=run, provenance_files=files)
+        payload = store.checkpoint_path(artifact_id, verify=False)
+        records_path = self.ckpt_dir / "checkpoint_artifacts.json"
+        import json
+        records = (json.loads(records_path.read_text()) if records_path.exists()
+                   else {"schema_version": 1, "run_id": self.logger.run_id, "checkpoints": {}})
+        record = {
+            "artifact_id": artifact_id, "path": str(payload), "epoch": self.epoch + 1,
+            "train_step": self.train_step, "role": role,
+        }
+        records["checkpoints"][f"{role}:{self.epoch + 1}"] = record
+        self.last_published_checkpoint = record
+        atomic_json(records_path, records)
+        self.logger.info(f"Published checkpoint {artifact_id}: {payload}")
+        return payload
 
     def _load_ckpt(self) -> dict | None:
+        self.input_checkpoint = None
         if self.cfg.ckpt.load_from is None:
             return
 
         if self.cfg.ckpt.get("model_only", False) and self.cfg.ckpt.resume:
             raise ValueError("Use ckpt.resume=false when ckpt.model_only=true")
 
-        ckpt_path = expand_path(self.cfg.ckpt.load_from)
+        store = ArtifactStore(self.cfg.get("artifact_root", "artifacts"))
+        requested_path = str(self.cfg.ckpt.load_from)
+        source_request = expand_path(self.cfg.ckpt.load_from)
+        ckpt_path = store.resolve_path(source_request)
         if not ckpt_path.exists():
             # try this other path
-            ckpt_path = expand_path(self.cfg.ckpt.dir) / self.cfg.ckpt.load_from
+            source_request = expand_path(self.cfg.ckpt.dir) / self.cfg.ckpt.load_from
+            ckpt_path = store.resolve_path(source_request)
             if not ckpt_path.exists():
                 raise ValueError(
                     f"Checkpoint not found at {self.cfg.ckpt.load_from} or {ckpt_path}"
                 )
+        # Select immutable input bytes before training can overwrite a rolling
+        # checkpoint. Only rank zero publishes; every rank loads the same product.
+        selection = [None]
+        if self.rank == 0:
+            try:
+                artifact_id = store.checkpoint_id_for_path(source_request)
+                if artifact_id is None:
+                    artifact_id = store.publish_checkpoint(
+                        ckpt_path,
+                        {"checkpoint_role": "input_snapshot", "source_path": str(ckpt_path),
+                         "provenance_status": "unregistered_training_input"},
+                        label=f"Input checkpoint snapshot: {ckpt_path.name}",
+                        wandb_run=self.logger.wandb_run,
+                    )
+                else:
+                    # Legacy registrations may still reference mutable external
+                    # storage. Preserve their ID with an independent owned copy.
+                    store.materialize_checkpoint(artifact_id, copy_source=True)
+                selection[0] = {
+                    "artifact_id": artifact_id, "requested_path": requested_path,
+                    "resolved_source_path": str(ckpt_path),
+                    "path": str(store.checkpoint_path(artifact_id)),
+                    "mode": "model_only" if self.cfg.ckpt.get("model_only", False)
+                            else "resume" if self.cfg.ckpt.resume else "initialize",
+                }
+                if self.logger.wandb_run is not None:
+                    from src.artifacts.tracking import consume_artifact
+                    consume_artifact(store, "checkpoints", artifact_id, self.logger.wandb_run)
+            except Exception as error:
+                if not self.is_distributed:
+                    raise
+                selection[0] = {"error": f"{type(error).__name__}: {error}"}
+        if self.is_distributed:
+            dist.broadcast_object_list(selection, src=0, device=self.device)
+        if "error" in selection[0]:
+            raise RuntimeError(f"Could not preserve input checkpoint: {selection[0]['error']}")
+        self.input_checkpoint = selection[0]
+        ckpt_path = Path(self.input_checkpoint["path"])
         self.cfg.ckpt.load_from = str(ckpt_path)
 
         self.logger.info(f"Loading checkpoint {ckpt_path}")

@@ -4,8 +4,9 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Use an existing allocation}"
 : "${SLURM_STEP_ID:?Run within a Slurm step}"
 cd "$(dirname "$0")/.."
-work=artifacts/benchmark_runs/nuclr-42m-20261126
-run=runs/allen-ibl-parcc-42m-30epochs-compiled-20261126
+execution_id="$(date -u +%Y%m%d-%H%M%S)-${SLURM_JOB_ID}"
+work="artifacts/.working/benchmark/nuclr-42m-${execution_id}"
+run="artifacts/.working/pretraining/allen-ibl-parcc-42m-${execution_id}"
 config=train_nuclr_allen_ibl_parcc_42m_30epochs_compiled
 mkdir -p "$work"
 exec 9>"$work/runner.lock"

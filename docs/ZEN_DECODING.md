@@ -1,4 +1,212 @@
-# ZEN behavioral decoding on IBL
+# ZEN behavioral decoding
+
+Dated results below retain their original path labels. Resolve those historical
+paths through `artifacts/catalog/locations.json`; current launch examples write
+under `artifacts/.working/`.
+
+## VB reward port
+
+`train_zen_vb` adapts the original ZEN `train_zs_allen_vbn` configuration and
+`scripts/allen_vbn/average_embs/pretrain_nuclr.py` workflow. Source fingerprints
+and reference settings are saved in `configs/references/zen_vb_reward.json`.
+The VB dataset implementation and recording lists are reused unchanged.
+On December 3, the port passed 30 tests and bounded GPU validation on existing
+B200 job `11531012`, after joint 10M embedding extraction completed. The tested
+collection was joint 10M E30,
+`26218463ef036985ba54d317b50c9fef77df596cae149a65afb86f0d73f429de`.
+One optimizer step plus validation/test forwards passed at batch 2 with two
+workers and batch 128 with 25 workers. The full seed-42 run was launched on
+December 3 in existing B200 allocation `11531012`, using that frozen validated
+runtime, batch 128, and the reference schedule of at most 30 epochs with
+validation patience ten. W&B:
+[joint 10M E30 VB reward](https://forge.coreweave.com/wandb/nuclr-scaling/pretraining/runs/oh125tn5).
+The launcher, configuration, status, results, and checkpoints are under
+`runs/zen-vb/reward/joint10m-pretrain537-e30-seed42-20261203/`.
+
+Every source-retained neuron matched: 49,512 training, 10,849 validation and
+12,009 test, with zero missing embeddings. The fixed splits contain 38, 8 and
+8 disjoint animals. All 26,090 selected windows matched the independent trial
+metadata, and 309 representative sliced labels matched their trial rewards.
+EMA evaluation was deterministic and the frozen embeddings received no
+gradients. Batch 128 used 22.67 GiB peak PyTorch-allocated GPU memory across the
+tested batches; this is not a worst-case memory bound or a full-epoch timing.
+Reports, logs and the frozen tested source are under
+`runs/zen-vb-validation/reward-joint10m-e30-20261203-11531012/`.
+An initial test-fixture domain omission was corrected before the successful pass.
+
+The task is rewarded versus unrewarded trials from 0.8 seconds of neural
+activity after a finite stimulus change, intersected with the active task block.
+The label is whether the corresponding trial has a finite reward timestamp.
+Training and validation use all eligible windows in their separate recording
+lists (73 and 15 recordings); test uses the final `floor(0.4 * n)` eligible
+windows in each of the 15 eval recordings. No labels from eval recordings are
+used for fitting or checkpoint selection. At startup, the protocol checks the
+reference split fingerprints, file presence, recording identities and animal
+separation, and saves trial metadata fingerprints and counts.
+
+Use our all-region source data and frozen per-neuron collection means. The
+collection must be specified explicitly; only `allen_visual_behavior` rows
+are loaded, with exact session/unit-ID matching and no missing-neuron padding.
+VB does not have IBL's `qc_neural` field: all source-retained VB neurons are
+checked for embedding coverage. The inherited QC transform still removes
+`FAIL` units if that field is present. Training retains the reference unit
+dropout. This is not a claim of identical data populations or scores to the
+historical ZEN runs.
+
+The reference decoder is unchanged: dimension 256, four heads, eight encoding
+and four decoding layers, 20 ms bins and 200 ms patches. VB uses batch **128**,
+seed 42, at most 30 decoder epochs, ten warmup epochs, peak LR 0.0005, AdamW
+weight decay 0.0001, EMA 0.999, and validation patience ten. The source launcher
+also supports seeds 43 and 44; this port defaults to one seed. Checkpoint
+selection uses mean validation balanced accuracy. Test scores are averaged
+across recordings. The existing deterministic EMA evaluation, checkpoint
+resumption and local per-recording metrics are preserved. W&B defaults online
+for full runs, with code/diff uploads disabled in the VB configuration.
+
+### Validation after extraction
+
+Run only in an existing authorized GPU step, after the extraction supervisor
+reports `completed`. The validator checks that state before GPU imports when
+`--after-extraction` is supplied. It does not allocate resources or wait in the
+background. Set `COLLECTION_ID` to a verified completed collection from
+`artifacts/.working/extraction/joint10m-pretrain537-all-epochs-20261203/collections.json`.
+The same config accepts the other encoder variants' completed collections.
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONPATH="$PWD/.validation-deps/zen-venv:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+.venv/bin/python -m unittest discover -s tests -p 'test_zen*.py' -v
+.venv/bin/python scripts/validate_zen_decoder.py \
+  --dataset vb --collection-id "$COLLECTION_ID" \
+  --artifact-root "$PWD/artifacts" \
+  --after-extraction runs/joint10m-posttrain-extraction-20261203/supervisor-status.json \
+  --batch-size 2 --num-workers 2 --output artifacts/.working/validation/zen-vb-validation/reward-batch2
+```
+
+The bounded validator checks all sampling intervals against independent trial
+metadata and representative sliced reward labels for every recording, then
+takes one optimizer step and validation/test forward passes. It checks frozen
+embeddings, finite gradients, and repeatable EMA predictions. W&B is disabled.
+A subsequent check at batch 128 with workers checks that larger setting;
+neither check establishes a worst-case memory bound or a full-epoch runtime.
+
+After validation, an equivalent full training invocation is:
+
+```bash
+.venv/bin/python train.py --config-name train_zen_vb \
+  unit_encoder.collection_id="$COLLECTION_ID" artifact_root="$PWD/artifacts" \
+  output_dir=artifacts/.working/pretraining/zen-vb/reward/CHOSEN_ENCODER_EPOCH_seed42
+```
+
+The launched run uses the frozen validation runtime and verifies its source,
+embedding provenance, and data protocol before training. Full-recording
+embedding means include unlabeled test-session activity, even when the NuCLR
+encoder was pretrained without eval animals. The current task is zero-shot
+reward decoding; per-recording finetuning and CCF comparisons are separate.
+
+## CCF reward comparison
+
+The optional `train_zen_ibl_ccf` configuration uses the same reward decoding
+protocol and frozen NuCLR embeddings as `train_zen_ibl task=reward`. Its separate
+decoder adds anatomical features to the neuron tokens. The original decoder
+class and configuration remain unchanged. The bounded with/without-CCF reward
+validation passed on job `11412939`; see `scripts/validate_zen_ccf.py` for the
+checks and `runs/zen-ccf-validation/reward-11412939/summary.json` for the report.
+This is implementation validation, not a measured CCF performance improvement.
+
+Coordinates use one shared convention: continuous Allen CCF `(AP, DV, ML)` in
+micrometers. `scripts/build_ccf_coordinates.py` creates a versioned, immutable
+metadata artifact from all registered VB, VC and IBL sessions. It preserves raw
+coordinates, anatomical quality and missing-value reasons. It reads no spikes
+and modifies no shared source files. Its manifest fingerprints the consumed
+metadata and implementation. Units are joined by dataset, recording and exact
+local neuron ID, never by row position.
+
+The IBL conversion is the unscaled Allen affine used by
+[`iblatlas.AllenAtlas.xyz2ccf`](https://docs.internationalbrainlab.org/_autosummary/iblatlas.atlas.html#iblatlas.atlas.AllenAtlas.xyz2ccf).
+The validation runner compares every finite IBL coordinate with the reference
+library using `get_bc`, without downloading or loading atlas volumes. Coordinates
+are never clipped, rounded to voxels, mirrored, or centered per recording.
+Bounds checks do not establish brain tissue membership or registration accuracy.
+
+The initial encoding uses seven fixed wavelengths: 32,000, 16,000, 8,000, 4,000,
+2,000, 1,000 and 500 micrometers. Each axis contributes sine and cosine at every
+wavelength, giving 42 features. A learned linear projection adds these features
+to the existing NuCLR readin and spike patch tokens. Frequencies are an initial
+experimental choice, not selected using test performance. NuCLR stays frozen.
+
+Missing coordinates, Allen all-zero sentinels, positions outside atlas bounds,
+and failed anatomical alignment receive a shared learned unknown-location
+vector. Warning alignments are retained by default; setting
+`ccf.include_warnings=false` masks them. IBL `(0,0,0)` is bregma and remains valid.
+All neurons selected by the existing neural QC and dropout policy remain in
+the decoder. Coordinate masking changes only the anatomical input. ID lookup
+happens after neuron filtering/reordering; workers hold only CPU arrays. At
+startup the artifact is checked against every decoder recording's source
+coordinates and QC annotations. Artifact identity, wavelength choices, mask
+policy and coverage are saved in `ccf.json` and checkpoints; changing them on
+resume is rejected.
+
+The completed IBL-only E10 no-CCF reward baseline is run `xxq1w39m` under
+`runs/zen-ibl/nuclr-ibl-e10-reward-full-20261126/reward/results`. It selected epoch
+28 using validation balanced accuracy and achieved mean test balanced accuracy
+0.838802943969595. Use the same `zen_nuclr_ibl_e10` embeddings, seed 42, batch 512,
+30-epoch schedule, splits and QC for the full CCF comparison. The existing
+encoder-exposure limitations described below apply to both variants.
+
+Inside an **existing, explicitly authorized GPU step**, the bounded validation
+command is:
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONPATH="$PWD/.validation-deps/zen-venv:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+.venv/bin/python scripts/validate_zen_ccf.py \
+  --expected-job-id "$SLURM_JOB_ID" \
+  --output artifacts/.working/validation/zen-ccf-validation/reward
+```
+
+This runs synthetic coordinate/decoder tests, builds and verifies the shared
+coordinate artifact, checks IBL's reference conversion, and performs one
+optimizer step plus validation/test forwards **for each variant** at batch 2
+with two loading workers. It checks CCF gradients, deterministic EMA evaluation,
+masked-location invariance, and compatibility with the saved baseline. It does
+not train a full epoch or measure a CCF decoding score. The reference library
+must be installed (`iblatlas`); the optional isolated installation location is
+`.validation-deps/ccf-reference`, overridable with `--reference-path`.
+
+Once validation passes, a full experiment can use the coordinate artifact ID
+recorded in the validation summary:
+
+```bash
+.venv/bin/python train.py --config-name train_zen_ibl_ccf \
+  ccf.artifact_id=COORDINATE_ARTIFACT_ID task=reward \
+  unit_encoder=zen_nuclr_ibl_e10
+```
+
+Full training is a separate action. An additional batch-512 CCF check passed
+on the allocated B200, using 22.14 GiB peak PyTorch-allocated GPU memory across
+the tested train/validation/test batches. This is not a worst-case memory bound
+over all batches. Its report is
+`runs/zen-ccf-validation/reward-11412939/with_ccf_batch512/validation.json`.
+On another workstation, copy the coordinate
+artifact and frozen embedding collection as well as the IBL data, install the
+dependencies, and set `data_root`/`artifact_root` for that host. These payloads
+are not supplied by a Git pull. The coordinate builder is guarded for Slurm;
+an already-built artifact can be consumed by the decoder on a local GPU.
+
+The validated shared coordinate artifact is
+`d3120c193cab70c4bcc363d204778ab97ae1d46b793aadbba194eac6ba69af42`.
+All 67,160 finite IBL coordinates agree with `iblatlas` 1.3.1 to within
+`3.64e-12` micrometers. Twenty-seven coordinate, CCF, configuration and baseline
+decoder tests passed. For the fixed ZEN splits, usable anatomical inputs are:
+
+| Split | Retained neurons | Usable CCF | Masked alignment failures |
+| --- | ---: | ---: | ---: |
+| Train | 36,530 | 34,569 | 1,961 |
+| Validation | 5,682 | 5,489 | 193 |
+| Test | 3,778 | 3,432 | 346 |
+
+Warning alignments remain included. No additional neurons were dropped.
 
 This ports the decoder workflow behind the lab's three reference runs:
 
@@ -119,11 +327,12 @@ three separate worker pools. Limit CPU math threads to prevent oversubscription:
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 ```
 
-The existing environment needs `torchmetrics` for reward metrics. Dependency
-requirements are in `requirements-zen.txt`; no packages were installed as part
-of the initial port. The reward pilot installed torchmetrics 1.9.0 and
+The existing environment needs `torchmetrics` for reward metrics. All dependencies
+are now declared in the root `requirements.txt`; see [Setup](SETUP.md). No packages
+were installed as part of the initial port. The reward pilot installed torchmetrics 1.9.0 and
 lightning-utilities 0.15.3 in `.validation-deps/zen-venv`, leaving `.venv`
-unchanged. To use those project-local packages in an existing compute step:
+unchanged. Historical runs used the following overlay in an authorized compute
+step; fresh environments should use the consolidated requirements instead:
 
 ```bash
 export PYTHONPATH="$PWD/.validation-deps/zen-venv:$PWD${PYTHONPATH:+:$PYTHONPATH}"
@@ -135,7 +344,7 @@ First run the numeric tests and a bounded real-data check:
 .venv/bin/python -m unittest discover -s tests -p test_zen_decoder.py -v
 .venv/bin/python scripts/validate_zen_decoder.py \
   --task whisker --embeddings zen_nuclr_ibl_e10 \
-  --batch-size 2 --output runs/zen-validation/ibl-whisker
+  --batch-size 2 --output artifacts/.working/validation/zen-validation/ibl-whisker
 ```
 
 The validation script checks full neuron-ID coverage, takes one optimizer step,
@@ -149,24 +358,26 @@ Examples of full runs, once validated:
 ```bash
 .venv/bin/python train.py --config-name train_zen_ibl \
   task=whisker unit_encoder=zen_nuclr_ibl_e10 \
-  output_dir=runs/zen-ibl/whisker/nuclr-ibl-e10-seed42
+  output_dir=artifacts/.working/pretraining/zen-ibl/whisker/nuclr-ibl-e10-seed42
 
 .venv/bin/python train.py --config-name train_zen_ibl \
   task=whisker unit_encoder=zen_nuclr_scaled_e10 \
-  output_dir=runs/zen-ibl/whisker/nuclr-scaled-e10-seed42
+  output_dir=artifacts/.working/pretraining/zen-ibl/whisker/nuclr-scaled-e10-seed42
 ```
 
 Use identical decoder settings for each pair. E10 refers to the **encoder's**
 pretraining checkpoint; the decoder has its own epoch counter. Equal encoder
 epoch numbers do not imply equal pretraining updates across differently sized
-datasets. W&B defaults to offline; `wandb.mode=online` enables remote logging.
+datasets. New runs log online to `nuclr-scaling/pretraining` by default. Use
+`WANDB_MODE=offline` or `wandb.mode=offline` for an explicitly offline run;
+validation scripts continue to disable remote logging.
 For a one-epoch pilot, use `stop_after_epochs=1`. This preserves `num_epochs=30`
 and the original warmup/cosine schedule, then saves and exits after one epoch.
 Use `stop_after_epochs=null` when resuming to the full configured horizon.
 
 ## Outputs and resumption
 
-Each run saves:
+Within its working directory, each execution saves:
 
 - `results/<run_id>/config.yaml`: resolved configuration.
 - `protocol.json`: exact recording/animal lists, data root, and split hash.
@@ -176,8 +387,15 @@ Each run saves:
 - `best.json`: validation-selected epoch and its corresponding test scores.
 - `progress.json` and `timing_epoch_XXX.json`: batch progress and measured
   training/evaluation/checkpoint times.
-- `checkpoints/<run_id>/epoch_N.pt`, `last.pt`, and `best.pt`: decoder, EMA,
-  optimizer, scheduler, early-stopping state, and source provenance.
+- `checkpoints/<run_id>/last.pt` and mutable `best.pt`: decoder, EMA, optimizer,
+  scheduler, early-stopping state, and source provenance. Retained epochs and
+  improved best checkpoints publish into `artifacts/checkpoints/`; select their
+  durable locations through `artifacts/catalog/checkpoints.json`.
+
+Completed decoder results publish into `artifacts/analyses/` with their exact
+input collection. W&B records decoder training and evaluation in `pretraining`.
+The `results/` name above is internal to a working execution, not a repository
+output directory.
 
 Epoch filenames and result-file labels are one-based. The checkpoint's internal
 `epoch` and legacy W&B `best_epoch` fields retain ZEN's zero-based convention.
@@ -237,3 +455,24 @@ batch 512 and 25 loading workers. Initial setup took roughly another 90 seconds.
 The saved checkpoint was then re-evaluated with EMA dropout correctly disabled;
 that evaluation's files supersede the initial pilot's stochastic evaluation
 scores. Training weights were unchanged by the correction.
+
+## 42M deep E5/E10 reward comparison
+
+The `zen_nuclr_42m_deep_e5` and `zen_nuclr_42m_deep_e10` presets use the
+256-dimensional mean embeddings from the completed deep encoder checkpoints.
+Both collections contain all 452 source IBL recordings; decoder recording and
+probe QC remain identical to the previous reward runs.
+
+`scripts/run_zen_deep_reward_queue.py` runs the four E5/E10 × CCF-off/on cases
+inside the explicitly authorized allocation 11412939. Run it from a frozen
+runtime containing `source.sha256`, the two presets, and the validated CCF
+implementation. It checks all four cases at batch size 512 before training,
+including identical paired embedding payloads and recording protocols. Each
+case completes 30 decoder epochs with seed 42 and early stopping disabled;
+the selected checkpoint maximizes validation balanced accuracy.
+
+The queue writes per-case `summary.json`, validation reports, checkpoints, and
+per-recording scores. `queue-status.json` tracks the active case. After all four
+runs complete, it generates paired metric plots, learning curves, and CSVs.
+The plotter accepts `--pairs-json` with explicit labels, presets, summary paths,
+and optional figure captions, so encoder epochs are labeled correctly.

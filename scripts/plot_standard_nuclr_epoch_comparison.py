@@ -4,6 +4,9 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.publish_output import publish_output
 
 
 SOURCE_ID = 'de4a2ff18b691b2f7682bafd2656940f6570accf50b0c364a31eba29f71efaa4'
@@ -138,6 +141,8 @@ def main():
         script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     )
     (output / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
+    output = publish_output(output, 'plot_standard_nuclr_epoch_comparison', artifact_root=source.parents[1],
+                            parents=[dict(kind='analyses', id=SOURCE_ID)])
     print(json.dumps({'output': str(output), 'points': len(rows), 'source_analysis': SOURCE_ID}))
 
 

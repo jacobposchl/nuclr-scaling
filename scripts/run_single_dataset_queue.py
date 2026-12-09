@@ -3,9 +3,22 @@ import argparse
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
+import subprocess
 import time
+
+
+def comparable_config(cfg):
+    """Keep queued science fixed while allowing a new execution timestamp."""
+    from omegaconf import OmegaConf
+    result = OmegaConf.to_container(cfg, resolve=True)
+    result.pop('output_dir', None)
+    result.pop('artifact_root', None)
+    for section, field in (('wandb', 'dir'), ('ckpt', 'dir'), ('save_embs', 'path')):
+        result.get(section, {}).pop(field, None)
+    return result
 
 
 def main():
@@ -20,7 +33,7 @@ def main():
     from omegaconf import OmegaConf
     from src.artifacts.store import write_json
     from src.datasets.allen_sessions import AllenRegistry
-    root = Path(args.root).resolve()
+    root = working_path(args.root)
     root.mkdir(parents=True, exist_ok=True)
     plan = []
     expected = {'vb': ('allen_visual_behavior', 103), 'vc': ('allen_visual_coding', 58),
@@ -31,7 +44,7 @@ def main():
             config = f'train_{variant}_{dataset}_parcc_10epochs'
             with initialize_config_dir(config_dir=str(Path.cwd()/'configs'), version_base='1.2'):
                 cfg = compose(config_name=config)
-            manifest = json.loads(Path(cfg.dataset.split_manifest).read_text())
+            manifest = json.loads(resolve_path(cfg.dataset.split_manifest).read_text())
             entries = manifest['partitions']['pretrain']
             dataset_id, count = expected[dataset]
             assert len(entries) == 1 and entries[0]['dataset_id'] == dataset_id
@@ -57,15 +70,17 @@ def main():
                              epochs=10, checkpoint_every=1, output=str(root/name)))
             snapshot = root/f'{name}.yaml'
             resolved = OmegaConf.to_yaml(cfg, resolve=True)
-            if snapshot.exists() and snapshot.read_text() != resolved:
-                raise ValueError(f'Queued configuration changed: {name}')
-            snapshot.write_text(resolved)
+            if snapshot.exists():
+                if comparable_config(OmegaConf.load(snapshot)) != comparable_config(cfg):
+                    raise ValueError(f'Queued configuration changed: {name}')
+            else:
+                snapshot.write_text(resolved)
     write_json(root/'queue.json', {'job_id': os.environ['SLURM_JOB_ID'],
                                  'after_extraction': args.after_extraction, 'runs': plan})
     if args.validate_only:
         print(json.dumps(plan, indent=2), flush=True)
         return
-    completed = json.loads(Path(args.after_extraction).read_text())
+    completed = json.loads(resolve_path(args.after_extraction).read_text())
     if len(completed['collections']) != 12:
         raise RuntimeError('Expected all 12 embedding collections before training')
     def publish(**state):
@@ -82,7 +97,7 @@ def main():
             if status.get('state') == 'complete' and status.get('completed_epochs') == 10:
                 continue
             checkpoint = status.get('last_completed_checkpoint')
-            if not checkpoint or not Path(checkpoint).is_file():
+            if not checkpoint or not resolve_path(checkpoint).is_file():
                 raise RuntimeError(f'Existing run has no completed checkpoint to resume: {output}')
             command += ['--resume', checkpoint]
         publish(state='running', current=run['name'], run_number=index+1, total_runs=len(plan))
@@ -96,7 +111,7 @@ def main():
         if status['state'] != 'complete' or status['completed_epochs'] != 10:
             raise RuntimeError(f"Run exited without completing ten epochs: {run['name']}")
         checkpoint_dir = Path(status['checkpoint_dir'])
-        if not all((checkpoint_dir/f'epoch_{epoch}.pt').is_file() for epoch in range(1, 11)):
+        if not all(resolve_path(checkpoint_dir/f'epoch_{epoch}.pt').is_file() for epoch in range(1, 11)):
             raise RuntimeError(f"Missing requested epoch checkpoints: {run['name']}")
         print(f"COMPLETE_RUN {run['name']}", flush=True)
     publish(state='complete', completed_runs=len(plan))

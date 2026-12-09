@@ -5,6 +5,8 @@ defaults:
   - _self_
 
 data_root: ${oc.env:DATA_ROOT, ???}
+artifact_root: artifacts
+output_dir: ${artifact_root}/.working/pretraining/nuclr/${now:%Y%m%d-%H%M%S-%f}
 
 views:
   duration: 20.0       # in seconds
@@ -57,18 +59,20 @@ gradual_unfreeze:
 
 save_embs:
   enable: true
-  path: embs/  # will save to path/{run_id}.pt if this is a dir
+  path: ${output_dir}/embeddings/  # Optional legacy export; registered collections use artifacts/.
 
 wandb:
-  mode: online  # defaults to WANDB_MODE
-  entity: nuclr_zeroshot
-  project: null
+  mode: ${oc.env:WANDB_MODE,online}
+  entity: nuclr-scaling
+  project: pretraining
+  job_type: pretraining
+  tags: [nuclr, pretraining]
   name: null
-  dir: wandb
+  dir: ${output_dir}/wandb
 
 ckpt:
   enable: true
-  dir: ${oc.env:CKPT_DIR, ckpt/}
+  dir: ${oc.env:CKPT_DIR,${output_dir}/checkpoints}
   every_n_epochs: 1
   save_last: true
   load_from: null
@@ -84,4 +88,13 @@ ddp:
 log_weights: false
 log_grads: false
 debug: null
+
+hydra:
+  run:
+    dir: ${output_dir}/hydra/${now:%Y%m%d-%H%M%S-%f}
+  sweep:
+    dir: ${artifact_root}/.working/multirun/${now:%Y%m%d-%H%M%S-%f}
+    subdir: ${hydra.job.num}/hydra
+  job:
+    chdir: false
 

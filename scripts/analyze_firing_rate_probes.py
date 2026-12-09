@@ -48,8 +48,10 @@ def main():
                analyze_removed_probes if args.reprobe_removed else
                analyze_direction_removed_pca if args.removed_pca else
                analyze_direction_removed_umaps if args.remove_direction else analyze_firing_rate_probes)
-    analysis_id = (analyze_sequential_directions(store, collection_id=args.collection) if args.collection
-                   else analyze(store, args.source_analysis))
+    from src.artifacts.tracking import tracked_execution
+    with tracked_execution(store, 'analysis', vars(args), name='firing-rate-probes'):
+        analysis_id = (analyze_sequential_directions(store, collection_id=args.collection) if args.collection
+                       else analyze(store, args.source_analysis))
     print(f"Saved firing-rate direction analysis: {store.path('analyses', analysis_id)}", flush=True)
 
 

@@ -13,7 +13,7 @@ def main():
     parser.add_argument('--joint-collection', required=True)
     parser.add_argument('--variant-content-collection', required=True)
     parser.add_argument('--labels', required=True)
-    parser.add_argument('--atlas-directory', default='results/cache/ibl_atlas_regions')
+    parser.add_argument('--atlas-directory', default='artifacts/.working/cache/ibl_atlas_regions')
     args = parser.parse_args()
     for key in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMBA_NUM_THREADS'):
         os.environ[key] = '1'

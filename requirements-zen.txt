@@ -1,3 +1,0 @@
--r requirements.txt
-# ZEN's binary reward metrics use the torchmetrics functional API.
-torchmetrics>=1.0,<2.0

@@ -43,5 +43,4 @@ ckpt:
 save_embs:
   enable: false
 wandb:
-  mode: disabled
   name: allen-ibl-full-non-opto-10epochs-batch81

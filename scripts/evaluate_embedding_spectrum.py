@@ -20,7 +20,9 @@ def main():
     from src.artifacts.store import ArtifactStore, write_json
 
     store = ArtifactStore(args.store)
-    aid = analyze_embedding_spectrum(store, args.source_analysis)
+    from src.artifacts.tracking import tracked_execution
+    with tracked_execution(store, 'analysis', vars(args), name='embedding-spectrum'):
+        aid = analyze_embedding_spectrum(store, args.source_analysis)
     folder = store.path('analyses', aid)
     args.output.mkdir(parents=True, exist_ok=True)
     write_json(args.output / 'embedding_spectrum.json', dict(analysis_id=aid, directory=str(folder)))

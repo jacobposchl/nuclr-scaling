@@ -14,7 +14,7 @@ def main():
     parser.add_argument('--baseline-name', required=True)
     parser.add_argument('--variant-name', required=True)
     parser.add_argument('--labels', required=True)
-    parser.add_argument('--atlas-directory', default='results/cache/ibl_atlas_regions')
+    parser.add_argument('--atlas-directory', default='artifacts/.working/cache/ibl_atlas_regions')
     parser.add_argument('--visual-only', action='store_true',
                         help='Restrict decoding to neurons mapped to Beryl VIS regions')
     parser.add_argument('--shared-visual-regions', action='store_true',

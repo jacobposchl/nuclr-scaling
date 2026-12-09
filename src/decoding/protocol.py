@@ -1,4 +1,4 @@
-"""Small metadata-only audit of the fixed ZEN IBL behavioral split."""
+"""Fixed ZEN IBL split audit and explicit IBL/VB protocol dispatch."""
 
 import ast
 import csv
@@ -47,3 +47,33 @@ def split_manifest(data_root=None):
             "subject_counts": {key: len(value) for key, value in subjects.items()},
             "decoder_selection": "mean validation recording metric; never test-selected",
             "encoder_exposure": "record separately for each embedding source"}
+
+
+def decoder_protocol(cfg):
+    """Dispatch explicit dataset protocols without changing saved IBL manifests."""
+    target = cfg.dataset.get("_target_")
+    if target == "src.datasets.ibl_benchmark.IBLBrainWideBench2026":
+        if cfg.dataset.get("recording_level_qc") != "behavior":
+            raise ValueError("ZEN IBL decoding requires recording_level_qc=behavior")
+        if (cfg.dataset.get("pretrain_subject_factor") is not None
+                or cfg.dataset.get("train_trial_factor") is not None):
+            raise ValueError("Reference ZEN decoding uses all recordings/trials in each split")
+        protocol = split_manifest(cfg.data_root)
+        protocol["data_schema"] = cfg.dataset.get("schema", "zen")
+        protocol["evaluation_domain"] = (
+            "ts1_test_domain" if protocol["data_schema"] == "bwb_v0.1.0" else "test_domain")
+        return protocol
+    if target == "src.datasets.allen_vb_benchmark.AllenVisualBehaviorBenchmark":
+        from src.decoding.vb_protocol import split_manifest as vb_split_manifest
+        if cfg.dataset.get("task") != "reward":
+            raise ValueError("The ZEN VB port currently supports reward only")
+        if cfg.dataset.get("split_pretrain_across_trials", False):
+            raise ValueError("ZEN VB requires the reference recording splits")
+        if float(cfg.dataset.get("context_window", .8)) != .8:
+            raise ValueError("The reference VB reward window is 0.8 seconds")
+        if cfg.dataset.get("recording_ids") is not None or cfg.dataset.get("exclude_blocks"):
+            raise ValueError("ZEN VB uses all reference recordings and active change windows")
+        if cfg.unit_encoder.get("dataset_id") != "allen_visual_behavior":
+            raise ValueError("ZEN VB requires VB embedding rows")
+        return vb_split_manifest(cfg.data_root, cfg.dataset.dirname)
+    raise ValueError(f"Unsupported ZEN dataset protocol: {target}")

@@ -1,7 +1,7 @@
 {
   "registry": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/registry.json",
   "store": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts",
-  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/extraction_runs/nuclr-probe-balanced-e5-e10-e20-e30",
+  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/.working/extraction/nuclr-probe-balanced-e5-e10-e20-e30",
   "datasets": [
     {
       "dataset_id": "allen_visual_behavior",

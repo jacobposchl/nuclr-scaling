@@ -11,7 +11,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registry", type=Path, default=root / "configs/registries/parcc_allen_full_non_opto_ibl.json")
-    parser.add_argument("--vc-metadata", type=Path, default=root / "results/cache/allen_vc_cell_types/allen_vc_2019.csv")
+    parser.add_argument("--vc-metadata", type=Path, default=root / "artifacts/.working/cache/allen_vc_cell_types/allen_vc_2019.csv")
     parser.add_argument("--artifact-root", type=Path, default=root / "artifacts")
     parser.add_argument("--protocol", type=Path, help="Optional ZEN protocol for reporting retained-neuron coverage")
     parser.add_argument("--result", type=Path, help="Write a small JSON pointer after successful validation")

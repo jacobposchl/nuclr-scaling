@@ -5,6 +5,7 @@ import colorsys
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 from urllib.parse import unquote
 
 import numpy as np
@@ -180,7 +181,7 @@ def analyze_embedding_overview(store, source_analysis, labels_path=None, positiv
         recipe.update(selection="firing_rate_hz > 0", joint_coordinates="refit_on_positive_rate_neurons")
     annotation_source = None
     if labels_path is not None:
-        labels_path = Path(labels_path).expanduser().resolve(strict=True)
+        labels_path = resolve_path(labels_path).expanduser().resolve(strict=True)
         annotation_source = {"path": str(labels_path), "sha256": file_digest(labels_path),
                              "column": "lolcat_celltype", "wt_display": "Unlabeled"}
         recipe["coding_annotations"] = annotation_source
@@ -282,7 +283,7 @@ def analyze_embedding_overview(store, source_analysis, labels_path=None, positiv
 
 def add_coding_labels(rows, labels_path):
     """Join explicit LOLCAT annotations by session/unit; preserve Behavior labels."""
-    with Path(labels_path).open(newline="") as stream:
+    with resolve_path(labels_path).open(newline="") as stream:
         reader = csv.DictReader(stream)
         required = {"session_id", "unit_id", "probe_id", "ecephys_structure_acronym", "lolcat_celltype"}
         if not required.issubset(reader.fieldnames or []):
@@ -333,7 +334,7 @@ def recolor_embedding_overview(store, source_analysis, labels_path):
     source = store.read("analyses", source_analysis)
     if source["recipe"]["operation"] != "embedding_metadata_overview_v1":
         raise ValueError("Recoloring requires a saved joint/within-dataset overview")
-    labels_path = Path(labels_path).expanduser().resolve(strict=True)
+    labels_path = resolve_path(labels_path).expanduser().resolve(strict=True)
     annotation_source = {"path": str(labels_path), "sha256": file_digest(labels_path),
                          "column": "lolcat_celltype", "wt_display": "Unlabeled"}
     recipe = {"operation": "embedding_metadata_overview_recolor_v1", "source_analysis": source_analysis,

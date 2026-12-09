@@ -1,7 +1,10 @@
 from typing import Literal
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from functools import partial
 import multiprocessing as mp
+import os
+import shutil
+import tempfile
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -179,16 +182,68 @@ class NuCLRPreTrainer(Trainer):
         eval_embs, eval_uids = self.eval_collector.compute()
 
         if self.rank == 0:
-            torch.save(
-                dict(
+            descriptor, temporary = tempfile.mkstemp(prefix="." + save_path.name + "-", dir=save_path.parent)
+            os.close(descriptor)
+            try:
+                torch.save(dict(
                     train_embs=train_embs.cpu(),
                     train_uids=train_uids,
                     eval_embs=eval_embs.cpu(),
                     eval_uids=eval_uids,
-                ),
-                save_path,
-            )
-            self.logger.info(f"Embeddings saved at {save_path}")
+                ), temporary)
+                os.replace(temporary, save_path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            self._publish_embedding_export(save_path)
+
+    def _publish_embedding_export(self, save_path):
+        """Retain the optional collector export with its distinct storage schema."""
+        from src.artifacts.lifecycle import record_locations
+        from src.artifacts.store import ArtifactStore, file_digest, write_json
+        from src.utils.checkpoint import save_ckpt
+
+        store = ArtifactStore(self.cfg.get("artifact_root", "artifacts"))
+        checkpoint = getattr(self, "last_published_checkpoint", None)
+        if checkpoint and (checkpoint["epoch"] != self.epoch + 1
+                           or checkpoint["train_step"] != self.train_step):
+            checkpoint = None
+        if checkpoint is None and self.ckpt_dir is not None:
+            # Retained cadence need not include the final epoch. A source
+            # snapshot makes the exact final embeddings reproducible.
+            snapshot = save_ckpt(
+                self.ckpt_dir / f"embedding_source_epoch_{self.epoch + 1}.pt",
+                train_step=self.train_step, epoch=self.epoch,
+                run_id=self.logger.run_id, cfg=self.cfg, **self.to_ckpt)
+            self._publish_retained_checkpoint(snapshot, role="embedding_source", remove_source=True)
+            checkpoint = self.last_published_checkpoint
+        parents = ([{"kind": "checkpoints", "id": checkpoint["artifact_id"]}] if checkpoint else [])
+        checksum = file_digest(save_path)
+        recipe = {
+            "operation": "training_embedding_export", "storage_format": "torch_embedding_collector_v1",
+            "run_id": self.logger.run_id, "completed_epochs": self.epoch + 1,
+            "train_step": self.train_step, "checkpoint_id": checkpoint["artifact_id"] if checkpoint else None,
+            "checkpoint_status": "retained" if checkpoint else "checkpointing_disabled",
+            "config": OmegaConf.to_container(self.cfg, resolve=True), "payload_sha256": checksum,
+        }
+        with store.build("collections", recipe, label=f"NuCLR {self.logger.run_id} final embedding export",
+                         parents=parents) as (stage, artifact_id):
+            if stage is not None:
+                shutil.copy2(save_path, stage / "embeddings.pt")
+                if file_digest(stage / "embeddings.pt") != checksum:
+                    raise ValueError("Embedding export changed during publication")
+                write_json(stage / "format.json", {
+                    "storage_format": "torch_embedding_collector_v1",
+                    "payload": "embeddings.pt",
+                    "keys": ["train_embs", "train_uids", "eval_embs", "eval_uids"],
+                    "usage": "Legacy training collector export; not the per-unit collection loader format.",
+                })
+        payload = store.path("collections", artifact_id) / "embeddings.pt"
+        if file_digest(save_path) != checksum or file_digest(payload) != checksum:
+            raise ValueError("Embedding export changed before working-file retirement")
+        record_locations({str(save_path.resolve()): str(payload)}, store.root)
+        save_path.unlink()
+        self.logger.info(f"Published final embedding export {artifact_id}: {payload}")
 
     def collect_embs(self, loader, collector, prefix: str):
         # Sequential shards can have different lengths. Avoid DDP's per-forward

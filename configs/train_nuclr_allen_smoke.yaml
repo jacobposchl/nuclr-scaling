@@ -14,4 +14,4 @@ wandb:
   mode: disabled
   name: allen-gpu-one-epoch-validation
 ckpt:
-  dir: .validation-output/allen-gpu-smoke/checkpoints
+  dir: ${output_dir}/checkpoints

@@ -230,7 +230,7 @@ def main():
     parser.add_argument('--single', type=Path, required=True)
     parser.add_argument('--reference', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--atlas', type=Path, default=Path('results/cache/ibl_atlas_regions'))
+    parser.add_argument('--atlas', type=Path, default=Path('artifacts/.working/cache/ibl_atlas_regions'))
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--preflight-only', action='store_true')
     args = parser.parse_args()

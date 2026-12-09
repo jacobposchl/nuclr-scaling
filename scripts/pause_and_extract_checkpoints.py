@@ -9,13 +9,16 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
 import re
 import subprocess
 import time
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(resolve_path(path).read_text())
 
 
 def write_json(path, value):
@@ -35,16 +38,16 @@ def validate_plan(plan, status):
         raise ValueError("This request permits neither new allocations nor automatic training resume")
     if not 0 < plan["pause_after_epoch"] < status["target_epochs"]:
         raise ValueError("Pause epoch must precede the configured training target")
-    run = Path(plan["training_run"]).resolve()
-    directory = Path(status["checkpoint_dir"]).resolve()
+    run = resolve_path(plan["training_run"])
+    directory = resolve_path(status["checkpoint_dir"])
     if not directory.is_relative_to(run / "checkpoints"):
         raise ValueError("Checkpoint directory is outside the requested run")
     config = read_json(plan["extraction_config"])
     if [item["epoch"] for item in config["checkpoints"]] != plan["extract_epochs"]:
         raise ValueError("Extraction checkpoint epochs differ from the requested plan")
     for item in config["checkpoints"]:
-        expected = directory / f"epoch_{item['epoch']}.pt"
-        if Path(item["path"]).resolve() != expected:
+        expected = resolve_path(Path(status["checkpoint_dir"]) / f"epoch_{item['epoch']}.pt")
+        if resolve_path(item["path"]) != expected:
             raise ValueError("Extraction checkpoint is from another run or epoch")
 
 
@@ -52,10 +55,11 @@ def completed_checkpoint(plan, status):
     target = plan["pause_after_epoch"]
     if status.get("completed_epochs", 0) < target:
         return None
-    directory = Path(status["checkpoint_dir"]).resolve()
-    checkpoint = directory / f"epoch_{target}.pt"
-    last = Path(status["last_completed_checkpoint"]).resolve()
-    if last.parent != directory or not last.is_file():
+    directory = Path(status["checkpoint_dir"])
+    checkpoint = resolve_path(directory / f"epoch_{target}.pt")
+    last = resolve_path(status["last_completed_checkpoint"])
+    expected_last = resolve_path(directory / "last.pt")
+    if last != expected_last or not last.is_file():
         raise RuntimeError("The completed epoch has no saved resume checkpoint")
     if plan.get("resume_checkpoint_kind") == "rolling":
         if status['completed_epochs'] != target:
@@ -85,12 +89,12 @@ def main():
     parser.add_argument("--plan", required=True, type=Path)
     args = parser.parse_args()
     plan = read_json(args.plan)
-    work = args.plan.resolve().parent
+    work = working_path(args.plan.resolve().parent)
     lock = (work / "controller.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     (work / "controller.pid").write_text(str(os.getpid()) + "\n")
     (work / "controller.host").write_text(os.uname().nodename + "\n")
-    status_path = Path(plan["training_run"]) / "status.json"
+    status_path = working_path(Path(plan["training_run"]) / "status.json")
     status = read_json(status_path)
     validate_plan(plan, status)
     job, step = str(plan["job_id"]), plan["training_step"]
@@ -139,7 +143,7 @@ def main():
 
         # Let the original queue observe the interrupted step and exit, then
         # distinguish this requested pause from an unexpected training failure.
-        sequential = Path(plan["sequential_queue_root"])
+        sequential = working_path(plan["sequential_queue_root"])
         settled = False
         with (sequential / "existing-allocation.lock").open("a") as queue_lock:
             for _ in range(45):

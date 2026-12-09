@@ -12,5 +12,4 @@ ckpt:
   every_n_epochs: 1
   save_last: true
 wandb:
-  mode: disabled
   name: allen-full-recordings-300-per-recording-10epochs

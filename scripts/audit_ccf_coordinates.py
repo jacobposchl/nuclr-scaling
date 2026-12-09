@@ -8,6 +8,9 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,11 +35,11 @@ def count_coords(xyz, mask):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path,
-                        default=ROOT / "artifacts/analysis_runs/ccf-coordinate-audit-20261130")
+                        default=ROOT / "artifacts/.working/analysis/ccf-coordinate-audit-20261130")
     args = parser.parse_args()
     registry_path = ROOT / "configs/registries/parcc_allen_full_non_opto_ibl.json"
     registry = json.loads(registry_path.read_text())
-    vc_path = ROOT / "results/cache/allen_vc_cell_types/allen_vc_2019.csv"
+    vc_path = ROOT / "artifacts/.working/cache/allen_vc_cell_types/allen_vc_2019.csv"
     vc_digest = hashlib.sha256(vc_path.read_bytes()).hexdigest()
     assert vc_digest == json.loads((vc_path.parent / "source.json").read_text())["sha256"]
     with vc_path.open() as handle:
@@ -44,7 +47,7 @@ def main():
     vc = {r["unit_id"]: r for r in vc_rows}
     assert len(vc) == len(vc_rows), "Duplicate Allen unit IDs"
     protocol_path = ROOT / "runs/zen-ibl/nuclr-ibl-e10-reward-full-20261126/reward/results/xxq1w39m/protocol.json"
-    protocol = json.loads(protocol_path.read_text())
+    protocol = json.loads(resolve_path(protocol_path, root=ROOT / "artifacts").read_text())
     split_by_rid = {rid: split for split, ids in protocol["recording_ids"].items() for rid in ids}
     summaries, session_rows, missing_rows = {}, [], []
     for dataset, spec in registry["datasets"].items():

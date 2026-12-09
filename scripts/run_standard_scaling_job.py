@@ -10,12 +10,14 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
+import subprocess
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(resolve_path(path).read_text())
 
 
 def resume_checkpoint(status, target_epochs):
@@ -26,9 +28,9 @@ def resume_checkpoint(status, target_epochs):
     if status.get("state") not in {"running", "interrupted", "starting"}:
         raise RuntimeError(f"Refusing automatic restart of state {status.get('state')!r}")
     checkpoint = status.get("last_completed_checkpoint")
-    if not checkpoint or not Path(checkpoint).is_file():
+    if not checkpoint or not resolve_path(checkpoint).is_file():
         raise RuntimeError("No completed epoch checkpoint is available for safe resume")
-    return str(Path(checkpoint).resolve())
+    return str(resolve_path(checkpoint))
 
 
 def selected_micro(calibration, expected_encoder):
@@ -51,11 +53,11 @@ def main():
     args = parser.parse_args()
     if not os.environ.get("SLURM_JOB_ID") or int(os.environ.get("SLURM_CPUS_PER_TASK", "0")) != 28:
         raise RuntimeError("Requires a scheduled GPU job with 28 allocated CPUs")
-    root = args.queue_root.resolve()
+    root = working_path(args.queue_root)
     plan = read_json(root / "plan.json")
     if plan["sampling"] != "original" or plan["epochs"] != 30:
         raise RuntimeError("This queue is restricted to the requested standard 30-epoch runs")
-    source, output = Path(plan["source"]), Path(plan["output"])
+    source, output = resolve_path(plan["source"]), working_path(plan["output"])
     lock = (root / "execution.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     environment = os.environ.copy()

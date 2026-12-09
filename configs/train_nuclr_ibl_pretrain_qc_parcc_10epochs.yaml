@@ -1,0 +1,31 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc
+  - _self_
+
+# Fresh standard 10.5M encoder. No Allen or IBL evaluation sessions in training.
+dataset:
+  registry: configs/registries/parcc_ibl_probe_qc.json
+  split_manifest: configs/splits/ibl_pretrain_neural_qc.json
+  probe_qc: exclude_fail
+
+num_epochs: 10
+batch_size: 84
+micro_batch_size: 7  # Three accumulation passes with four GPUs.
+num_workers: 8      # Per GPU: 32 workers with four GPUs.
+compile_kernels: false  # Matches the validated four-GPU throughput setup.
+samples_per_recording: null
+
+ckpt:
+  enable: true
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 1
+  save_last: true
+  load_from: null
+  resume: false
+
+wandb:
+  tags: [nuclr, pretraining, ibl, probe-qc, pretrain391]
+  name: nuclr-ibl-pretrain391-probe-qc-10epochs
+
+
+output_dir: ${artifact_root}/.working/pretraining/ibl-pretrain391-probe-qc/${now:%Y%m%d-%H%M%S-%f}

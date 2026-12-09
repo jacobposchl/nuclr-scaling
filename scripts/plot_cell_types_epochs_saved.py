@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 
 from scripts.compare_cell_types_epochs import render
+from scripts.publish_output import publish_output
 from src.artifacts.store import ArtifactStore, file_digest, write_json
 
 
@@ -30,6 +31,8 @@ def main():
         source_manifest_sha256=file_digest(source / 'manifest.json'),
         operation='replot_saved_verified_results_without_refitting', renderer_sha256=renderer_hash,
         script_sha256=file_digest(__file__)))
+    args.output = publish_output(args.output, 'plot_cell_types_epochs_saved', artifact_root=store.root,
+                                 parents=[dict(kind='analyses', id=source.name)])
     print(args.output, flush=True)
 
 

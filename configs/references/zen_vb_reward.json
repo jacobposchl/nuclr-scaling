@@ -1,0 +1,50 @@
+{
+  "source_root": "/vast/projects/dyer1/lab/user/jacob/zen/repo",
+  "source_files_sha256": {
+    "configs/train.yaml": "1f105e18f5da76bb08d21712b48f135e6a7b0456699d7dcaa04119905fd2e95f",
+    "configs/train_zs_allen_vbn.yaml": "4a665242ee0aeb77d447e08981ed6d4adad670b29d082559af1711c6d8fb3597",
+    "configs/dataset/allen_vbn.yaml": "4984f7760754f5697112e74dd0ab80ffe5b5a427314b8b4059bd6c1232fa4e3a",
+    "configs/decoder/patched_transformer_v2a.yaml": "fbcd8a0f71d02f622ca76482c16ee25c2196de31e6802438f3e9d299b3296339",
+    "scripts/allen_vbn/average_embs/pretrain_nuclr.py": "b37adef27750865dce26c3fffd7cb7435759d68290a054ffc39ee32cc6443e08",
+    "src/datasets/allen_vb_benchmark/allen_vb_benchmark.py": "2585732ee959d46b6391213b6666d4de5732f72fa32068efbbd47293852a487b",
+    "src/datasets/allen_vb_benchmark/pretrain_train_ids.txt": "e1dd088c7e2fe9632744b673813ef44f972afae4617b1d4a865658487faf64fe",
+    "src/datasets/allen_vb_benchmark/pretrain_val_ids.txt": "53ca40ca8016a186a20a6c222df82cc322c87d012f933442f61d3aa62825487d",
+    "src/datasets/allen_vb_benchmark/eval_ids.txt": "09ef56fa3ea1c5d00bee708f3beccedeae2804d26886ca3e8adbee0f3f9f7c0d"
+  },
+  "recipe": {
+    "task": "reward",
+    "context_window": 0.8,
+    "batch_size": 128,
+    "num_epochs": 30,
+    "seed": 42,
+    "reference_seeds": [
+      42,
+      43,
+      44
+    ],
+    "lr": {
+      "peak": 0.0005,
+      "rise": 10,
+      "min_factor": 0.001
+    },
+    "wd": 0.0001,
+    "model_ema": {
+      "enable": true,
+      "beta": 0.999,
+      "elastic": false
+    },
+    "early_stopping": {
+      "enable": true,
+      "patience": 10,
+      "min_epochs": null
+    },
+    "recording_counts": {
+      "train": 73,
+      "val": 15,
+      "test": 15
+    },
+    "unit_dropout_min_units": 0.25,
+    "test_trial_fraction": 0.4
+  },
+  "scope": "Source recipe, not measured numerical parity. Use our all-region frozen collections; no full VB decoder validation has run."
+}

@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
 import time
 
 
@@ -19,6 +21,8 @@ COLLECTIONS = {
     "zen_nuclr_ibl_e10": "6611b70c9da3c6c5cd5bd77e8950d0309f2fcb34544b76293a2585480193678e",
     "zen_nuclr_scaled_e10": "59658f60a138831d9ae27777b278d8f5557d8caab2e9abf208c41f20f753d914",
     "zen_nuclr_42m_e10": "059a4d4647708698263259aa4900a7b361d679aba31e0177ccf845a7b665562b",
+    "zen_nuclr_42m_deep_e5": "4d9fa5b9c1df3efa8a4836685b937a97285a80966809c3be01ed2178bec264bf",
+    "zen_nuclr_42m_deep_e10": "8ce8f55d78abeafcd20d854110880d3351204126afbd34819f761fc100d89270",
     "zen_reference": None,
 }
 REFERENCE_CACHE = Path("/vast/projects/dyer1/lab/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt")
@@ -79,7 +83,7 @@ def main():
     if int(os.environ.get("SLURM_CPUS_PER_TASK", "0")) < 28:
         parser.error("This queue requires the existing 28-CPU allocation")
 
-    root = args.root.resolve()
+    root = working_path(args.root, root=args.artifact_root)
     runtime = Path(__file__).resolve().parents[1]
     os.chdir(runtime)
     root.mkdir(parents=True, exist_ok=True)
@@ -141,7 +145,7 @@ def main():
                 f"artifact_root={args.artifact_root.resolve()}", f"output_dir={root / task}",
                 "stop_after_epochs=null", "ckpt.load_from=null", "early_stopping.enable=true",
                 "early_stopping.patience=10", "num_epochs=30", "batch_size=512", "num_workers=25",
-                "seed=42", "wandb.mode=offline", f"wandb.name={args.embeddings}-{task}-seed42-full",
+                "seed=42", f"wandb.name={args.embeddings}-{task}-seed42-full",
                 "disable_pbar=true",
             ]
             with initialize_config_dir(config_dir=str(runtime / "configs"), version_base="1.2"):

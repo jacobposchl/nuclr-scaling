@@ -9,12 +9,15 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
 import subprocess
 import time
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(resolve_path(path).read_text())
 
 
 def write_json(path, value):
@@ -31,14 +34,22 @@ def validate_plan(plan):
         raise ValueError('Explicit resume after decoding is required')
     if plan['epochs'] != [5, 10, 20] or plan['resume_epoch'] != 20 or plan['target_epochs'] != 30:
         raise ValueError('Unexpected extraction or training epochs')
-    run = Path(plan['training_run']).resolve()
-    checkpoint = Path(plan['checkpoint']).resolve(strict=True)
-    if not checkpoint.is_relative_to(run / 'checkpoints') or checkpoint.name != 'epoch_20.pt':
-        raise ValueError('Resume checkpoint is not the requested run at epoch 20')
+    run = resolve_path(plan['training_run'])
+    checkpoint = resolve_path(plan['checkpoint']).resolve(strict=True)
     status = read_json(run / 'status.json')
+    logical = Path(plan['checkpoint']).resolve()
+    checkpoint_dir = status.get('checkpoint_dir')
+    if checkpoint_dir:
+        valid = (resolve_path(checkpoint_dir).is_relative_to(run / 'checkpoints')
+                 and resolve_path(Path(checkpoint_dir) / 'epoch_20.pt') == checkpoint)
+    else:
+        valid = (logical.is_relative_to(Path(plan['training_run']).resolve() / 'checkpoints')
+                 and logical.name == 'epoch_20.pt')
+    if not valid:
+        raise ValueError('Resume checkpoint is not the requested run at epoch 20')
     if (status['state'] != 'paused' or status['completed_epochs'] != 20
             or status['target_epochs'] != 30 or str(status['job_id']) != str(plan['job_id'])
-            or Path(status['resume_checkpoint']).resolve() != checkpoint):
+            or resolve_path(status['resume_checkpoint']) != checkpoint):
         raise ValueError('Run is no longer paused at the authorized checkpoint')
 
 
@@ -69,7 +80,7 @@ def run_allocated(plan, work, publish):
         raise RuntimeError('Requires the specified allocation and its 28 CPUs')
     validate_plan(plan)
     verify_extraction(plan)
-    training_queue = Path(plan['training_queue'])
+    training_queue = working_path(plan['training_queue'])
     # Serialize with any other owner of this run; never start a second trainer.
     lock = (training_queue / 'controller.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -89,7 +100,7 @@ def run_allocated(plan, work, publish):
     analysis_env = dict(env, CUDA_VISIBLE_DEVICES='', PYTHONPATH=f'{runtime}:{runtime / "tests"}',
                         OMP_NUM_THREADS='2', MKL_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
     training_env = dict(env, PYTHONPATH=f'{source}:{source / "tests"}')
-    analysis_work = Path(plan['analysis_work'])
+    analysis_work = working_path(plan['analysis_work'])
 
     def decode():
         publish('decoding')
@@ -143,7 +154,7 @@ def main():
     parser.add_argument('--run', action='store_true')
     args = parser.parse_args()
     plan = read_json(args.plan)
-    work = args.plan.resolve().parent
+    work = working_path(args.plan.resolve().parent)
 
     def publish(state, **extra):
         result = dict(state=state, job_id=plan['job_id'], allow_new_allocations=False,

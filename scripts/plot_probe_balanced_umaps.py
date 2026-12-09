@@ -90,7 +90,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--shared-visual-regions', action='store_true',
                         help='Refit on all neurons in VISal, VISam, VISl, VISp, VISpm and VISrl')
-    parser.add_argument('--atlas', type=Path, default=Path('results/cache/ibl_atlas_regions'))
+    parser.add_argument('--atlas', type=Path, default=Path('artifacts/.working/cache/ibl_atlas_regions'))
     args = parser.parse_args()
     if not os.environ.get('SLURM_JOB_ID') or not os.environ.get('SLURM_STEP_ID'):
         raise RuntimeError('Run inside an existing allocation, never on the login node')

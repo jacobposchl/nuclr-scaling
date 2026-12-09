@@ -1,0 +1,5 @@
+_target_: src.datasets.allen_vb_benchmark.AllenVisualBehaviorBenchmark
+task: ${task}
+dirname: allen_visual_behavior_neuropixels_2022/processed
+context_window: 0.8
+split_pretrain_across_trials: false

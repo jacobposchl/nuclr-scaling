@@ -133,7 +133,7 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument('--extraction', type=Path, required=True)
     parser.add_argument('--store', type=Path, default=Path('artifacts'))
-    parser.add_argument('--atlas', type=Path, default=Path('results/cache/ibl_atlas_regions'))
+    parser.add_argument('--atlas', type=Path, default=Path('artifacts/.working/cache/ibl_atlas_regions'))
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     if not os.environ.get('SLURM_JOB_ID') or not os.environ.get('SLURM_STEP_ID'):

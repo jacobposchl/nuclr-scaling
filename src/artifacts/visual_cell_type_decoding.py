@@ -3,6 +3,7 @@
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.metrics import balanced_accuracy_score, f1_score, recall_score
@@ -75,7 +76,7 @@ def plot_scores(path, metrics):
 
 
 def analyze_visual_cell_types(store, collections, labels_path, atlas_directory):
-    labels_path, atlas = Path(labels_path).resolve(strict=True), Path(atlas_directory).resolve(strict=True)
+    labels_path, atlas = resolve_path(labels_path).resolve(strict=True), resolve_path(atlas_directory).resolve(strict=True)
     mapping = beryl_gray_mapping(atlas)
     annotation_digest = file_digest(labels_path)
     verify_pooling(store, collections[ORIGINAL], collections[VARIANT], dataset=None)

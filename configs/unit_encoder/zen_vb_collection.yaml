@@ -1,0 +1,7 @@
+_target_: src.models.unit_encoders.emb_table.EmbTable
+artifact_root: ${artifact_root}
+# Deliberately required: choose the completed encoder-epoch collection explicitly.
+collection_id: ???
+dataset_id: allen_visual_behavior
+ctx_duration: 20.0
+missing_policy: error

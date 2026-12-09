@@ -3,6 +3,7 @@
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.metrics import balanced_accuracy_score, f1_score, recall_score
@@ -57,7 +58,7 @@ def analyze_vc_region_decoding(store, collection, reference_decoding, atlas_dire
         raise ValueError('Expected a VC-only collection')
     x = x[matched_order(reference_rows, rows)]
     rows = reference_rows
-    atlas = Path(atlas_directory)
+    atlas = resolve_path(atlas_directory)
     for filename, checksum in source['recipe']['atlas_files'].items():
         if file_digest(atlas / filename) != checksum:
             raise ValueError('Atlas differs from the existing decoding comparison')

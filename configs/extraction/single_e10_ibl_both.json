@@ -1,7 +1,7 @@
 {
   "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
   "store": "artifacts",
-  "work_directory": "artifacts/extraction_runs/single-e10-ibl-both",
+  "work_directory": "artifacts/.working/extraction/single-e10-ibl-both",
   "datasets": [{"dataset_id": "ibl_brain_wide_bench_2026", "sessions": "all"}],
   "checkpoints": [
     {"label": "NuCLR-IBL-only-E10", "family": "NuCLR", "epoch": 10, "rate_separation": false,

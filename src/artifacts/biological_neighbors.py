@@ -5,6 +5,7 @@ import csv
 import itertools
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 
@@ -142,7 +143,7 @@ def analyze_biological_neighbors(store, source_comparison, atlas_directory, vari
     variant_label = f"Variant epoch {variant_epoch}"
     source = store.read('analyses', source_comparison)
     overviews = source['recipe']['models']
-    atlas = Path(atlas_directory)
+    atlas = resolve_path(atlas_directory)
     recipe = {'operation': 'cross_dataset_biological_neighbors_v1', 'source_comparison': source_comparison,
               'models': {key: overviews[key] for key in ['Baseline epoch 10', variant_label]},
               'atlas_files': {name: file_digest(atlas / name) for name in ['allen_structure_tree.csv', 'beryl.npy']},

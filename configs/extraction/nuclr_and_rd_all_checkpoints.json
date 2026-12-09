@@ -1,7 +1,7 @@
 {
   "registry": "configs/registries/parcc_allen_full_non_opto_ibl.json",
   "store": "artifacts",
-  "work_directory": "artifacts/extraction_runs/nuclr-and-rd-all-checkpoints",
+  "work_directory": "artifacts/.working/extraction/nuclr-and-rd-all-checkpoints",
   "datasets": [
     {"dataset_id": "allen_visual_behavior", "sessions": "all"},
     {"dataset_id": "allen_visual_coding", "sessions": "all"},

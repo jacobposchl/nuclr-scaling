@@ -16,6 +16,7 @@ import h5py
 import numpy as np
 
 from src.artifacts.store import file_digest
+from src.artifacts.lifecycle import resolve_path
 
 
 def text(value):
@@ -61,7 +62,7 @@ def lower_bound(dataset, value):
 
 class AllenRegistry:
     def __init__(self, path="configs/data_registry.json", root=None):
-        self.config = json.loads(Path(path).read_text())
+        self.config = json.loads(resolve_path(path).read_text())
         if self.config["schema_version"] != 1:
             raise ValueError("Unsupported dataset registry version")
         self.root = Path(root or self.config["root"]).expanduser().resolve()
@@ -121,7 +122,7 @@ class AllenRegistry:
                 record["sha256"] = file_digest(path)
             cache = self.spec(dataset_id).get("stimulus_epochs_cache")
             if cache:
-                sidecar = Path(cache) / f"{session}.json"
+                sidecar = resolve_path(cache) / f"{session}.json"
                 record["stimulus_epochs_sidecar_sha256"] = file_digest(sidecar)
             files.append(record)
         return {"dataset_id": dataset_id, "spec": self.spec(dataset_id),
@@ -135,7 +136,7 @@ class AllenRegistry:
         if not cache:
             raise ValueError(f"Missing stimulus_epochs for session {session_id}; provide verified metadata")
         from .allen_metadata import local_stimulus_digest, validate_epochs
-        record = json.loads((Path(cache) / f"{session_id}.json").read_text())
+        record = json.loads((resolve_path(cache) / f"{session_id}.json").read_text())
         if (str(record["session_id"]) != str(session_id)
                 or text(source["session"].attrs["id"]) != str(session_id)
                 or record["local_stimulus_sha256"] != local_stimulus_digest(source)):
@@ -162,13 +163,28 @@ class AllenRegistry:
                 raise ValueError("Unit metadata lengths do not match")
             extra_metadata = {
                 key: f["units/" + key][:]
-                for key in ("optotagged_cell_type", "optotagging_cre_positive", "quality", "type")
+                for key in ("optotagged_cell_type", "optotagging_cre_positive", "quality", "type", "qc_neural")
                 if "units/" + key in f
             }
             subject_id = text(f["subject"].attrs["id"])
             subject_uid = namespace(spec.get("subject_namespace", "allen"), subject_id)
             # A stable sort preserves original order within each probe.
             order = np.argsort(probes, kind="stable")
+            probe_qc = spec.get("probe_qc", "source")
+            if probe_qc not in ("source", "exclude_fail"):
+                raise ValueError(f"Unknown probe_qc policy: {probe_qc}")
+            if probe_qc == "exclude_fail":
+                if "qc_neural" not in extra_metadata:
+                    raise ValueError(f"Missing units/qc_neural for {dataset_id}/{session_id}")
+                labels = np.asarray([text(x) for x in extra_metadata["qc_neural"]])
+                if labels.shape != probes.shape or not np.isin(labels, ["PASS", "WARNING", "FAIL"]).all():
+                    raise ValueError(f"Invalid neural QC labels for {dataset_id}/{session_id}")
+                # QC is a probe property. Reject inconsistent annotations rather
+                # than retaining part of a failed probe.
+                for probe in np.unique(probes):
+                    if len(set(labels[probes == probe])) != 1:
+                        raise ValueError(f"Inconsistent neural QC labels for probe {probe}")
+                order = order[labels[order] != "FAIL"]
             if "unit_regions" in spec:
                 allowed = spec["unit_regions"]
                 if (not isinstance(allowed, list) or not allowed

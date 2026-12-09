@@ -3,6 +3,7 @@
 import csv
 import itertools
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -188,12 +189,12 @@ def analyze_cross_dataset_decoding(store, models, labels_path, atlas_directory, 
         raise ValueError('Provide local baseline/RD and transferred baseline/RD, in that order')
     for cid in list(models.values())[1:]:
         verify_pooling(store, models[names[0]], cid, dataset=None)
-    atlas = Path(atlas_directory).resolve(strict=True)
+    atlas = resolve_path(atlas_directory).resolve(strict=True)
     annotation = None
     if not shared_visual_regions:
         if labels_path is None:
             raise ValueError('Cell-type decoding requires a label CSV')
-        labels_path = Path(labels_path).resolve(strict=True)
+        labels_path = resolve_path(labels_path).resolve(strict=True)
         annotation = dict(path=str(labels_path), sha256=file_digest(labels_path))
     mapping = beryl_gray_mapping(atlas)
     recipe = dict(operation='four_model_cross_dataset_decoding_v1', models=models,

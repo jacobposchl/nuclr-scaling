@@ -12,18 +12,50 @@ from pathlib import Path
 import sys
 
 
+def require_completed_extraction(path, artifact_root=None):
+    """Read a terminal supervisor status before importing/starting GPU work."""
+    if path is None:
+        return
+    project = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(project))
+    from src.artifacts.lifecycle import resolve_path
+    status = json.loads(resolve_path(path, root=artifact_root or project / "artifacts").read_text())
+    if status.get("state") != "completed":
+        raise RuntimeError(f"Embedding extraction is not completed: {status.get('state')}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", choices=["whisker", "wheel_speed", "reward"], default="whisker")
-    parser.add_argument("--embeddings", choices=["zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10", "zen_reference"],
-                        default="zen_nuclr_ibl_e10")
+    parser.add_argument("--dataset", choices=["ibl", "vb"], default="ibl")
+    parser.add_argument("--task", choices=["whisker", "wheel_speed", "reward"])
+    parser.add_argument("--embeddings", choices=["zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10",
+                                               "zen_nuclr_42m_deep_e5", "zen_nuclr_42m_deep_e10", "zen_reference",
+                                               "zen_vb_collection"])
+    parser.add_argument("--collection-id", help="Override the frozen embedding collection")
+    parser.add_argument("--data-root")
+    parser.add_argument("--artifact-root")
+    parser.add_argument("--after-extraction", help="Require this supervisor JSON to say completed")
     parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--ccf-artifact", help="Enable the CCF decoder with this coordinate artifact ID")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     if not os.environ.get("SLURM_JOB_ID") or not os.environ.get("SLURM_STEP_ID"):
         parser.error("Run only inside an existing, authorized compute step; not on the login node")
-    if args.batch_size < 1:
-        parser.error("batch-size must be positive")
+    if args.batch_size < 1 or args.num_workers < 0:
+        parser.error("batch-size must be positive and num-workers nonnegative")
+    args.task = args.task or ("reward" if args.dataset == "vb" else "whisker")
+    args.embeddings = args.embeddings or ("zen_vb_collection" if args.dataset == "vb" else "zen_nuclr_ibl_e10")
+    if args.dataset == "vb":
+        if args.task != "reward" or args.embeddings != "zen_vb_collection" or not args.collection_id:
+            parser.error("VB validation requires reward, zen_vb_collection, and --collection-id")
+        if args.ccf_artifact:
+            parser.error("This VB port validates the baseline decoder without CCF")
+    elif args.embeddings == "zen_vb_collection":
+        parser.error("zen_vb_collection requires --dataset vb")
+    if args.collection_id and args.embeddings == "zen_reference":
+        parser.error("Cannot combine a collection with the legacy ZEN cache")
+    require_completed_extraction(args.after_extraction, args.artifact_root)
 
     project = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(project))
@@ -37,17 +69,34 @@ def main():
     if torch.cuda.device_count() != 1:
         parser.error("Expose exactly one GPU for this validation")
     torch.cuda.set_device(0)
+    overrides = [f"task={args.task}", f"unit_encoder={args.embeddings}",
+                 f"batch_size={args.batch_size}", f"num_workers={args.num_workers}", "wandb.mode=disabled",
+                 "ckpt.enable=false", "disable_pbar=true"]
+    if args.ccf_artifact:
+        overrides.append(f"ccf.artifact_id={args.ccf_artifact}")
+    if args.collection_id:
+        overrides.append(f"unit_encoder.collection_id={args.collection_id}")
     with initialize_config_dir(version_base="1.2", config_dir=str(project / "configs")):
-        cfg = compose(config_name="train_zen_ibl", overrides=[
-            f"task={args.task}", f"unit_encoder={args.embeddings}",
-            f"batch_size={args.batch_size}", "num_workers=0", "wandb.mode=disabled",
-            "ckpt.enable=false", "disable_pbar=true",
-        ])
+        config_name = "train_zen_vb" if args.dataset == "vb" else (
+            "train_zen_ibl_ccf" if args.ccf_artifact else "train_zen_ibl")
+        cfg = compose(config_name=config_name, overrides=overrides)
     cfg.output_dir = str(Path(args.output).expanduser().resolve())
+    if args.data_root:
+        cfg.data_root = str(Path(args.data_root).expanduser().resolve())
+    if args.artifact_root:
+        cfg.artifact_root = str(Path(args.artifact_root).expanduser().resolve())
     trainer = instantiate(cfg.trainer, cfg=cfg, _recursive_=False)
-    report = {"task": args.task, "embedding_source": trainer.unit_encoder.provenance,
-              "split_counts": trainer.protocol["recording_counts"], "batches": {}}
+    report = {"dataset": args.dataset, "task": args.task, "embedding_source": trainer.unit_encoder.provenance,
+              "split_counts": trainer.protocol["recording_counts"], "batches": {},
+              "ccf": trainer.ccf_provenance, "num_workers": args.num_workers, "batch_size": args.batch_size,
+              "scope": "one optimizer step plus held-out forwards; not a performance estimate"}
     try:
+        if args.dataset == "vb":
+            from src.decoding.vb_protocol import audit_dataset_targets
+            report["reward_audit"] = {
+                phase: audit_dataset_targets(getattr(trainer, f"{phase}_dataset"),
+                                             cfg.data_root, cfg.dataset.dirname)
+                for phase in ("train", "val", "test")}
         for phase in ("train", "val", "test"):
             trainer.set_model_mode("train" if phase == "train" else "eval")
             batch = next((batch for batch in getattr(trainer, f"{phase}_loader") if batch is not None), None)
@@ -68,13 +117,38 @@ def main():
                         raise RuntimeError("Missing or nonfinite decoder gradients")
                     if trainer.unit_encoder.embs.grad is not None:
                         raise RuntimeError("Frozen embeddings received gradients")
+                    if args.ccf_artifact:
+                        projection = trainer.decoder.uemb_readin.ccf_projection.weight
+                        if projection.grad is None or not torch.isfinite(projection.grad).all() or not projection.grad.any():
+                            raise RuntimeError("CCF projection did not receive finite nonzero gradients")
+                        previous_projection = projection.detach().clone()
                     trainer.grad_clip()
                     trainer.optimizer.step()
                     trainer.lr_scheduler.step()
+                    if args.ccf_artifact and torch.equal(previous_projection, projection):
+                        raise RuntimeError("CCF projection did not update")
+            if phase != "train":
+                with torch.no_grad(), torch.autocast("cuda", dtype=trainer.precision.dtype):
+                    repeated = trainer.forward(X, Y)
+                torch.testing.assert_close(predictions, repeated, rtol=0, atol=0)
             report["batches"][phase] = {
                 "loss": loss.item(), "queries": len(predictions),
                 "samples": len(Y["seqlen"]), "units": len(X["encoder_input"]["unit_idx"]),
             }
+            if args.ccf_artifact:
+                valid = X["decoder_input"]["ccf_valid"]
+                report["batches"][phase].update(ccf_usable=int(valid.sum()),
+                                                ccf_masked=int((~valid).sum()))
+                if phase != "train":
+                    # Changing only invalid coordinate placeholders cannot affect predictions.
+                    altered = dict(X, decoder_input=dict(X["decoder_input"]))
+                    altered["decoder_input"]["ccf_apdvml_um"] = torch.where(
+                        valid[:, None], X["decoder_input"]["ccf_apdvml_um"], float("nan"))
+                    with torch.no_grad(), torch.autocast("cuda", dtype=trainer.precision.dtype):
+                        repeated = trainer.forward(X, Y)
+                        masked = trainer.forward(altered, Y)
+                    torch.testing.assert_close(predictions, repeated, rtol=0, atol=0)
+                    torch.testing.assert_close(predictions, masked, rtol=0, atol=0)
         # Both classes are present, unlike a potentially one-class small reward batch.
         logits = torch.tensor([[-2.], [-1.], [1.], [2.]], device=trainer.device)
         labels = torch.tensor([[0.], [0.], [1.], [1.]], device=trainer.device)

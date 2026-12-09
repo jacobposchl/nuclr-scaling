@@ -3,6 +3,7 @@
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.metrics import balanced_accuracy_score, f1_score, recall_score
@@ -29,7 +30,7 @@ def cell_type_cohort(rows):
 
 
 def analyze_cell_types(store, collections, labels_path):
-    labels_path = Path(labels_path).resolve(strict=True)
+    labels_path = resolve_path(labels_path).resolve(strict=True)
     annotation_digest = file_digest(labels_path)
     names = list(collections)
     reference_collection = collections[names[0]]

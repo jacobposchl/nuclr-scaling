@@ -2,54 +2,79 @@
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import signal
 import time
 from types import MethodType
+from uuid import uuid4
 
 import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
-from src.artifacts.store import implementation_stamp, write_json
+from src.artifacts.store import ArtifactStore, implementation_stamp, write_json
+from src.artifacts.lifecycle import atomic_json, record_locations, resolve_path
+from src.artifacts.checkpoint_discovery import checkpoint_records
 from src.utils import instantiate
 from src.utils.run_resources import check_free_storage, require_idle_gpu
 
 
-def preserve_completed_checkpoints(checkpoint, destination, completed_epochs):
-    """Keep earlier periodic checkpoints visible when resume creates a new run ID."""
+def preserve_completed_checkpoints(checkpoint, destination, completed_epochs,
+                                   artifact_root="artifacts", source_directory=None, run_id=None):
+    """Preserve epoch references when resume starts a new working execution."""
     from src.artifacts.store import file_digest
-    source, destination = Path(checkpoint).parent, Path(destination)
+    source = Path(source_directory) if source_directory else Path(checkpoint).parent
+    destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     inherited = []
-    for path in sorted(source.glob('epoch_*.pt')):
-        epoch = int(path.stem.removeprefix('epoch_'))
+    pointer_path = destination / 'checkpoint_artifacts.json'
+    pointer = (json.loads(pointer_path.read_text()) if pointer_path.exists() else
+               {"schema_version": 1, "run_id": run_id, "checkpoints": {}})
+    aliases = {}
+    for record in checkpoint_records(source, artifact_root, epochs_only=True):
+        epoch = record['epoch']
         if epoch > completed_epochs:
             continue
-        target = destination / path.name
-        if target.exists():
-            if not os.path.samefile(path, target) and file_digest(path) != file_digest(target):
+        path = Path(record['path'])
+        if not record['artifact_id'] and path.is_relative_to(Path(artifact_root).resolve() / 'checkpoints'):
+            record['artifact_id'] = ArtifactStore(artifact_root).checkpoint_id_for_path(
+                record['logical_path'], verify=False)
+        target = destination / f'epoch_{epoch}.pt'
+        existing = resolve_path(target, artifact_root)
+        if existing.is_file():
+            if not os.path.samefile(path, existing) and file_digest(path) != file_digest(existing):
                 raise ValueError(f'Conflicting completed checkpoint: {target}')
+        elif record['artifact_id'] or path.is_relative_to(Path(artifact_root).resolve() / 'checkpoints'):
+            aliases[str(target.resolve())] = str(path)
         else:
+            # Compatibility for unregistered legacy checkpoints outside the store.
             os.link(path, target)
+        if record['artifact_id']:
+            pointer['checkpoints'][f'epoch:{epoch}'] = dict(
+                artifact_id=record['artifact_id'], path=str(path), epoch=epoch, role='epoch')
         inherited.append(str(target))
+    if aliases:
+        record_locations(aliases, artifact_root)
+    if pointer['checkpoints']:
+        atomic_json(pointer_path, pointer)
     return inherited
 
 
-def freeze_data_inputs(cfg, output):
+def freeze_data_inputs(cfg, output, artifact_root="artifacts"):
     """Snapshot selections and small sidecars; never copy or edit source HDF5."""
     for key in ("split_manifest", "registry"):
-        source = Path(cfg.dataset[key])
+        source = resolve_path(cfg.dataset[key], root=artifact_root)
         destination = output / (key + ".json")
         destination.write_bytes(source.read_bytes())
         cfg.dataset[key] = str(destination)
     registry_path = Path(cfg.dataset.registry)
     registry = json.loads(registry_path.read_text())
     manifest = json.loads(Path(cfg.dataset.split_manifest).read_text())
-    source_caches = {key: Path(spec["stimulus_epochs_cache"])
+    source_caches = {key: resolve_path(spec["stimulus_epochs_cache"], root=artifact_root)
                      for key, spec in registry["datasets"].items()
                      if "stimulus_epochs_cache" in spec}
     for entries in manifest["partitions"].values():
@@ -68,7 +93,8 @@ def freeze_data_inputs(cfg, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--output", help="Working directory; defaults to a unique artifacts/.working/pretraining execution")
+    parser.add_argument("--artifact-root", default="artifacts", help="Durable artifact store shared by executions")
     parser.add_argument("--config", default="train_nuclr_allen_full")
     parser.add_argument("--resume", help="Path to last.pt; uses the run's saved configuration")
     parser.add_argument("--override", action="append", default=[], help="Hydra config override for a new run; repeat as needed")
@@ -79,7 +105,24 @@ def main():
     args = parser.parse_args()
     if not args.local and not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("Requires an existing allocation or explicit --local execution")
-    output = Path(args.output).resolve()
+    artifact_root = Path(args.artifact_root).expanduser().resolve()
+    if args.resume and not args.output:
+        parser.error("--resume requires the original --output directory")
+    output = (resolve_path(args.output, root=artifact_root) if args.output else
+              artifact_root / ".working" / "pretraining" /
+              f"{args.config}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}")
+    output = output.resolve()
+    saved_output = output
+    if (output.is_relative_to(artifact_root.parent)
+            and not output.is_relative_to(artifact_root / ".working")):
+        if args.resume:
+            output = (artifact_root / ".working" / "pretraining" /
+                      f"resume-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:8]}")
+            print(f"Archived source remains unchanged; resuming in {output}", flush=True)
+        else:
+            parser.error("--output must be inside <artifact-root>/.working; omit it for an automatic path")
+    # Explicit external workspaces remain supported for isolated validation.
+    # Repository executions still use .working, and archive resumes get a new one.
     free_gib = check_free_storage(output, args.min_free_gib)
     gpu_check = require_idle_gpu(os.environ.get("CUDA_VISIBLE_DEVICES", "0")) if args.require_idle_gpu else None
     if args.min_free_gib or args.require_idle_gpu:
@@ -92,18 +135,37 @@ def main():
     output.mkdir(parents=True, exist_ok=bool(args.resume))
     status_path = output / "status.json"
     if args.resume:
-        cfg = OmegaConf.load(output / "resolved_config.yaml")
-        cfg.ckpt.load_from = str(Path(args.resume).resolve(strict=True))
+        cfg = OmegaConf.load(saved_output / "resolved_config.yaml")
+        previous_path = saved_output / "status.json"
+        previous_status = json.loads(previous_path.read_text()) if previous_path.exists() else {}
+        OmegaConf.update(cfg, "resume_provenance", {
+            "entity": cfg.wandb.get("entity"), "project": cfg.wandb.get("project"),
+            "run_id": previous_status.get("run_id"), "checkpoint": args.resume,
+            "execution_directory": str(saved_output),
+        }, force_add=True)
+        resolve_path(args.resume, root=artifact_root).resolve(strict=True)
+        requested_checkpoint = Path(args.resume).expanduser()
+        if not requested_checkpoint.is_absolute():
+            requested_checkpoint = artifact_root.parent / requested_checkpoint
+        cfg.ckpt.load_from = str(requested_checkpoint.absolute())
         cfg.ckpt.resume = True
         # Keep the run's saved periodic checkpoint cadence when resuming.
         cfg.ckpt.enable = True
+        if saved_output != output:
+            freeze_data_inputs(cfg, output, artifact_root)
     else:
         with initialize_config_dir(config_dir=str(Path.cwd() / "configs"), version_base="1.2"):
             cfg = compose(config_name=args.config, overrides=args.override)
-        freeze_data_inputs(cfg, output)
+        freeze_data_inputs(cfg, output, artifact_root)
+    # Legacy frozen configs may not have the shared run-directory field.
+    OmegaConf.update(cfg, "output_dir", str(output), force_add=True)
+    OmegaConf.update(cfg, "artifact_root", str(artifact_root), force_add=True)
+    cfg.wandb.entity = "nuclr-scaling"
+    cfg.wandb.project = "pretraining"
     cfg.ckpt.dir = str(output / "checkpoints")
     cfg.wandb.dir = str(output / "wandb")
-    cfg.wandb.mode = "disabled"
+    if cfg.get("save_embs") is not None:
+        cfg.save_embs.path = str(output / "embeddings")
     OmegaConf.update(cfg, "disable_pbar", True, force_add=True)
     status = {"state": "starting", "job_id": os.environ.get("SLURM_JOB_ID"),
               "execution": "local" if args.local else "slurm", "gpu": torch.cuda.get_device_name(0),
@@ -130,7 +192,8 @@ def main():
         trainer = instantiate(cfg.trainer, cfg=cfg)
         if args.resume:
             status['inherited_epoch_checkpoints'] = preserve_completed_checkpoints(
-                args.resume, trainer.ckpt_dir, trainer.epoch)
+                cfg.ckpt.load_from, trainer.ckpt_dir, trainer.epoch, artifact_root,
+                source_directory=previous_status.get("checkpoint_dir"), run_id=trainer.logger.run_id)
         torch.cuda.reset_peak_memory_stats()
         # Include the actual source/session provenance populated by setup.
         OmegaConf.save(trainer.cfg, output / "resolved_config.yaml", resolve=True)
@@ -186,6 +249,8 @@ def main():
                 stream.write(json.dumps(record)+"\n")
             publish(completed_epochs=completed, epoch_step=len(epoch_losses),
                     last_completed_checkpoint=str(self.last_ckpt_path),
+                    retained_checkpoint=getattr(self, "last_published_checkpoint", None),
+                    checkpoint_inventory=str(self.ckpt_dir / "checkpoint_artifacts.json"),
                     last_epoch=record, estimated_remaining_hours=(cfg.num_epochs-completed)*
                     (time.monotonic()-overall_start)/(completed-start_epoch)/3600)
             print("EPOCH_COMPLETE " + json.dumps(record), flush=True)

@@ -14,7 +14,7 @@ def main():
     parser.add_argument('--transferred-baseline', required=True)
     parser.add_argument('--transferred-rd', required=True)
     parser.add_argument('--store', default='artifacts')
-    parser.add_argument('--atlas-directory', default='results/cache/ibl_atlas_regions')
+    parser.add_argument('--atlas-directory', default='artifacts/.working/cache/ibl_atlas_regions')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     for key in ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMBA_NUM_THREADS']:

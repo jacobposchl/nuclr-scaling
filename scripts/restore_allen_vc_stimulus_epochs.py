@@ -11,7 +11,7 @@ import sys
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registry", default="configs/data_registry.json")
-    parser.add_argument("--cache", type=Path, default=Path("results/cache/allen_vc_stimulus_epochs"))
+    parser.add_argument("--cache", type=Path, default=Path("artifacts/.working/cache/allen_vc_stimulus_epochs"))
     parser.add_argument("--apply", action="store_true", help="Add verified epochs to the local HDF5 files")
     args = parser.parse_args()
     for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS"):
@@ -56,7 +56,7 @@ def main():
                      "opto_policy": "last_visual_stimulus" if sid in registry.spec(dataset)["optotagging"]
                                     .get("end_at_last_stimulus_sessions", []) else "verified_opto_block",
                      "source_url": record["source_url"]})
-    output = Path("results/data_validation/allen_all_regions/restored_vc_stimulus_epochs.csv")
+    output = Path("artifacts/.working/validation/allen_all_regions/restored_vc_stimulus_epochs.csv")
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))

@@ -1,0 +1,30 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc
+  - _self_
+
+# Fresh standard 10,534,656-parameter NuCLR on VB pretrain train+val only.
+dataset:
+  registry: configs/registries/parcc_vb_pretrain.json
+  split_manifest: configs/splits/vb_pretrain_only.json
+
+num_epochs: 30
+batch_size: 84
+micro_batch_size: 7
+num_workers: 8
+compile_kernels: false
+samples_per_recording: null
+
+ckpt:
+  enable: true
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 5
+  save_last: true
+  load_from: null
+  resume: false
+
+wandb:
+  name: nuclr-10m-vb88-pretrain-only-30epochs
+  tags: [nuclr, pretraining, 10m, vb88, pretrain-only]
+
+
+output_dir: ${artifact_root}/.working/pretraining/vb-pretrain88-10m-30epochs/${now:%Y%m%d-%H%M%S-%f}

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from uuid import uuid4
 
 
 def main():
@@ -17,6 +18,7 @@ def main():
         os.environ[name] = "1"
     os.environ["MPLBACKEND"] = "Agg"
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.artifacts.lifecycle import resolve_path
     import torch
     from omegaconf import OmegaConf
     from src.artifacts.checkpoint_centroids import analyze_checkpoint_centroids
@@ -26,22 +28,22 @@ def main():
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    run = args.run.resolve(strict=True)
+    run = resolve_path(args.run, root=args.store).resolve(strict=True)
     training = json.loads((run / "status.json").read_text())
     if training["state"] != "complete":
         raise ValueError("The requested run must have finished training")
     checkpoints = Path(training["checkpoint_dir"])
     epochs = list(range(1, training["completed_epochs"] + 1))
     for epoch in epochs:
-        (checkpoints / f"epoch_{epoch}.pt").resolve(strict=True)
+        resolve_path(checkpoints / f"epoch_{epoch}.pt", root=args.store).resolve(strict=True)
     cfg = OmegaConf.to_container(OmegaConf.load(run / "resolved_config.yaml"), resolve=True)
     manifest = json.loads((run / "split_manifest.json").read_text())
     registry = AllenRegistry(run / "registry.json")
     config = {"datasets": [dict(entry, split="pretrain") for entry in manifest["partitions"]["pretrain"]],
               "device": "cuda", "fingerprint": "stat", "output": "unit_mean",
               "step_seconds": cfg["views"]["duration"], "max_windows_per_session": None}
-    output = run / "checkpoint_embeddings"
-    output.mkdir(exist_ok=True)
+    output = args.store / ".working/extraction" / f"checkpoint-centroids-{training['run_id']}-{uuid4().hex[:8]}"
+    output.mkdir(parents=True)
     write_json(output / "collection_config.json", config)
     store = ArtifactStore(args.store)
     started, collections = time.monotonic(), {}
@@ -60,7 +62,7 @@ def main():
         for epoch in [epochs[-1], *epochs[:-1]]:
             provenance = {"run_id": training["run_id"], "epoch": epoch,
                           "data_provenance": cfg["data_provenance"]}
-            checkpoint = store.register_checkpoint(checkpoints / f"epoch_{epoch}.pt", provenance,
+            checkpoint = store.checkpoint_id_for_path(checkpoints / f"epoch_{epoch}.pt") or store.register_checkpoint(checkpoints / f"epoch_{epoch}.pt", provenance,
                                                    f"{training['run_id']}: epoch {epoch}")
             update("extracting", current_epoch=epoch)
             collection = extract(store, checkpoint, registry, config,

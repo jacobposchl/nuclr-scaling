@@ -14,7 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--summary', type=Path, required=True)
     parser.add_argument('--labels', type=Path, required=True)
-    parser.add_argument('--atlas-directory', type=Path, default=Path('results/cache/ibl_atlas_regions'))
+    parser.add_argument('--atlas-directory', type=Path, default=Path('artifacts/.working/cache/ibl_atlas_regions'))
     parser.add_argument('--store', type=Path, default=Path('artifacts'))
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--reference-analysis', help='Reuse verified earlier-epoch predictions for the selected variants')

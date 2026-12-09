@@ -1,0 +1,8 @@
+defaults:
+  - patched_transformer_v2a
+  - _self_
+
+_target_: src.models.decoders.patched_transformer_ccf.PatchedTransformerCCF
+# Fixed, broad-to-fine spatial wavelengths; not fitted to validation/test scores.
+# Includes a wavelength larger than the brain to avoid whole-brain periodic aliasing.
+ccf_wavelengths_um: [32000.0, 16000.0, 8000.0, 4000.0, 2000.0, 1000.0, 500.0]

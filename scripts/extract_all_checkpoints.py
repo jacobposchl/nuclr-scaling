@@ -29,8 +29,12 @@ def main():
             for dataset in sorted({s['dataset_id'] for s in selection})]
         config['max_windows_per_session'] = 2
         config['work_directory'] += '-smoke'
-    extract_many(config, workers=args.workers, batch_windows=args.batch_windows,
-                 max_batch_units=args.max_batch_units)
+    from src.artifacts.store import ArtifactStore
+    from src.artifacts.tracking import tracked_execution
+    with tracked_execution(ArtifactStore(config.get('store', 'artifacts')), 'embedding_extraction',
+                           dict(config=config, arguments=vars(args))):
+        extract_many(config, workers=args.workers, batch_windows=args.batch_windows,
+                     max_batch_units=args.max_batch_units)
 
 
 if __name__ == '__main__':

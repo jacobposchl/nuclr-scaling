@@ -20,6 +20,7 @@ def main():
         os.environ[name] = '1'
     os.environ['MPLBACKEND'] = 'Agg'
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.artifacts.lifecycle import resolve_path
     import torch
     from omegaconf import OmegaConf
     from src.artifacts.collections import extract, derive_content_means, load_unit_means
@@ -32,7 +33,7 @@ def main():
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    paths = [path.resolve(strict=True) for path in args.checkpoint]
+    paths = [resolve_path(path, root=args.store).resolve(strict=True) for path in args.checkpoint]
     if len(set(paths)) != len(paths):
         raise ValueError('Duplicate checkpoints')
     labels = args.coding_labels.resolve(strict=True)
@@ -85,7 +86,7 @@ def main():
         for item in prepared:
             check_free_storage(args.store, 25.)
             cfg, name = item['cfg'], item['name']
-            checkpoint = store.register_checkpoint(item['path'], dict(run_id=item['run_id'], epoch=item['epoch'],
+            checkpoint = store.checkpoint_id_for_path(item['path']) or store.register_checkpoint(item['path'], dict(run_id=item['run_id'], epoch=item['epoch'],
                 data_provenance=cfg['data_provenance']), name)
             config = dict(datasets=[dict(entry, split='pretrain') for entry in
                 cfg['data_provenance']['split_manifest']['partitions']['pretrain']], device='cuda',

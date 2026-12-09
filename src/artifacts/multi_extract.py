@@ -19,6 +19,7 @@ from torch_brain.batching import collate
 
 from src.artifacts.collections import expand_selection
 from src.artifacts.inference import forward_windows, inference_policy, prepare_inference
+from src.artifacts.lifecycle import working_path
 from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
 from src.datasets.allen_sessions import AllenRegistry, windows
 from src.models.unit_encoders.nuclr import NuCLR
@@ -102,15 +103,17 @@ def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_bat
         raise RuntimeError('An allocated bf16-capable GPU is required')
     torch.set_num_threads(2)
     store = ArtifactStore(config.get('store', 'artifacts'))
-    root = Path(config['work_directory'])
+    root = working_path(config['work_directory'], root=store.root)
     root.mkdir(parents=True, exist_ok=True)
     with (root/'runner.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units)
 
 
-def _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units):
+def _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units,
+                    session_queue=None, worker_root=None):
     started = time.monotonic()
+    status_root = worker_root or root
     registry = AllenRegistry(config['registry'])
     selection = expand_selection(registry, config['datasets'])
     sources = [registry.fingerprint(dataset, [s['session_id'] for s in selection if s['dataset_id'] == dataset])
@@ -122,15 +125,24 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
         raise ValueError('Checkpoint labels must be nonempty and unique')
     for item in config['checkpoints']:
         # Verify the checkpoint epoch rather than relying on last.pt's filename.
-        raw = torch.load(item['path'], map_location='cpu', weights_only=False)
+        raw = torch.load(store.resolve_path(item['path']), map_location='cpu', weights_only=False)
         actual_epoch = int(raw['epoch']) + 1
         if actual_epoch != item['epoch']:
             raise ValueError(f"Wrong epoch for {item['label']}: {actual_epoch}")
         del raw
-        cid = store.register_checkpoint(item['path'], {
-            'run_directory': str(Path(item['path']).resolve().parents[2]),
-            'completed_epochs': actual_epoch, 'family': item['family'],
-        }, item['label'])
+        # Parallel GPU workers register the same immutable checkpoints. Serialize
+        # registration so ArtifactStore's exclusive publication locks cannot race.
+        with (root/'checkpoint-registration.lock').open('a') as registration_lock:
+            fcntl.flock(registration_lock, fcntl.LOCK_EX)
+            cid = item.get('checkpoint_id')
+            if cid is not None and store.checkpoint_path(cid) != store.resolve_path(item['path']):
+                raise ValueError(f"Checkpoint artifact does not match requested path: {item['label']}")
+            cid = cid or store.checkpoint_id_for_path(item['path'])
+            if cid is None:
+                cid = store.register_checkpoint(item['path'], {
+                    'run_directory': str(Path(item['path']).resolve().parents[2]),
+                    'completed_epochs': actual_epoch, 'family': item['family'],
+                }, item['label'])
         model = NuCLR.from_pretrained(store.checkpoint_path(cid)).float().eval()
         if model.rate_separation != item['rate_separation']:
             raise ValueError(f"Wrong model variant for {item['label']}")
@@ -156,16 +168,18 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
         entries.append(entry)
     plan = {'collections': [{k: e[k] for k in ('label', 'checkpoint_id', 'collection_id', 'recipe')}
                             for e in entries]}
-    if (root/'plan.json').exists() and json.loads((root/'plan.json').read_text()) != plan:
+    if (status_root/'plan.json').exists() and json.loads((status_root/'plan.json').read_text()) != plan:
         raise ValueError('Extraction plan changed; use a new work directory')
-    atomic_json(root/'plan.json', plan)
+    atomic_json(status_root/'plan.json', plan)
     print(f"START checkpoints={len(entries)} sessions={len(selection)} device={device} workers={workers}", flush=True)
     context = mp.get_context('spawn')
     completed_windows = 0
     with ProcessPoolExecutor(max_workers=workers, mp_context=context, initializer=initialize_inputs,
                              initargs=(config['registry'], tokenizer)) as pool, \
             ThreadPoolExecutor(max_workers=1) as writer:
-        for number, selected in enumerate(selection):
+        numbers = range(len(selection)) if session_queue is None else iter(session_queue.get, None)
+        for number in numbers:
+            selected = selection[number]
             dataset, session = selected['dataset_id'], selected['session_id']
             shard_name = f'session-{number:05d}'
             desc = registry.describe(dataset, session)
@@ -218,8 +232,9 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                                 pending_writes.popleft().result()
                         completed_windows += len(counts)*len(active)
                         if offset == 0 or offset//size % 20 == 0:
-                            atomic_json(root/'progress.json', dict(session=number+1, sessions=len(selection),
+                            atomic_json(status_root/'progress.json', dict(session=number+1, sessions=len(selection),
                                 dataset=dataset, session_id=session, window=offset+len(counts), windows=len(bounds),
+                                finished_sessions=len(entries[0]['summary'])-1,
                                 checkpoint_window_evaluations=completed_windows,
                                 elapsed_seconds=time.monotonic()-started))
                 finally:
@@ -245,6 +260,17 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     after = [registry.fingerprint(s['dataset_id'], [f['session_id'] for f in s['files']]) for s in sources]
     if after != sources or implementation_stamp() != implementation:
         raise RuntimeError('Sources or implementation changed during extraction; publication refused')
+    if session_queue is not None:
+        record = {'entries': [{k: entry[k] for k in
+                  ('label', 'epoch', 'checkpoint_id', 'collection_id', 'recipe', 'dimension', 'summary')}
+                  for entry in entries], 'elapsed_seconds': time.monotonic()-started}
+        atomic_json(status_root/'completed.json', record)
+        return record
+    return publish_entries(store, root, entries, started)
+
+
+def publish_entries(store, root, entries, started):
+    """Publish complete session shards after the caller verifies their coverage."""
     published = []
     for entry in entries:
         store.checkpoint_path(entry['checkpoint_id'])

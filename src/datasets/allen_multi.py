@@ -6,6 +6,7 @@ records its actual window-selection policy in the dataset provenance.
 
 import json
 from pathlib import Path
+from src.artifacts.lifecycle import resolve_path
 
 import numpy as np
 
@@ -15,11 +16,22 @@ from .allen_sessions import AllenRegistry, namespace
 class AllenMultiDataset:
     evaluator_cls = None
 
-    def __init__(self, root, regime, split, registry, split_manifest, transform=None):
+    def __init__(self, root, regime, split, registry, split_manifest, transform=None,
+                 probe_qc="source"):
         if regime not in ("pretrain", "eval") or split not in ("train", "val", "train+val", "test"):
             raise ValueError("Unsupported regime or split")
         self.registry = AllenRegistry(registry, root)
-        manifest = json.loads(Path(split_manifest).read_text())
+        if probe_qc not in ("source", "exclude_fail"):
+            raise ValueError(f"Unknown probe_qc policy: {probe_qc}")
+        # New training configs explicitly select exclude_fail. Missing options
+        # retain historical behavior when replaying old saved configurations.
+        # Registry-only artifact readers retain their explicitly saved policy.
+        for spec in self.registry.config["datasets"].values():
+            if spec.get("subject_namespace") == "ibl":
+                spec["probe_qc"] = probe_qc
+                if probe_qc == "exclude_fail":
+                    spec["unit_policy"] = "source_retained_units_excluding_qc_neural_FAIL_probes"
+        manifest = json.loads(resolve_path(split_manifest).read_text())
         if manifest.get("schema_version") != 1 or set(manifest["partitions"]) != {"pretrain", "eval"}:
             raise ValueError("Split manifest must define pretrain and eval partitions")
         self.transform = transform
@@ -38,6 +50,8 @@ class AllenMultiDataset:
                     if rid in descriptions:
                         raise ValueError(f"Duplicate or overlapping split session: {rid}")
                     desc = self.registry.describe(dataset, session)
+                    if not desc["rows"]:
+                        raise ValueError(f"No eligible units in {rid}; select a QC-eligible session manifest")
                     subject = desc["subject_uid"]
                     if subject in subject_roles and subject_roles[subject] != role:
                         raise ValueError(f"Subject appears in pretrain and eval: {subject}")
@@ -48,6 +62,7 @@ class AllenMultiDataset:
         self.recording_ids = sorted(selected_keys[regime])
         self._recordings = {rid: descriptions[rid] for rid in self.recording_ids}
         self.provenance = {
+            "probe_qc": probe_qc,
             "split_manifest": manifest, "sampling": "uniform_available_windows_no_dataset_reweighting",
             "sources": [self.registry.fingerprint(dataset, sessions) for dataset, sessions in sorted(source_sessions.items())],
         }

@@ -3,10 +3,11 @@ from typing import Literal
 from pathlib import Path
 import json
 import math
+import shutil
 import time
 
 from omegaconf import OmegaConf
-from src.decoding.protocol import split_manifest
+from src.decoding.protocol import decoder_protocol
 
 from hydra.utils import instantiate
 import numpy as np
@@ -46,22 +47,16 @@ class ZeroshotBehaviorTrainer(Trainer):
         # The first port deliberately supports one GPU. Do not silently use the
         # reference evaluator's distributed concatenation with empty local shards.
         if self.world_size != 1:
-            raise ValueError("ZEN IBL currently requires one visible GPU")
+            raise ValueError("ZEN currently requires one visible GPU")
         if self.cfg.finetune_rid is not None:
             raise ValueError("Use the fixed ZEN split; finetuning is a separate protocol")
         if self.cfg.unit_encoder_train.enable:
             raise ValueError("This comparison requires frozen unit embeddings")
-        if self.cfg.dataset.recording_level_qc != "behavior":
-            raise ValueError("ZEN behavioral decoding requires recording_level_qc=behavior")
         if self.cfg.dataset.get("split_pretrain_across_trials", False):
             raise ValueError("ZEN uses disjoint recording splits, not pretrain trial splits")
-        if self.cfg.dataset.pretrain_subject_factor is not None or self.cfg.dataset.train_trial_factor is not None:
-            raise ValueError("Reference ZEN decoding uses all recordings/trials in each split")
         if not 0 <= self.cfg.lr.rise < self.cfg.num_epochs:
             raise ValueError("lr.rise must be >= 0 and less than num_epochs")
-        self.protocol = split_manifest(self.cfg.data_root)
-        self.protocol["data_schema"] = self.cfg.dataset.get("schema", "zen")
-        self.protocol["evaluation_domain"] = "ts1_test_domain" if self.protocol["data_schema"] == "bwb_v0.1.0" else "test_domain"
+        self.protocol = decoder_protocol(self.cfg)
         if ckpt is not None and self.cfg.ckpt.resume:
             if ckpt.get("decoder_protocol") != self.protocol:
                 raise ValueError("Decoder data root or split protocol changed on resume")
@@ -72,6 +67,8 @@ class ZeroshotBehaviorTrainer(Trainer):
                 new = current_cfg[key]
                 if old != new:
                     raise ValueError(f"Cannot change {key} while resuming a decoder run")
+            if previous_cfg.get("ccf") != current_cfg.get("ccf"):
+                raise ValueError("Cannot change CCF configuration while resuming a decoder run")
         self._early_stopping_dict = dict(ckpt.get("early_stopping", {})) if ckpt is not None and self.cfg.ckpt.resume else {}
         if not self._early_stopping_dict:
             self._early_stopping_dict.update(best_val_metric=float("-inf"), best_test_metric=float("nan"), best_epoch=-1)
@@ -98,6 +95,8 @@ class ZeroshotBehaviorTrainer(Trainer):
                 result[split] = {"primary": primary, "metrics": metrics}
             (self.result_dir / "evaluation.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
             self.push_logs()
+            if self.cfg.get("artifact_root") is not None:
+                self._publish_results(evaluation_only=True)
             self.logger.wandb_run.finish()
             return result
         if self.cfg.val.first:
@@ -130,8 +129,37 @@ class ZeroshotBehaviorTrainer(Trainer):
             if stop:
                 self.logger.info(f"Early stopping after epoch {epoch + 1}")
                 break
+        if self.cfg.get("artifact_root") is not None:
+            self._publish_results()
         self.logger.wandb_run.finish()
         return dict(self._early_stopping_dict)
+
+    def _publish_results(self, evaluation_only=False):
+        """Retain completed decoder scores with their exact embedding input."""
+        if self.rank != 0:
+            return
+        from src.artifacts.store import ArtifactStore, file_digest, write_json
+
+        store = ArtifactStore(self.cfg.get("artifact_root", "artifacts"))
+        files = {str(path.relative_to(self.result_dir)): file_digest(path)
+                 for path in sorted(self.result_dir.rglob("*")) if path.is_file()}
+        embedding = self.unit_encoder.provenance
+        parents = ([{"kind": "collections", "id": embedding["collection_id"]}]
+                   if embedding.get("collection_id") else [])
+        recipe = {"operation": "zen_decoder_evaluation" if evaluation_only else "zen_decoder_training",
+                  "run_id": self.logger.run_id, "completed_epochs": self.epoch + 1,
+                  "task": self.cfg.task, "embedding": embedding, "files": files}
+        with store.build("analyses", recipe, label=f"ZEN {self.cfg.task} decoder results",
+                         parents=parents) as (stage, artifact_id):
+            if stage is not None:
+                for relative in files:
+                    target = stage / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(self.result_dir / relative, target)
+        write_json(Path(self.cfg.output_dir) / "published_results.json",
+                   {"kind": "analyses", "id": artifact_id,
+                    "path": str(store.path("analyses", artifact_id)),
+                    "run_id": self.logger.run_id})
 
     def _setup_ckpt(self):
         super()._setup_ckpt()
@@ -141,8 +169,11 @@ class ZeroshotBehaviorTrainer(Trainer):
             OmegaConf.save(self.cfg, self.result_dir / "config.yaml", resolve=True)
             (self.result_dir / "protocol.json").write_text(json.dumps(self.protocol, indent=2) + "\n")
             (self.result_dir / "embeddings.json").write_text(json.dumps(self.unit_encoder.provenance, indent=2) + "\n")
+            if getattr(self, "ccf_provenance", None) is not None:
+                (self.result_dir / "ccf.json").write_text(json.dumps(self.ccf_provenance, indent=2) + "\n")
             (self.result_dir / "checkpoints.json").write_text(json.dumps({
                 "directory": str(self.ckpt_dir) if self.ckpt_dir is not None else None,
+                "catalog": str(Path(self.cfg.get("artifact_root", "artifacts")) / "catalog/checkpoints.json"),
                 "selection": "best.pt is selected by mean validation metric; use ema_decoder_state_dict when EMA is enabled",
             }, indent=2) + "\n")
 

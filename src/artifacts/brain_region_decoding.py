@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -16,7 +17,7 @@ from .store import file_digest, implementation_stamp, write_json
 
 
 def beryl_gray_mapping(atlas_directory):
-    folder = Path(atlas_directory)
+    folder = resolve_path(atlas_directory)
     with (folder / "allen_structure_tree.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     by_id = {int(row["id"]): row for row in rows}
@@ -122,7 +123,7 @@ def analyze_brain_regions(store, source_comparison, atlas_directory):
     source = store.read("analyses", source_comparison)
     models = source["recipe"]["models"]
     order = ["Baseline epoch 10", "Variant epoch 5", "Variant epoch 10"]
-    atlas = Path(atlas_directory).resolve()
+    atlas = resolve_path(atlas_directory).resolve()
     mapping = beryl_gray_mapping(atlas)
     recipe = {"operation": "within_dataset_brain_region_decoding_v1", "source_comparison": source_comparison,
               "models": models, "atlas_source": (atlas / "source.txt").read_text().strip(),

@@ -3,6 +3,7 @@
 import csv
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.linear_model import LinearRegression
@@ -63,7 +64,7 @@ def plot_decoding(path, metrics, task):
 
 
 def evaluate_visual_pretraining(store, collections, labels_path, atlas_directory):
-    atlas, labels_path = Path(atlas_directory), Path(labels_path).resolve(strict=True)
+    atlas, labels_path = resolve_path(atlas_directory), resolve_path(labels_path).resolve(strict=True)
     mapping = beryl_gray_mapping(atlas)
     for name in [ORIGINAL, VARIANT]:
         verify_window_subset(store, collections[name], collections[VISUAL])

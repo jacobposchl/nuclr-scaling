@@ -1,7 +1,7 @@
 {
   "registry": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/configs/registries/parcc_allen_full_non_opto_ibl.json",
   "store": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts",
-  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/extraction_runs/nuclr-42m-retained-epochs",
+  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/.working/extraction/nuclr-42m-retained-epochs",
   "datasets": [
     {
       "dataset_id": "allen_visual_behavior",

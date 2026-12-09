@@ -4,7 +4,7 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Use an existing allocation}"
 : "${SLURM_STEP_ID:?Run within a Slurm step}"
 cd "$(dirname "$0")/.."
-work=artifacts/analysis_runs/e10-single-scaled-four-models
+work=artifacts/.working/analysis/e10-single-scaled-four-models
 mkdir -p "$work"
 exec 9>"$work/runner.lock"
 flock -n 9 || { echo 'Comparison is already running' >&2; exit 1; }

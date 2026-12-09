@@ -1,0 +1,98 @@
+# Adapted from ZEN train_zs_allen_vbn + average_embs/pretrain_nuclr.py.
+defaults:
+  - trainer: nuclr_behavior
+  - decoder: patched_transformer_v2a
+  - dataset: zen_allen_vb
+  - unit_encoder: zen_vb_collection
+  - _self_
+
+task: reward
+data_root: ${oc.env:VB_DATA_ROOT,/vast/projects/dyer1/lab/shared/neural_data}
+artifact_root: artifacts
+output_dir: ${artifact_root}/.working/pretraining/zen-vb/${task}/${now:%Y%m%d-%H%M%S-%f}
+results_dir: ${output_dir}/results
+finetune_rid: null
+unit_encoder_train:
+  enable: false
+unit_encoder_window_gap: 0.0
+unit_dropout_min_units: 0.25
+train_transform:
+  _target_: torch_brain.transforms.Compose
+  transforms:
+    - _target_: src.transforms.unit_dropout.UnitDropout
+      min_units: ${unit_dropout_min_units}
+    - _target_: src.transforms.drop_qc_neural.DropQCNeuralFailProbes
+eval_transform:
+  _target_: torch_brain.transforms.Compose
+  transforms:
+    - _target_: src.transforms.drop_qc_neural.DropQCNeuralFailProbes
+
+num_workers: 25
+pin_memory: false
+persistent_workers: false
+precision: bf16
+seed: 42
+num_epochs: 30
+stop_after_epochs: null
+eval_only: false
+progress_every_n_batches: 10
+batch_size: 128
+lr:
+  peak: 5e-4
+  rise: 10
+  min_factor: 1e-3
+wd: 1e-4
+grad_clip:
+  enable: true
+  max_norm: 1.0
+val:
+  first: false
+  every_n_epochs: 1
+gradual_unfreeze:
+  epoch: null
+model_ema:
+  enable: true
+  beta: 0.999
+  elastic: false
+test:
+  enable: true
+early_stopping:
+  enable: true
+  patience: 10
+  min_epochs: null
+
+# Log metrics/configuration; keep source files and diffs local.
+wandb_upload_code: false
+wandb:
+  mode: ${oc.env:WANDB_MODE,online}
+  entity: nuclr-scaling
+  project: pretraining
+  job_type: decoding
+  tags: [zen, decoding, vb, reward]
+  name: zen-vb-${task}
+  dir: ${output_dir}/wandb
+ckpt:
+  enable: true
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 1
+  save_last: true
+  load_from: null
+  resume: true
+  load_ema_in_decoder: false
+ddp:
+  force: false
+  master_addr: localhost
+  master_port: null
+plot_every: null
+log_weights: false
+log_grads: false
+disable_pbar: false
+debug: null
+hydra:
+  run:
+    dir: ${output_dir}/hydra/${now:%Y%m%d-%H%M%S-%f}
+  sweep:
+    dir: ${artifact_root}/.working/multirun/${now:%Y%m%d-%H%M%S-%f}
+    subdir: ${hydra.job.num}/hydra
+  job:
+    chdir: false

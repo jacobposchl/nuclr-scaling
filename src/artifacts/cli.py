@@ -1,6 +1,7 @@
 """Extract embeddings on CPU or an explicit GPU; analyze saved collections on CPU."""
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 
@@ -41,6 +42,21 @@ def main():
     inspect.add_argument("id")
     args = parser.parse_args()
     store = ArtifactStore(args.store)
+    from .tracking import consume_artifact, tracked_execution
+    activity = {"extract": "embedding_extraction", "derive-means": "embedding_extraction", "analyze": "analysis"}.get(args.command)
+    context = tracked_execution(store, activity, vars(args), name=args.command) if activity else nullcontext()
+    with context as run:
+        if run is not None:
+            inputs = ([('checkpoints', args.checkpoint_id)] if args.command == 'extract' else
+                      [('collections', args.collection_id)] if args.command == 'derive-means' else
+                      [('collections', identity) for identity in args.collection_ids] if args.command == 'analyze' else [])
+            for kind, identity in inputs:
+                consume_artifact(store, kind, identity, run)
+        result = execute(args, store, parser)
+    print(json.dumps(result, indent=2))
+
+
+def execute(args, store, parser):
     if args.command == "inventory":
         from src.datasets.allen_sessions import AllenRegistry
         if args.samples < 1:
@@ -81,7 +97,7 @@ def main():
     else:
         result = [{"kind": m["kind"], "id": m["id"], "label": m["label"], "parents": m["parents"]}
                   for m in store.list(args.kind)]
-    print(json.dumps(result, indent=2))
+    return result
 
 
 if __name__ == "__main__":

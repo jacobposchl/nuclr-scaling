@@ -1,0 +1,438 @@
+{
+  "schema_version": 1,
+  "annotation_date": "2026-12-01",
+  "label": "old probe-qc",
+  "scope": "Verified historical local NuCLR runs with IBL data and saved configurations. Includes joint and IBL-only runs. Checkpoint bytes, original configs, and content-addressed artifact manifests are unchanged.",
+  "not_claimed": "This is not an audit of external or transferred checkpoints lacking these run configurations.",
+  "runs": [
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-30epochs-compiled-20261123",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/resolved_config.yaml": "b693d795ff56286ecb0efd9c4b8ed6dd3a0f09f05596c19a367c825cc8c3f02f",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/registry.json": "fdeb72a66430e3b6304a681afba358fc3c27d0dcc44fa8944a41a6173ad2a3f9"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_10.pt",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_15.pt",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_20.pt",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_25.pt",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_30.pt",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/epoch_5.pt",
+        "runs/allen-ibl-parcc-30epochs-compiled-20261123/checkpoints/gz0dvh7u/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "131cb5c6585166db769a3f86ed2093c3250e5417e67275298c883955b04b2d3a",
+          "label": "NuCLR-E20",
+          "checkpoint_sha256": "dd215501eb192d826fa04fb6c151703a6707ae1b9b33f8254df0bdbc234a738b"
+        },
+        {
+          "id": "53607ba10c3441df79ab41f3441498e79b6171eb59ce33ec2de7168a8abb6132",
+          "label": "NuCLR-E25",
+          "checkpoint_sha256": "782679ee7ea1cb40f17eb9747033dbd8d947a299d76bb2e63f4d1fa3e2bbebe2"
+        },
+        {
+          "id": "89fb509a8bc80c50286cb6f28f90c5a28f407885df0d871870dcf3074a75f8c0",
+          "label": "NuCLR-E30",
+          "checkpoint_sha256": "0bdb1d5336279c361318ce60fe7fcadb30cbd08ab2906141aeb32a10b1eff5d0"
+        },
+        {
+          "id": "c38123de548126c155c1c65cdd236cc08c4921320d120e8eb4d9ae4c9fd88ae0",
+          "label": "NuCLR-E10",
+          "checkpoint_sha256": "62f3270a5b27de825089650e7e2fafa5249ff7cab9178ca122a27b31c86902e3"
+        },
+        {
+          "id": "e66074579532ac976d8f77f43092469ffff3a3affa2a962f3473875f0154ab65",
+          "label": "NuCLR-E5",
+          "checkpoint_sha256": "00cd6dfeec95473673f3d3d166e9fcdac3985bed01638c21f4d15805ef00f655"
+        },
+        {
+          "id": "ebecc395f3ac7c62639a5baa397e8a69b22b4d28285aeb976ba67f0ea286ed63",
+          "label": "NuCLR-E15",
+          "checkpoint_sha256": "b31a32466e1983efe3bc550935b7d7a67c1bc693a66ef1277e7628f49a8edf91"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/resolved_config.yaml": "690711b6b1d780b3b278e9f33c41d0a87dab0dc1a7cea1327301a5272448d26b",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/registry.json": "43dd6b699751d09370f8613c39b6cfaa75f8d4574d324479a88d7c9d66432414"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/2qqepo1o/epoch_10.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/2qqepo1o/epoch_15.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/2qqepo1o/epoch_5.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/2qqepo1o/last.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_10.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_15.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_20.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_25.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_30.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/epoch_5.pt",
+        "runs/allen-ibl-parcc-42m-30epochs-compiled-20261126/checkpoints/q0hpe3lj/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "15a8d7dabf3a3a8b07b065b12b3bca960311fb28f3cfa3b243aae03add5d4bca",
+          "label": "NuCLR-42M-E30",
+          "checkpoint_sha256": "5e5d67e6de667b2fbbff81b21efe025e5b0c42b590407e4a19b08a009dd3abbc"
+        },
+        {
+          "id": "1e2170edcc2d7177b55d7adf0ba7937b6a034843d23c6a3aa184d0fde0515716",
+          "label": "NuCLR-42M-E15",
+          "checkpoint_sha256": "d17498a32a2a25fb06201644daabc2ac1f7ab42f3426eafa5154157bd5c287f1"
+        },
+        {
+          "id": "3d6836d7cd47564c05cf35ec2fe63f9bd4f14853b6b4587a0f1cd578efc3f790",
+          "label": "NuCLR-42M-E20",
+          "checkpoint_sha256": "98b2b834a4620816e6f55b4b676fb729158b6cb2aa5dc8afb85b116acb363d21"
+        },
+        {
+          "id": "771dbc9283eeb1dc695947421f32b29a46a308f937d1715e7f186e07172df20e",
+          "label": "NuCLR-42M-E10",
+          "checkpoint_sha256": "ad8881414e418ed23edcc7b3a5a78b4d7e38cc29d3aa657ebb5ea8303d539819"
+        },
+        {
+          "id": "bea44d8527dd4243d5e4503f5f75dc2b89cebe45615015823a673a04ef6679d7",
+          "label": "NuCLR-42M-E5",
+          "checkpoint_sha256": "637edd3d3baf071e91305328dfe4e46fa6c5ac2bccccd6aeee709fe5b1d5d167"
+        },
+        {
+          "id": "ed32668fdf9419dc3dc6b8b2950e61695b1e9af9db279c0de68263dd54abff05",
+          "label": "NuCLR-42M-E25",
+          "checkpoint_sha256": "c43fd756684f87765449b082b31c11a295a240d322b1125d9c037ee419e2203e"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/resolved_config.yaml": "d9c1b5d0665942357ad7a6a2080aad2279e36e07c5386b1ef89f3e7422d07aca",
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/registry.json": "3ef6040c039c5f74e1a9294bd63cc5305969b13d6a870ae1f8f65061faa8d39d"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/checkpoints/g4k2hhf0/epoch_5.pt",
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/checkpoints/g4k2hhf0/last.pt",
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/checkpoints/sfjr3mie/epoch_5.pt",
+        "runs/allen-ibl-parcc-42m-depth-standard-30epochs-20261129/checkpoints/sfjr3mie/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "27a5940363cb42f7e1f7319a1e092e199f449c4ea1703d0ce069c9ec7968daea",
+          "label": "NuCLR-42M-deep-E5",
+          "checkpoint_sha256": "44c9398218f2bf3d359537e9b3795dba9d28f6f1f802328ac3158351f5f82246"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-50epochs-20261122",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-50epochs-20261122/resolved_config.yaml": "797ae1ad116053a2819cf1b10579bb0ecb2a26a879f5c584c01870de61e6e3c3",
+        "runs/allen-ibl-parcc-50epochs-20261122/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-50epochs-20261122/registry.json": "9336fdcdc683c3f46a1dff145d5cd013e0cadc68127c1059e54ad77d04485cea"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-50epochs-20261122/checkpoints/e3jv0c1v/last.pt"
+      ],
+      "registered_artifacts": []
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/resolved_config.yaml": "b0f6570e6c0d29a27d2d2df539b3bb91175248d69c62866cf22b9347b0a20a8d",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/registry.json": "394d0f90a2231348e9cc20d3287820a35a73dba4ed4960cba265eae4d0ac3c6c"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/epoch_10.pt",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/epoch_15.pt",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/epoch_20.pt",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/epoch_25.pt",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/epoch_30.pt",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/epoch_5.pt",
+        "runs/allen-ibl-parcc-95m-probe-balanced-30epochs-20261128/checkpoints/n5rvvivs/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "052d14195d9833aef34f9e37884c1f23c6a604dcec25997e00c532a227496d48",
+          "label": "NuCLR-95M-probe-balanced-E25",
+          "checkpoint_sha256": "ddc0544d0d222a3dd0d14090ab05839b78d1dbc5d060c54bece48eca0c8256a0"
+        },
+        {
+          "id": "67c252d0bf571d2d76110a7b43bf9373154dd6f0f23ed3dfa39f2122a8509c10",
+          "label": "NuCLR-95M-probe-balanced-E15",
+          "checkpoint_sha256": "72216c0e5e5da449beabae2e70f892e11fa1b9209aebc0c8e9d8ad61691573b4"
+        },
+        {
+          "id": "7b9aa30215773b7b4a57f1a911cad5a1fef5b62f0aad3491bf9c5b8fc967f93a",
+          "label": "NuCLR-95M-probe-balanced-E10",
+          "checkpoint_sha256": "a95587f9dc0568457939b9c5feeb8f8fd25e0723cea6edaa42c7583b05241cd5"
+        },
+        {
+          "id": "96fbc5442cca3e31e521836c51f5487a17c4eb1768d09f92be6bc7962b2c75ef",
+          "label": "NuCLR-95M-probe-balanced-E20",
+          "checkpoint_sha256": "a8d7ba176460116c7a059f7c366ce89cac7158c6eacc997fcef5988f64355b94"
+        },
+        {
+          "id": "aa9a12cd1d973b66d33a0a600e4703cf63f53496e4c85bf3c0dcb23e2a6c7aec",
+          "label": "NuCLR-95M-probe-balanced-E5",
+          "checkpoint_sha256": "104f053c300112e0d9a935e11bf94075b2849b91b24b0a784361d947498e408a"
+        },
+        {
+          "id": "d697d8217b9f10976a436bedda1c11d6c8eea76eaa94e370d1daaca6c188a063",
+          "label": "NuCLR-95M-probe-balanced-E30",
+          "checkpoint_sha256": "d96520b4481309b9e6da12cc0f3c28b3d3233cdefcd1fc8bcd91e0831f43b92a"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-95m-standard-30epochs-20261129",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/resolved_config.yaml": "70cd5b8b7b0b0aa1517c3f0f7055dc1f7d43b7a77a9396f123bcf4b94c3b4d0c",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/registry.json": "41b724b5d477076566beb43e5462312d37e15ccd26de457602099f7daa80a28a"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_10.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_15.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_20.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/epoch_5.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/fxnbbopp/last.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/zdhc3xmi/epoch_10.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/zdhc3xmi/epoch_15.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/zdhc3xmi/epoch_20.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/zdhc3xmi/epoch_5.pt",
+        "runs/allen-ibl-parcc-95m-standard-30epochs-20261129/checkpoints/zdhc3xmi/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "1a418e7df0e759f3f6717f898d5eb3e4b4487140d8f6435a27352eabfcc88f73",
+          "label": "NuCLR-95M-standard-E15",
+          "checkpoint_sha256": "1a150a21640cc295e2b4ebb4860bec67615f1a1f6ca111c60f4bf2b2869d09d9"
+        },
+        {
+          "id": "1e7d35b7cb226d4c995aa202a6933fb98ad81a8dca9c3fb336768c24404385e1",
+          "label": "NuCLR-95M-standard-E20",
+          "checkpoint_sha256": "eb7a5ee66917b84f0ec92e902cfe4de946bd6ee0b4039afa3e7d6f7c8f7a56d3"
+        },
+        {
+          "id": "439227ee947225d112c23a27996d8e150f65c32245f6f75eafbd07e10da9df28",
+          "label": "NuCLR-95M-standard-E10",
+          "checkpoint_sha256": "85bc925d61c3bc0a2731101dff87828bf675b3df801a6dbb4dcfcfc2cc9548c3"
+        },
+        {
+          "id": "d3412826eab3c974bd6392b9e79687cf4feb3ed19dea590c479a3beb722d3102",
+          "label": "NuCLR-95M-standard-E5",
+          "checkpoint_sha256": "08002607a48e4433ed5a19da020622a11d8bd9285126bf2f40d8c1922adeb932"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/resolved_config.yaml": "bb87deddbf264932d391d25eb1b5299fb198c53e3ec968560ac7f7935e29558d",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/registry.json": "a87dfd83c8440b9eca36d9e8262eae5c60d09687f1dc36574f9717765be6b6e9"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/epoch_10.pt",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/epoch_15.pt",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/epoch_20.pt",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/epoch_25.pt",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/epoch_30.pt",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/epoch_5.pt",
+        "runs/allen-ibl-parcc-probe-balanced-30epochs-20261126/checkpoints/gunap3ll/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "56c91a33a70efded105d2167a88d952d4c42a527c2b914c868da7870b5a9d12b",
+          "label": "NuCLR-probe-balanced-E20",
+          "checkpoint_sha256": "e3cd7665e19aee4be7d232570e10544fe836591b24f0732f1f32aada72f91143"
+        },
+        {
+          "id": "b39dbb06622e03fb56c8194fdea21f73ebbe83de516477ebc0134057a9c7a310",
+          "label": "NuCLR-probe-balanced-E5",
+          "checkpoint_sha256": "41c551c66d179f939db8ccecb697a08c8905c90b1109021f8e62b69c40fda68a"
+        },
+        {
+          "id": "c125615c9941c87e03252d039f0443c711dbe9117758834f3fee36bbb10aad04",
+          "label": "NuCLR-probe-balanced-E10",
+          "checkpoint_sha256": "296ef6fc15d95e9949142a380a5849b6d9edeedb17799cdad7f087a88f099abc"
+        },
+        {
+          "id": "f1af50012c259ed979dbb5ca9449d2a5e8e32811f4421c879bb708c3cf78c9e2",
+          "label": "NuCLR-probe-balanced-E30",
+          "checkpoint_sha256": "0d6518e366ddcf4581fbb57dcc06f5a58a0165b4e0462105a96b5590d0d56308"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/allen-ibl-parcc-rate-separated-30epochs-20261123",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/resolved_config.yaml": "ada92fc984a9d2a24c0f19f93b8a26f7f41de7bb0dec086259edb787e82352a5",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/split_manifest.json": "63638a5a50cdc9bab42bee3980de014492b422f61163183d92f0bf44604526a1",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/registry.json": "78b7dac119924dc32fa2362c7435bdadd641dc2925896703cb3471d15257c7b0"
+      },
+      "checkpoint_paths": [
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_10.pt",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_15.pt",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_20.pt",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_25.pt",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/epoch_5.pt",
+        "runs/allen-ibl-parcc-rate-separated-30epochs-20261123/checkpoints/vo4iw3xj/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "12bc0b2ccdebfce26b3cfd8a7d6779c24cb9a03b103e8e7656ef57330fcf16b1",
+          "label": "NuCLR-RD-E5",
+          "checkpoint_sha256": "38b5c4502aa13bbe9616106d686a2109677a3ea8dac98d0bcef34b38467b05d1"
+        },
+        {
+          "id": "26f56a82b908fabe5704efa9f0d01e9aa2f3490242e3ad856c55735cf6c4eedf",
+          "label": "NuCLR-RD-E25",
+          "checkpoint_sha256": "9d413426fa7c8c1aba0bc1d0cc4aae02a4120109a48b0eaa2ff55c00fe5a2207"
+        },
+        {
+          "id": "4edd4c3b6a9d58fdf554669052e932c8fd2e3d24c09f0d41c95f4363b122d906",
+          "label": "NuCLR-RD-E15",
+          "checkpoint_sha256": "39123e11322f7be75f493fc7216bade29b1f6e3eec9e004a934fcc93589b99f4"
+        },
+        {
+          "id": "b22a1d118abcdf6ae99dea38881e9c47e23960f865dec0ce58c9efb367f9ed2c",
+          "label": "NuCLR-RD-E10",
+          "checkpoint_sha256": "5114c6ba5a50cf7fb95fec2c3fa7799d8f7e44e6e37c51c92f2fe46a08616bfb"
+        },
+        {
+          "id": "c0b270e009acd3ce307739cf0f0cf90270b0d3d604e40bfc824d80c7fa185e4a",
+          "label": "NuCLR-RD-E29",
+          "checkpoint_sha256": "89ec7998f0ae66fe2ef8247855736525452b31713d1934c6189d8b853f69928b"
+        },
+        {
+          "id": "ffae7ffc597d032ccdbb02c1f260a12427430fbd348be2ab3219bb7d44dfd242",
+          "label": "NuCLR-RD-E20",
+          "checkpoint_sha256": "8b8a77c28aabaa675d6277ecd35f0b802e3fa3009c475f3b74804cd687e11c89"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/single-dataset-10epochs-20261125/nuclr-ibl",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/resolved_config.yaml": "7db577c55e039d3004f27c207966ab88fa6511bc354ecadcc4bc858983ad96aa",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/split_manifest.json": "0e52542d49e78be2f3b86b831e690e16c90bf720dd568aff2aa945a5ac48f177",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/registry.json": "d86a9655f53a9342e3039568a8c1c2d9e06dfa7850743fa8015b4d928ebf509a"
+      },
+      "checkpoint_paths": [
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_1.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_10.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_2.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_3.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_4.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_5.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_6.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_7.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_8.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/epoch_9.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr-ibl/checkpoints/j6xx55xf/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "1aba1059e9b257327aab750188304c3b947b3a4f3b53cec61768637d0b0f92fd",
+          "label": "NuCLR-IBL-only-E10",
+          "checkpoint_sha256": "11d7486d7d5e7e159a815c4ac8ce57afcadf723ef675d6f6df8f25e8651ae6b9"
+        }
+      ]
+    },
+    {
+      "label": "old probe-qc",
+      "tag": "old-probe-qc",
+      "run_directory": "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl",
+      "policy": "source-retained units; no additional failed-probe exclusion",
+      "ibl_sessions": 452,
+      "ibl_pretrain_sessions": 423,
+      "ibl_evaluation_sessions": 29,
+      "evidence": {
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/resolved_config.yaml": "046bd9707a4a7f44b1361cbf90cf4306d06133d1171dee0112b9608085b85cb2",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/split_manifest.json": "0e52542d49e78be2f3b86b831e690e16c90bf720dd568aff2aa945a5ac48f177",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/registry.json": "d86a9655f53a9342e3039568a8c1c2d9e06dfa7850743fa8015b4d928ebf509a"
+      },
+      "checkpoint_paths": [
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_1.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_10.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_2.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_3.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_4.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_5.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_6.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_7.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_8.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/epoch_9.pt",
+        "runs/single-dataset-10epochs-20261125/nuclr_rd-ibl/checkpoints/qyny7b9z/last.pt"
+      ],
+      "registered_artifacts": [
+        {
+          "id": "bb7c3f681d610e9f67ca7313af002bf33124dd481a61bbc79135859d2c32dda1",
+          "label": "NuCLR-RD-IBL-only-E10",
+          "checkpoint_sha256": "046edb1f1e6c573b172b2cc2e35eaa0fd95d79fbdc9a3633745ca7264e82deda"
+        }
+      ]
+    }
+  ]
+}

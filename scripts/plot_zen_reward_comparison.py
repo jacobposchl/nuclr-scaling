@@ -9,6 +9,10 @@ import json
 import math
 from pathlib import Path
 from statistics import mean
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path
+from scripts.publish_output import publish_output
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +42,7 @@ def load_runs():
     expected_protocol, cohorts = None, {}
 
     def read(path):
+        path = resolve_path(path, root=ROOT / "artifacts")
         raw = path.read_bytes()
         sources[str(path.relative_to(ROOT))] = hashlib.sha256(raw).hexdigest()
         return json.loads(raw)
@@ -48,7 +53,7 @@ def load_runs():
         assert summary["state"] == run["state"] == "complete"
         assert summary["seed"] == 42 and summary["batch_size"] == 512
         assert run["completed_epochs"] == 30
-        result_dir = Path(run["results"])
+        result_dir = resolve_path(run["results"], root=ROOT / "artifacts")
         protocol = read(result_dir / "protocol.json")
         if expected_protocol is None:
             expected_protocol = protocol
@@ -164,7 +169,7 @@ def render(runs, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "artifacts/figures/zen-reward-four-variants-20261130")
+    parser.add_argument("--output", type=Path, default=ROOT / "artifacts/.working/analysis/zen-reward-four-variants-20261130")
     args = parser.parse_args()
     runs, selected, curves, recordings, sources = load_runs()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -183,6 +188,8 @@ def main():
                                  "Our encoder pretraining and extraction included decoder-held-out recordings",
                                  "Encoder E10 does not match pretraining compute across variants"])
     (args.output / "provenance.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    args.output = publish_output(args.output, "plot_zen_reward_comparison", artifact_root=ROOT / "artifacts",
+                                 inputs=[ROOT / path for path in sources])
     print(json.dumps(dict(output=str(args.output.resolve()), runs=len(runs),
                           selected_metric_rows=len(selected), curve_rows=len(curves),
                           per_recording_rows=len(recordings), checks="passed"), indent=2))

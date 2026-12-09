@@ -3,8 +3,10 @@ import argparse
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.artifacts.lifecycle import resolve_path, working_path
+import subprocess
 import time
 
 
@@ -17,6 +19,8 @@ def main():
     job = os.environ['SLURM_JOB_ID']
     if not os.environ.get('SLURM_STEP_ID') or not args.old_step.startswith(job + '.'):
         raise RuntimeError('Requires a step within the same existing allocation')
+    args.work = working_path(args.work)
+    args.queue_root = working_path(args.queue_root)
     args.work.mkdir(parents=True, exist_ok=True)
     state = json.loads((args.queue_root / 'queue-status.json').read_text())
     current = state['current']
@@ -29,7 +33,7 @@ def main():
         while True:
             status = json.loads(status_path.read_text())
             if int(status.get('completed_epochs', 0)) >= target:
-                checkpoint = Path(status['checkpoint_dir']) / f'epoch_{target}.pt'
+                checkpoint = resolve_path(Path(status['checkpoint_dir']) / f'epoch_{target}.pt')
                 if not checkpoint.is_file() or checkpoint.stat().st_size == 0:
                     raise RuntimeError('Expected completed periodic checkpoint')
                 paused = True
@@ -59,7 +63,7 @@ def main():
     finally:
         if paused:
             print('RESUMING_TRAINING_QUEUE', flush=True)
-            completion = 'artifacts/extraction_runs/nuclr-and-rd-all-checkpoints/completed.json'
+            completion = str(resolve_path('artifacts/.working/extraction/nuclr-and-rd-all-checkpoints/completed.json'))
             command = ['bash', 'scripts/queue_single_dataset_after_extraction.sh', job, args.old_step,
                        str(args.queue_root), completion]
             with (args.queue_root / 'controller.log').open('a') as log:

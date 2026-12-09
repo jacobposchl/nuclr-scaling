@@ -6,10 +6,11 @@ The workflow separates three reusable products:
 2. **Collection:** a specific checkpoint applied to particular data and windows.
 3. **Analysis:** a particular question and protocol applied to one or more collections.
 
-The scaffold currently supports CPU or explicit GPU extraction, unit averages, window embeddings,
-grouped PCA/UMAP visualization, and a linear classification probe with held-out subjects or
-sessions. Temporal behavior decoding, dataset balancing, and a comparison dashboard
-are future extensions. The existing GPU training entry point remains separate.
+The artifact workflow supports CPU or explicit GPU extraction, unit averages,
+window embeddings, and downstream analyses. ZEN behavioral decoding is documented
+in [ZEN decoding](ZEN_DECODING.md). This file retains method and dataset details;
+use [the workflow](WORKFLOW.md) for current machine roles and execution records.
+Extraction and downstream analysis normally run on the workstation.
 
 ## Dataset choices
 
@@ -19,7 +20,8 @@ Allen files and IBL's `selected_units` release. Coding stimulus epochs are read
 from verified sidecars without changing shared HDF5 files. Sidecar hashes enter
 the collection identity. The workstation paths and historical derivatives
 described below should not be used as cluster defaults; see the PARCC section
-in the README for exact source paths and pretraining presets.
+in [Pretraining](PRETRAINING.md) and the linked historical notes for source paths
+and pretraining presets.
 
 The registry is `configs/data_registry.json`. Paths are relative to
 `/home/jposchl/data/processed`; `--root` can override this location.
@@ -57,7 +59,8 @@ implicit claim that tagging was absent. The recovered boundaries live inside the
 registry so training snapshots remain self-contained and need no network access.
 
 The per-session counts and timing sources are in
-`results/sampling/allen_full_recording_window_counts.csv`. Window counts sum
+`results/sampling/allen_full_recording_window_counts.csv` (a historical path,
+resolved through `artifacts/catalog/locations.json`). Window counts sum
 `floor(interval_seconds / 20)` over allowed intervals, matching the current
 uncapped epoch sampler. A sample produces two views, not two optimizer updates.
 The full training preset now selects exactly 300 of those candidate windows per
@@ -162,7 +165,7 @@ For CPU extraction calibration across 32 and 64 allocated CPUs:
 
 ```bash
 bash scripts/run_cpu_extraction_calibration.sh EXISTING_JOB_ID \
-  .validation-output/unique-cpu-calibration /absolute/path/to/checkpoint.pt --wait
+  artifacts/.working/validation/unique-cpu-calibration /absolute/path/to/checkpoint.pt --wait
 ```
 
 This controller never requests an allocation. With `--wait` it polls only the

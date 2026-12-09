@@ -4,6 +4,7 @@ import csv
 import itertools
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import numpy as np
 from sklearn.metrics import balanced_accuracy_score
@@ -136,7 +137,7 @@ def analyze_separation(store, models, atlas_directory):
         raise ValueError('Provide local baseline/RD and transferred baseline/RD, in that order')
     for cid in list(models.values())[1:]:
         verify_pooling(store, models[names[0]], cid, dataset=None)
-    atlas = Path(atlas_directory)
+    atlas = resolve_path(atlas_directory)
     mapping = beryl_gray_mapping(atlas)
     recipe = dict(operation='four_model_dataset_separation_v1', models=models,
         selection='same positive-rate neurons and windows across all models',

@@ -1,0 +1,13 @@
+defaults:
+  - train_zen_ibl
+  - override decoder: patched_transformer_ccf
+  - _self_
+
+task: reward
+ccf:
+  artifact_id: ???
+  dataset_id: ibl_brain_wide_bench_2026
+  include_warnings: true
+output_dir: ${artifact_root}/.working/pretraining/zen-ibl-ccf/${task}/${now:%Y%m%d-%H%M%S-%f}
+wandb:
+  name: zen-${task}-ccf

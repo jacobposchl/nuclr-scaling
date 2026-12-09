@@ -15,7 +15,7 @@ def main():
     parser.add_argument('--reference-decoding', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--store', default='artifacts')
-    parser.add_argument('--atlas-directory', default='results/cache/ibl_atlas_regions')
+    parser.add_argument('--atlas-directory', default='artifacts/.working/cache/ibl_atlas_regions')
     parser.add_argument('--gpu', default='0')
     args = parser.parse_args()
     for name in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS', 'NUMBA_NUM_THREADS'):
@@ -23,6 +23,7 @@ def main():
     os.environ['MPLBACKEND'] = 'Agg'
     os.environ['CUDA_VISIBLE_DEVICES'] = args.gpu
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.artifacts.lifecycle import resolve_path
     import torch
     from omegaconf import OmegaConf
     from src.artifacts.collections import extract
@@ -33,12 +34,12 @@ def main():
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    run = args.vc_run.resolve(strict=True)
+    run = resolve_path(args.vc_run, root=args.store).resolve(strict=True)
     training = json.loads((run / 'status.json').read_text())
     if training['state'] != 'complete' or training['completed_epochs'] != 10:
         raise ValueError('Expected a completed ten-epoch VC-only run')
     checkpoint_path = Path(training['checkpoint_dir']) / 'epoch_10.pt'
-    checkpoint_path.resolve(strict=True)
+    resolve_path(checkpoint_path, root=args.store).resolve(strict=True)
     cfg = OmegaConf.to_container(OmegaConf.load(run / 'resolved_config.yaml'), resolve=True)
     manifest = json.loads((run / 'split_manifest.json').read_text())
     if cfg['model'].get('rate_separation', False) or {r['dataset_id'] for r in manifest['partitions']['pretrain']} != {'allen_visual_coding'}:
@@ -47,6 +48,7 @@ def main():
     store = ArtifactStore(args.store)
     store.read('analyses', args.reference_decoding)
     check_free_storage(args.store, 25.)
+    args.wait_for_run = resolve_path(args.wait_for_run, root=args.store)
     (args.wait_for_run / 'status.json').resolve(strict=True)
     args.output.mkdir(parents=True, exist_ok=False)
     status = dict(state='waiting_for_training', pid=os.getpid(), vc_run=str(run),
@@ -80,7 +82,7 @@ def main():
                 time.sleep(30)
                 continue
             break
-        checkpoint = store.register_checkpoint(checkpoint_path,
+        checkpoint = store.checkpoint_id_for_path(checkpoint_path) or store.register_checkpoint(checkpoint_path,
             {'run_id': training['run_id'], 'epoch': 10, 'data_provenance': cfg['data_provenance']}, 'VC-only epoch 10')
         update('extracting', checkpoint_id=checkpoint, reason=None)
         config = {'datasets': [dict(r, split='pretrain') for r in manifest['partitions']['pretrain']],

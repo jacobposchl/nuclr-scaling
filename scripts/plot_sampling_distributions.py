@@ -19,6 +19,7 @@ def main():
         os.environ[name] = "1"
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from src.artifacts.sampling_distributions import collect_sampling_metadata, save_sampling_distributions
+    from scripts.publish_output import publish_output
 
     recordings, probes = collect_sampling_metadata(args.allen_registry, args.joint_registry,
                                                     args.window_seconds)
@@ -28,6 +29,8 @@ def main():
               f"mean={row['mean']:.2f}, median={row['median']:.2f}, "
               f"IQR={row['q25']:.2f}–{row['q75']:.2f}, "
               f"range={row['minimum']:.2f}–{row['maximum']:.2f}")
+    args.output_dir = publish_output(args.output_dir, 'plot_sampling_distributions',
+                                     inputs=[args.allen_registry, args.joint_registry])
     print(f"Saved figure and CSV tables: {args.output_dir.resolve()}")
 
 

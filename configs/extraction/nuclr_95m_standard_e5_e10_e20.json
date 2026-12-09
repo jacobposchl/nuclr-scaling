@@ -1,7 +1,7 @@
 {
   "registry": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/runs/allen-ibl-parcc-95m-standard-30epochs-20261129/registry.json",
   "store": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts",
-  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/extraction_runs/nuclr-95m-standard-e5-e10-e20-fused-means",
+  "work_directory": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/.working/extraction/nuclr-95m-standard-e5-e10-e20-fused-means",
   "datasets": [
     {
       "dataset_id": "allen_visual_behavior",

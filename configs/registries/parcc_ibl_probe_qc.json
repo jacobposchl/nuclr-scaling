@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "root": "/vast/projects/dyer1/lab/shared/neural_data",
+  "datasets": {
+    "ibl_brain_wide_bench_2026": {
+      "release": "ibl_benchmark_v0.1.0_selected_units",
+      "directory": "/vast/projects/dyer1/lab/shared/ibl-benchmark/data/processed/v0.1.0/selected_units/ibl_brain_wide_bench_2026",
+      "subdirectories": [
+        "pretrain",
+        "eval"
+      ],
+      "session_id_format": "uuid",
+      "subject_namespace": "ibl",
+      "domain": "domain",
+      "probe_key": "probe_id",
+      "region_key": "region_allen",
+      "unit_policy": "source_retained_units_excluding_qc_neural_FAIL_probes",
+      "notes": "Full stored recording domains. Session membership is explicit in the split manifest: 391 neural-QC-eligible pretraining sessions and 29 held-out evaluation sessions. PASS and WARNING probes are retained; FAIL probes and their spikes are excluded.",
+      "probe_qc": "exclude_fail"
+    }
+  }
+}

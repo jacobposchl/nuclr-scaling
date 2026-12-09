@@ -12,4 +12,4 @@ ckpt:
 save_embs:
   enable: false
 wandb:
-  project: nuclr_scaling_allen
+  project: pretraining

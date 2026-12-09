@@ -6,6 +6,7 @@ from dataclasses import fields
 import importlib.metadata
 import json
 from pathlib import Path
+from .lifecycle import resolve_path
 
 import h5py
 import numpy as np
@@ -30,7 +31,7 @@ def metadata_digest(rows):
 
 
 def read_vc_metadata(path):
-    path = Path(path)
+    path = resolve_path(path)
     provenance = json.loads(path.with_name("source.json").read_text())
     if file_digest(path) != provenance["sha256"]:
         raise ValueError("Visual Coding metadata checksum differs from source.json")
@@ -88,15 +89,15 @@ def counts(rows, mask=None):
 
 
 def build_coordinates(registry_path, vc_metadata_path, *, artifact_root="artifacts", protocol_path=None):
-    registry_path = Path(registry_path).resolve()
+    registry_path = resolve_path(registry_path, root=artifact_root).resolve()
     registry = AllenRegistry(registry_path)
     vc, vc_provenance = ({}, None)
     if "allen_visual_coding" in registry.config["datasets"]:
-        vc, vc_provenance = read_vc_metadata(vc_metadata_path)
+        vc, vc_provenance = read_vc_metadata(resolve_path(vc_metadata_path, root=artifact_root))
     records, tables, summaries, by_split = [], {}, {}, {}
     split_by_rid = {}
     if protocol_path is not None:
-        protocol = json.loads(Path(protocol_path).read_text())
+        protocol = json.loads(resolve_path(protocol_path, root=artifact_root).read_text())
         for split, recordings in protocol["recording_ids"].items():
             for recording in recordings:
                 if recording in split_by_rid:

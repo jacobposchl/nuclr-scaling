@@ -1,0 +1,30 @@
+defaults:
+  - train_nuclr_allen_ibl_pretrain_qc_42m_parcc_30epochs
+  - _self_
+
+# Width counterpart to the fresh 42M experiment: same VB88 + VC58 + IBL391.
+# 10,534,656 encoder parameters; preserve depth and 64-dimensional heads.
+model:
+  dim: 256
+  self_heads: 4
+
+# One B200: 14 window pairs per forward pass, six passes per global update.
+# Effective batch stays 84, with the same epoch-tail sample count as four GPUs.
+batch_size: 84
+micro_batch_size: 14
+num_workers: 8
+num_epochs: 30
+
+ckpt:
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 5
+  save_last: true
+  load_from: null
+  resume: false
+
+wandb:
+  name: nuclr-10m-vb88-vc58-ibl391-probe-qc-30epochs
+  tags: [nuclr, pretraining, width-10m, vb88, vc58, ibl391, probe-qc, matched-42m]
+
+
+output_dir: ${artifact_root}/.working/pretraining/allen-ibl-pretrain537-probe-qc-10m-30epochs/${now:%Y%m%d-%H%M%S-%f}

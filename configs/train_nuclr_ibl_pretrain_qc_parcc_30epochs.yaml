@@ -1,0 +1,13 @@
+defaults:
+  - train_nuclr_ibl_pretrain_qc_parcc_10epochs
+  - _self_
+
+num_epochs: 30
+ckpt:
+  dir: ${output_dir}/checkpoints
+  every_n_epochs: 5
+  save_last: true
+wandb:
+  name: nuclr-ibl-pretrain391-probe-qc-30epochs
+
+output_dir: ${artifact_root}/.working/pretraining/ibl-pretrain391-probe-qc-30epochs/${now:%Y%m%d-%H%M%S-%f}

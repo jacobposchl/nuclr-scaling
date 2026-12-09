@@ -22,8 +22,9 @@ def main():
     parser.add_argument('--reference-index', type=Path, required=True)
     parser.add_argument('--previous', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--expected-job-id', required=True, help='Existing user-authorized allocation')
     args = parser.parse_args()
-    assert os.environ.get('SLURM_JOB_ID') == '11331540' and os.environ.get('SLURM_STEP_ID')
+    assert os.environ.get('SLURM_JOB_ID') == args.expected_job_id and os.environ.get('SLURM_STEP_ID')
     assert int(os.environ['SLURM_CPUS_PER_TASK']) == 6
     config = json.loads(args.config.read_text())
     cohort = json.loads(args.reference_index.read_text())['sessions']

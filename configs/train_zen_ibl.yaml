@@ -9,7 +9,7 @@ defaults:
 task: whisker  # whisker, wheel_speed, reward
 data_root: ${oc.env:IBL_DATA_ROOT,/vast/projects/dyer1/lab/shared/ibl-benchmark/data/processed/v0.1.0/selected_units}
 artifact_root: artifacts
-output_dir: runs/zen-ibl/${task}/${now:%Y%m%d-%H%M%S}
+output_dir: ${artifact_root}/.working/pretraining/zen-ibl/${task}/${now:%Y%m%d-%H%M%S-%f}
 results_dir: ${output_dir}/results
 dataset:
   task: ${task}
@@ -69,8 +69,11 @@ early_stopping:
   min_epochs: null
 
 wandb:
-  mode: offline
-  project: nuclr-scaling-zen-ibl
+  mode: ${oc.env:WANDB_MODE,online}
+  entity: nuclr-scaling
+  project: pretraining
+  job_type: decoding
+  tags: [zen, decoding, ibl]
   name: zen-${task}
   dir: ${output_dir}/wandb
 ckpt:
@@ -91,5 +94,10 @@ log_grads: false
 disable_pbar: false
 debug: null
 hydra:
+  run:
+    dir: ${output_dir}/hydra/${now:%Y%m%d-%H%M%S-%f}
+  sweep:
+    dir: ${artifact_root}/.working/multirun/${now:%Y%m%d-%H%M%S-%f}
+    subdir: ${hydra.job.num}/hydra
   job:
     chdir: false

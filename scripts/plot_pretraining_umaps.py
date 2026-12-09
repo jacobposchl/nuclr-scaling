@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from uuid import uuid4
 
 
 def main():
@@ -19,6 +20,7 @@ def main():
         os.environ[name] = "1"
     os.environ["MPLBACKEND"] = "Agg"
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.artifacts.lifecycle import resolve_path
     import torch
     from omegaconf import OmegaConf
     from src.artifacts.collections import derive_content_means, extract
@@ -30,7 +32,7 @@ def main():
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    run = args.run.resolve(strict=True)
+    run = resolve_path(args.run, root=args.store).resolve(strict=True)
     training = json.loads((run / "status.json").read_text())
     if training["state"] != "complete":
         raise ValueError("The requested run must have finished training")
@@ -45,7 +47,7 @@ def main():
     config = {"datasets": [dict(entry, split="pretrain") for entry in manifest["partitions"]["pretrain"]],
               "device": "cuda", "fingerprint": "stat", "output": "unit_mean",
               "step_seconds": cfg["views"]["duration"], "max_windows_per_session": None}
-    output = run / "embedding_overviews"
+    output = args.store / ".working/analysis" / f"embedding-overviews-{training['run_id']}-{uuid4().hex[:8]}"
     if args.epoch is not None:
         output = output / f"epoch_{epoch}"
     check_free_storage(args.store, 25.)
@@ -64,7 +66,7 @@ def main():
         print(json.dumps(status), flush=True)
 
     try:
-        checkpoint = store.register_checkpoint(checkpoint_path,
+        checkpoint = store.checkpoint_id_for_path(checkpoint_path) or store.register_checkpoint(checkpoint_path,
             {"run_id": training["run_id"], "epoch": epoch, "data_provenance": cfg["data_provenance"]},
             f"{training['run_id']}: epoch {epoch}")
         update("extracting", checkpoint_id=checkpoint)
