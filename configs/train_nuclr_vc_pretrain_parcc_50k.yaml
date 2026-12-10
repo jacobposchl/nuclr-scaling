@@ -1,0 +1,26 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_50epochs_compiled
+  - _self_
+
+# Inductive VC-only training: 42 pretraining animals; 16 held out.
+# 19,610 sampled pairs -> 933 micro-batches -> 234 optimizer updates/epoch.
+# 214 epochs give 50,076 optimizer updates on one GPU (batch 84, micro 21).
+dataset:
+  registry: configs/registries/parcc_vc_full_non_opto.json
+  split_manifest: configs/splits/vc_pretrain_only.json
+num_epochs: 214
+samples_per_recording: null
+batch_size: 84
+micro_batch_size: 21
+compile_kernels: true
+ckpt:
+  enable: true
+  every_n_epochs: 5
+  save_last: true
+  load_from: null
+  resume: false
+save_embs:
+  enable: false
+wandb:
+  name: nuclr-vc-pretrain42-inductive-50k-batch84
+  tags: [nuclr, pretraining, vc_only, inductive, pretrain42]

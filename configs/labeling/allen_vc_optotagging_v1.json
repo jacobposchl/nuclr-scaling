@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "protocol": "allen_vc_optotagging_v1",
+  "unit_qc": {
+    "quality": "good",
+    "isi_violations_max": 0.5,
+    "amplitude_cutoff_max": 0.1,
+    "presence_ratio_min": 0.95,
+    "snr_min": 1.0,
+    "firing_rate_min_hz": 0.1
+  },
+  "tagging": {
+    "pulse_duration_s": 0.01,
+    "pulse_duration_tolerance_s": 0.000001,
+    "intensity": "highest_among_10ms_pulses_per_session",
+    "baseline_window_s": [-0.01, -0.002],
+    "response_window_s": [0.001, 0.009],
+    "ratio_pseudocount_hz": 1.0,
+    "response_ratio_min": 3.0,
+    "trial_reliability_min": 0.3
+  },
+  "cohort_reporting": {
+    "meaning": "Published NuCLR 42/16 boundary for coverage reporting only; does not set training splits",
+    "heldout_sessions": [
+      "715093703", "719161530", "721123822", "746083955",
+      "751348571", "755434585", "756029989", "758798717",
+      "760345702", "760693773", "762120172", "762602078",
+      "773418906", "791319847", "797828357", "798911424"
+    ]
+  }
+}

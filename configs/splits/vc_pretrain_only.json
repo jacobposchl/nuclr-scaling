@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "purpose": "Inductive VC-only pretraining: published NuCLR 42-animal pretraining cohort; 16 held-out animals reserved for downstream evaluation. All non-optotagging periods and source-retained units within the pretraining animals.",
+  "cohort_reference": {
+    "label_artifact_id": "c25c4dbc11cf795aa5632ee7579aac31926c22655ab4abcc61617011b901468c",
+    "note": "Same 42/16 animal boundary used in VC label reporting; optotagging labels do not select pretraining neurons."
+  },
+  "partitions": {
+    "pretrain": [
+      {
+        "dataset_id": "allen_visual_coding",
+        "sessions": [
+          "732592105",
+          "737581020",
+          "739448407",
+          "742951821",
+          "743475441",
+          "744228101",
+          "750332458",
+          "750749662",
+          "754312389",
+          "754829445",
+          "757216464",
+          "757970808",
+          "759883607",
+          "761418226",
+          "763673393",
+          "766640955",
+          "767871931",
+          "768515987",
+          "771160300",
+          "771990200",
+          "774875821",
+          "778240327",
+          "778998620",
+          "779839471",
+          "781842082",
+          "786091066",
+          "787025148",
+          "789848216",
+          "793224716",
+          "794812542",
+          "799864342",
+          "816200189",
+          "819186360",
+          "819701982",
+          "821695405",
+          "829720705",
+          "831882777",
+          "835479236",
+          "839068429",
+          "839557629",
+          "840012044",
+          "847657808"
+        ]
+      }
+    ],
+    "eval": [
+      {
+        "dataset_id": "allen_visual_coding",
+        "sessions": [
+          "715093703",
+          "719161530",
+          "721123822",
+          "746083955",
+          "751348571",
+          "755434585",
+          "756029989",
+          "758798717",
+          "760345702",
+          "760693773",
+          "762120172",
+          "762602078",
+          "773418906",
+          "791319847",
+          "797828357",
+          "798911424"
+        ]
+      }
+    ]
+  }
+}

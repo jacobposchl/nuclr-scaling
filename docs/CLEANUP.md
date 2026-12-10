@@ -108,3 +108,30 @@ See [MIGRATION_VALIDATION.md](MIGRATION_VALIDATION.md) for exact scope, test
 counts, and receipts. The single requirements file has metadata validation;
 a fresh combined install has not been tested. Workstation changes and Globus
 operations remain outside this migration.
+
+## Portable package extension (2026-12-10)
+
+The user authorized package tooling and CPU allocation `12097996` for this
+chat's validation. `src.artifacts.packages` now plans exact run/epoch/product
+selections, builds portable artifact folders, verifies received packages, and
+imports them into a destination store without changing scientific identities.
+Generated packages live under `.working/packages/`; inventories and receipts
+live under `catalog/packages/`. See [package instructions](PACKAGES.md).
+
+Twelve synthetic validation cases passed inside `12097996`, covering relocation,
+repeated imports, corrupt/missing files, conflicts, interrupted construction,
+hard links/copy fallback, legacy references, and ambiguous collection selection.
+The original `tests/` directory is unchanged. Execution evidence and the frozen
+implementation are in `artifacts/.working/package-validation-20261210-12097996/`.
+Both real packages passed full checksum verification of 15,053 artifact and
+provenance files. The ready parent folder is
+`artifacts/.working/packages/allen-inductive-50k-20261210/`: VB contains 23
+checkpoints and 23 collections (5,765,474,926 bytes); VC contains 43 checkpoints
+and 43 collections (8,331,990,208 bytes), plus small generated package metadata.
+Collections cover each encoder's own dataset, including held-out sessions;
+the separate final cross-dataset collections are not included. All payloads
+were hard-linked for staging. The execution directory's `execution.json` and
+the final parent `READY.json` record readiness and the exact package identities.
+Packaging is transport bookkeeping, not a new scientific computation or W&B
+upload. Globus delivery and workstation import remain user-operated and have
+not been validated on the workstation.

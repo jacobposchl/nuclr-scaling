@@ -16,13 +16,60 @@ The following presets describe the current held-out/QC experiment family:
 | `train_nuclr_allen_ibl_pretrain_qc_10m_parcc_30epochs` | Joint VB/VC/IBL, 10.5M encoder, 30 epochs. |
 | `train_nuclr_allen_ibl_pretrain_qc_42m_parcc_30epochs` | Matched joint population, 42M encoder, 30 epochs. |
 | `train_nuclr_vb_pretrain_parcc_30epochs` | VB pretraining sessions, 10.5M encoder, 30 epochs. |
+| `train_nuclr_vb_pretrain_parcc_50k` | VB-only inductive, unchanged 88 pretraining sessions, 10.5M encoder, approximately 50,000 optimizer updates. |
+| `train_nuclr_vc_pretrain_parcc_50k` | VC-only inductive, published 42-animal pretraining cohort, 10.5M encoder, approximately 50,000 optimizer updates. |
 | `train_nuclr_ibl_pretrain_qc_10m_parcc_50epochs` | Neural-QC IBL pretraining population, 10.5M encoder, 50 epochs. |
 
 Resolve each preset and inspect its registry and split manifest before choosing
 it. The joint presets use 88 VB pretraining sessions, 58 VC sessions, and 391
-neural-QC-eligible IBL pretraining sessions. VB and IBL evaluation populations
-are held out; VC has no session holdout in this family. Equal epochs across
-different populations do not imply equal numbers of training updates.
+neural-QC-eligible IBL pretraining sessions. Those joint presets hold out the VB
+and IBL evaluation populations and include all 58 VC sessions. Equal epochs
+across different populations do not imply equal numbers of training updates.
+
+The VB-only 50,000-update preset retains `configs/splits/vb_pretrain_only.json`:
+88 pretraining sessions (the existing 73 train plus 15 validation sessions), with
+15 evaluation sessions held out by animal. These are session counts, not animal
+counts. It starts from fresh weights and uses the compiled full-B200 settings:
+effective batch 84, micro-batch 21, four accumulation passes. The 37,598 sampled
+window pairs form 1,790 micro-batches and 448 optimizer updates per epoch, including
+a final partial update of 42 pairs. Thus **112 epochs = 50,176 updates**. The
+learning-rate schedule spans the new 112-epoch budget; this is a new run rather
+than a continuation of the completed 30-epoch model. The held-out sessions supply
+no training windows or online evaluation. Source-retained units, non-optotagging
+periods, view settings, and checkpoint cadence match the existing VB setup.
+
+The separate VC-only inductive preset uses
+`configs/splits/vc_pretrain_only.json`: 42 pretraining animals and 16 held-out
+animals, matching the cohort boundary used in [VC label reporting](VC_OPTOTAGGING.md).
+The encoder trains on all source-retained neurons and available non-optotagging
+periods from the 42 animals. Optotagging labels do not select training neurons.
+The 16 animals supply no training windows, online validation, or model selection;
+their split metadata is checked for animal overlap. The within-recording
+`train+val` setting selects available time within the pretraining animals and
+does not add held-out animals.
+
+This preset retains the standard 20-second paired views (maximum separation
+120 seconds), unit dropout, BF16, and 10.5M NuCLR encoder. On one full B200,
+effective batch 84 comprises four micro-batches of 21 window pairs. Sampling is
+proportional to available recording duration, with new sampled views each epoch.
+The learning rate warms up for one epoch to 0.0005, then follows the existing
+cosine schedule. Retained checkpoints publish every five epochs; `last.pt` is
+saved every epoch.
+
+The audited 42-animal population has 29,447 source-retained units and produces
+19,610 sampled window pairs per epoch. The production loader drops the final
+17 pairs to form 933 micro-batches: 233 full updates of 84 pairs and one final
+update of 21 pairs. Thus **234 optimizer updates per epoch** and **214 epochs =
+50,076 updates**. This is the preset's fixed epoch budget; these are optimizer
+steps rather than forward/backward micro-batches.
+
+`scripts/validate_vc_pretraining.py --output <unique-working-directory>` audits
+the cohort and both view domains, runs two production epochs with the intended
+long-run schedule, restores the first epoch checkpoint through the production
+loader, and checks finite gradients and a largest-population memory stress case.
+Use `--audit-only` to count windows and optimizer updates first. Both modes require
+an existing authorized allocation; use `scripts/run_existing_gpu.sh <job-id>`.
+Validation outputs are explicitly marked and are not the full scientific run.
 
 Older full-population, rate-separated, probe-balanced, and scaling experiments
 remain documented in [the historical workflow notes](history/WORKFLOW_NOTES.md).

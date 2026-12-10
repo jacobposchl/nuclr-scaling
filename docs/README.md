@@ -13,6 +13,8 @@ The [cleanup queue](CLEANUP.md) records what has been implemented and what remai
 | [Pretraining](PRETRAINING.md) | NuCLR configurations, launch paths, and resume rules. |
 | [Extraction](MULTI_CHECKPOINT_EXTRACTION.md) | Single/multiple checkpoint embedding extraction. |
 | [Collections and analyses](COLLECTIONS.md) | Artifact recipes, dataset choices, and analysis methods. |
+| [Portable packages](PACKAGES.md) | Select checkpoints and embeddings into verified folders for user-operated transfers; verify and import received packages. |
+| [VC optotagging](VC_OPTOTAGGING.md) | Original-NWB tagging criteria, versioned labels, and validation. |
 | [ZEN decoding](ZEN_DECODING.md) | Decoder methods, reference splits, input collections, and task-specific checks. |
 | [Migration validation](MIGRATION_VALIDATION.md) | Current checks, preservation evidence, and limits. |
 | [Agreed target](TARGET_WORKFLOW.md) | Storage, machine roles, scientific identity, and tracking conventions. |

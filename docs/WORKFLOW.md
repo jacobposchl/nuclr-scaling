@@ -52,7 +52,11 @@ snapshots require an explicit retention decision.
 
 The checkpoint inventory is derived from artifact records. Rebuild it after
 recovery when necessary. It supplies actual local file locations for selecting
-epochs. This migration does not configure Globus, perform transfers, or modify
+epochs. [Portable packages](PACKAGES.md) generate fixed selections for transfer
+under `.working/packages/`; catalogs retain their inventories and receipts.
+Build readiness and destination verification are distinct. Run payload hashing
+and package validation on explicitly authorized compute. This migration does
+not configure Globus, perform transfers, or modify
 the workstation. Preserve references to workstation-only products as references.
 
 ## Validation and reporting

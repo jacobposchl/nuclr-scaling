@@ -39,8 +39,11 @@ Publication is recoverable after interruption. The checkpoint catalog is rebuilt
 from authoritative artifact records, not maintained as a manual transfer bundle.
 
 A checkpoint entry identifies its run, model, dataset, epoch/step, checksum,
-size, local file location, and W&B record when available. This makes files easy
-to select for a user-operated transfer. Transfer tooling is outside this scope.
+size, local file location, and W&B record when available. The December 10
+extension adds [portable packages](PACKAGES.md): generated selections under
+`.working/packages/`, with inventories and receipts under `catalog/packages/`.
+They preserve artifact IDs and provide one folder for user-operated transfers.
+Globus configuration, transfer operation, and workstation changes remain separate.
 
 ## Scientific identity and migration
 

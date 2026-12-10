@@ -156,15 +156,15 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                   'step_seconds': model.ctx_duration, 'max_windows_per_session': config.get('max_windows_per_session'),
                   'order': 'chronological'}, 'population': 'all_source_units_grouped_by_probe_no_dropout',
                   'representation': 'encoder', 'normalization': 'none', 'output': config.get('output', 'unit_mean'),
-                  'device': device, 'dtype': 'bfloat16' if device == 'cuda' else 'float32',
+                  'device': device, 'dtype': 'bfloat16' if device == 'cuda' else config.get('cpu_dtype', 'float32'),
                   'batch_windows': batch_windows, 'max_batch_units': max_batch_units,
-                  'inference': inference_policy(device), 'implementation': implementation}
+                  'inference': inference_policy(device, config.get('cpu_dtype', 'float32')), 'implementation': implementation}
         if model.rate_separation:
             recipe['embedding_layout'] = {'rate_coordinate': 0, 'rate_target': 'window_firing_rate_hz',
                                           'content_coordinates': list(range(1, model.emb_dim))}
         aid = store.identity('collections', recipe)
         entry = dict(item, checkpoint_id=cid, collection_id=aid, recipe=recipe,
-                     model=prepare_inference(model.to(device), device), dimension=model.emb_dim, summary=[])
+                     model=prepare_inference(model.to(device), device, config.get('cpu_dtype', 'float32')), dimension=model.emb_dim, summary=[])
         entries.append(entry)
     plan = {'collections': [{k: e[k] for k in ('label', 'checkpoint_id', 'collection_id', 'recipe')}
                             for e in entries]}

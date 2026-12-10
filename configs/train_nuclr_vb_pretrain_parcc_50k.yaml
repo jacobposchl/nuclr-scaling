@@ -1,0 +1,27 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_50epochs_compiled
+  - _self_
+
+# Fresh inductive VB-only run with the unchanged 88/15 session split.
+# 37,598 sampled pairs -> 1,790 micro-batches -> 448 updates/epoch.
+# 112 epochs give 50,176 optimizer updates on one GPU (batch 84, micro 21).
+dataset:
+  registry: configs/registries/parcc_vb_pretrain.json
+  split_manifest: configs/splits/vb_pretrain_only.json
+num_epochs: 112
+samples_per_recording: null
+batch_size: 84
+micro_batch_size: 21
+compile_kernels: true
+ckpt:
+  enable: true
+  every_n_epochs: 5
+  save_last: true
+  load_from: null
+  resume: false
+save_embs:
+  enable: false
+wandb:
+  name: nuclr-vb-pretrain88-inductive-50k-batch84
+  tags: [nuclr, pretraining, vb_only, inductive, pretrain88]
+output_dir: ${artifact_root}/.working/pretraining/vb-pretrain88-inductive-50k/${now:%Y%m%d-%H%M%S-%f}
