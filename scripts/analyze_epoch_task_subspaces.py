@@ -1,0 +1,27 @@
+"""Test whether distinct cell-type and region subspaces weaken or strengthen."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, default=Path('configs/analyses/wide42m_task_subspaces.json'))
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    for name in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
+        os.environ[name] = '1'
+    os.environ['MPLBACKEND'] = 'Agg'
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.artifacts.epoch_task_subspace_analysis import analyze_task_subspaces
+    config = json.loads(args.config.read_text())
+    if args.output is not None:
+        config['output'] = str(args.output)
+    analyze_task_subspaces(config)
+
+
+if __name__ == '__main__':
+    main()

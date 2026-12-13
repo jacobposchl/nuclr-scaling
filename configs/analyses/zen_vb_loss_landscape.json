@@ -1,0 +1,30 @@
+{
+  "output": "/home/jposchl/nuclr-scaling/results/zen_loss_landscape/20261212-r2",
+  "seed": 42,
+  "trials_per_recording": 32,
+  "batch_size": 32,
+  "workers": 4,
+  "alphas": [-0.25, -0.125, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 1.25],
+  "cases": [
+    {
+      "label": "Full NuCLR / epoch 26",
+      "results": "/home/jposchl/nuclr-scaling/artifacts/analyses/b893e44531ff3d64343123f2676fbdd307d37c23d1d8c6a4331d6f19f0fa851a",
+      "checkpoint": "best"
+    },
+    {
+      "label": "Full NuCLR / epoch 30",
+      "results": "/home/jposchl/nuclr-scaling/artifacts/analyses/b893e44531ff3d64343123f2676fbdd307d37c23d1d8c6a4331d6f19f0fa851a",
+      "checkpoint": "last"
+    },
+    {
+      "label": "Region subspace / epoch 24",
+      "results": "/home/jposchl/nuclr-scaling/artifacts/analyses/a7b738660d7f7408f624786c0e339ee14b925b6e0263bfe4f490c52c4c7bb62a",
+      "checkpoint": "best"
+    },
+    {
+      "label": "Region ID / epoch 26",
+      "results": "/home/jposchl/nuclr-scaling/artifacts/analyses/d9b54bd7450a1d9a819cf32e321eb247688acdc44175f591db5a52fd8aedf4b1",
+      "checkpoint": "best"
+    }
+  ]
+}

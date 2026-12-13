@@ -1,0 +1,12 @@
+defaults:
+  - train_zen_vb
+  - override decoder: patched_transformer_ccf
+  - _self_
+
+ccf:
+  artifact_id: ???
+  dataset_id: allen_visual_behavior
+  include_warnings: true
+output_dir: ${artifact_root}/.working/pretraining/zen-vb-ccf/${task}/${now:%Y%m%d-%H%M%S-%f}
+wandb:
+  name: zen-vb-${task}-ccf

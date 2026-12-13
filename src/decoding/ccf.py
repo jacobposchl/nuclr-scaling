@@ -7,8 +7,25 @@ import torch
 from torch_brain.batching import chain
 
 from src.artifacts.store import ArtifactStore
-from src.datasets.ccf_coordinates import CONVENTION, CoordinateStore
+from src.datasets.ccf_coordinates import ALLEN_FIELDS, CONVENTION, CoordinateStore
 from src.models.decoders.patched_transformer_v2a import PatchedTransformerV2a
+
+
+def verify_ccf_baseline(baseline, current):
+    """Require a paired run to change only the additive anatomy inputs/model."""
+    from src.decoding.vb_epoch_comparison import SCIENCE_KEYS
+
+    if baseline.get("ccf") is not None or not current.get("ccf"):
+        raise ValueError("Expected a no-CCF baseline and a CCF variant")
+    for key in (*SCIENCE_KEYS, "unit_encoder", "data_root"):
+        if key != "decoder" and baseline.get(key) != current.get(key):
+            raise ValueError(f"CCF run differs from baseline: {key}")
+    expected = dict(baseline["decoder"])
+    expected["_target_"] = "src.models.decoders.patched_transformer_ccf.PatchedTransformerCCF"
+    actual = dict(current["decoder"])
+    wavelengths = actual.pop("ccf_wavelengths_um", None)
+    if actual != expected or not wavelengths:
+        raise ValueError("CCF run changes the reference decoder beyond anatomical features")
 
 
 @dataclass
@@ -36,8 +53,8 @@ class CCFDecoderTokenizer:
 def connect_ccf(decoder, datasets, cfg, artifact_root):
     """Validate all recordings up front, then install a picklable CPU tokenizer."""
     dataset_id = cfg.dataset_id
-    if dataset_id != "ibl_brain_wide_bench_2026":
-        raise ValueError("ZEN's current recording namespace is IBL only")
+    if dataset_id not in {"ibl_brain_wide_bench_2026", "allen_visual_behavior"}:
+        raise ValueError(f"Unsupported ZEN coordinate dataset: {dataset_id}")
     path = ArtifactStore(artifact_root).path("analyses", cfg.artifact_id)
     indices, coordinates, masks, coverage = {}, [], [], {}
     with CoordinateStore(path) as store:
@@ -50,14 +67,21 @@ def connect_ccf(decoder, datasets, cfg, artifact_root):
                 ids = [str(uid) for uid in units.id]
                 prefix = str(rid) + "/"
                 if not all(uid.startswith(prefix) for uid in ids):
-                    raise ValueError(f"Unexpected IBL unit namespace in {rid}")
+                    raise ValueError(f"Unexpected {dataset_id} unit namespace in {rid}")
                 local_ids = [uid[len(prefix):] for uid in ids]
                 rows = store.lookup(dataset_id, str(rid), local_ids)
                 # A stale artifact must not silently overwrite current source metadata.
-                if (not np.array_equal(rows.raw_coordinates, units.location, equal_nan=True)
-                        or not np.array_equal(rows.alignment_quality, units.qc_neural_alignment.astype(str))
-                        or not np.array_equal(rows.neural_quality, units.qc_neural.astype(str))):
-                    raise ValueError(f"CCF artifact differs from current IBL source metadata: {rid}")
+                if dataset_id == "ibl_brain_wide_bench_2026":
+                    raw = units.location
+                    alignment = units.qc_neural_alignment.astype(str)
+                    neural = units.qc_neural.astype(str)
+                else:
+                    raw = np.column_stack([getattr(units, key) for key in ALLEN_FIELDS])
+                    alignment = neural = np.full(len(ids), "NOT_REPORTED")
+                if (not np.array_equal(rows.raw_coordinates, raw, equal_nan=True)
+                        or not np.array_equal(rows.alignment_quality, alignment)
+                        or not np.array_equal(rows.neural_quality, neural)):
+                    raise ValueError(f"CCF artifact differs from current {dataset_id} source metadata: {rid}")
                 values, valid = rows.model_inputs(include_warnings=cfg.include_warnings)
                 keep = rows.neural_quality != "FAIL"
                 report["neurons"] += int(keep.sum())

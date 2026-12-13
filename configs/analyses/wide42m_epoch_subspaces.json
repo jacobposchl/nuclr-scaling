@@ -1,0 +1,16 @@
+{
+  "store": "artifacts",
+  "collections": [
+    "6a80ea48f4af21177aa3443d42be74250abf0d1505920ea1c7be31bed1ca2bd7",
+    "566c9b6e270a082219f648b7381157a4564d838f4ed854005afde697b01ff170",
+    "8cd18e6199891e46bdbcf619e1d24df25c695cb2b75cdc47ce7484b34340640a",
+    "a535598791b24084932a2008cd395f5f4966a56dc06f22bde242526e18064832"
+  ],
+  "labels": "results/cache/allen_vc_cell_types/allen_vc_2019.csv",
+  "atlas_directory": "results/cache/ibl_atlas_regions",
+  "baseline_metrics": "results/variant_linear_probes_complete_e5_to_e20/metrics.csv",
+  "output": "results/wide42m_epoch_subspaces",
+  "subspace_ranks": [8, 32, 128],
+  "seed": 42,
+  "max_rows": 150000
+}

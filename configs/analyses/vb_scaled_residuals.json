@@ -1,0 +1,10 @@
+{
+  "store": "artifacts",
+  "collections": [
+    "82f96933647b1fb8502fa429d2381cb6b4682b8732d76fd0dcbdd64bb6c92488",
+    "603ed6435dc036dc32d622b487e7e1daaecf0ca280f2485891f64ff99e08eec5"
+  ],
+  "datasets": ["allen_visual_behavior", "ibl_brain_wide_bench_2026"],
+  "penalties": [0.000001, 0.0001, 0.01, 1.0],
+  "output": "results/vb_scaled_residuals_e10"
+}

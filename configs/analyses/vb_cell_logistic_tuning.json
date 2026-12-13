@@ -1,0 +1,12 @@
+{
+  "collections": "artifacts/extraction_runs/vb-pretrain-10m-e5-e50/collections.json",
+  "store": "artifacts",
+  "reference": "results/vb_pretrain_10m_epoch_decoding",
+  "logistic_reference": "results/vb_pretrain_10m_newton_cell_preview",
+  "lda_reference": "results/vb_pretrain_10m_frozen_cell_readouts",
+  "output": "results/vb_pretrain_10m_cell_logistic_tuning",
+  "scalings": ["raw", "standardized"],
+  "inverse_penalties": [0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0],
+  "max_iter": 2000,
+  "tolerance": 0.000001
+}

@@ -93,6 +93,32 @@ def validate_shard(folder):
     return marker['summary']
 
 
+def sampling_domains(config, registry, selection):
+    """Validate an optional audited domain for every selected recording."""
+    if not config.get('sampling_manifest'):
+        return None, None
+    path = Path(config['sampling_manifest'])
+    record = json.loads(path.read_text())
+    domains = {}
+    for session in record['sessions']:
+        key = session['dataset_id'], session['session_id']
+        if key in domains:
+            raise ValueError(f'Duplicate sampling domain: {key}')
+        bounds = np.asarray(session['intervals'], dtype=float)
+        if (bounds.ndim != 2 or bounds.shape[1] != 2 or not len(bounds)
+                or not np.isfinite(bounds).all() or np.any(bounds[:, 1] <= bounds[:, 0])
+                or np.any(bounds[1:, 0] < bounds[:-1, 1])):
+            raise ValueError(f'Invalid sampling intervals: {key}')
+        source = registry.describe(*key)['intervals']
+        if any(not any(a <= start and end <= b for a, b in source) for start, end in bounds):
+            raise ValueError(f'Sampling domain leaves source domain: {key}')
+        domains[key] = bounds.tolist()
+    expected = {(s['dataset_id'], s['session_id']) for s in selection}
+    if set(domains) != expected:
+        raise ValueError('Sampling manifest must cover exactly the selected sessions')
+    return domains, {'sha256': file_digest(path), 'protocol': record}
+
+
 def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000):
     """Produce ordinary ArtifactStore collections; only complete sessions are reused."""
     if config.get('output', 'unit_mean') not in ('both', 'unit_mean'):
@@ -116,6 +142,7 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     status_root = worker_root or root
     registry = AllenRegistry(config['registry'])
     selection = expand_selection(registry, config['datasets'])
+    domains, sampling = sampling_domains(config, registry, selection)
     sources = [registry.fingerprint(dataset, [s['session_id'] for s in selection if s['dataset_id'] == dataset])
                for dataset in sorted({s['dataset_id'] for s in selection})]
     implementation = implementation_stamp()
@@ -151,14 +178,20 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
         if tokenizer is not None and spec != tokenizer:
             raise ValueError('Shared input preparation requires identical tokenization')
         tokenizer = spec
+        step = config.get('step_seconds', model.ctx_duration)
+        list(windows([], model.ctx_duration, step, config.get('max_windows_per_session')))
         recipe = {'operation': 'extract_multi_v1', 'checkpoint_id': cid, 'sources': sources,
                   'selection': selection, 'window': {'duration_seconds': model.ctx_duration,
-                  'step_seconds': model.ctx_duration, 'max_windows_per_session': config.get('max_windows_per_session'),
+                  'step_seconds': step, 'max_windows_per_session': config.get('max_windows_per_session'),
                   'order': 'chronological'}, 'population': 'all_source_units_grouped_by_probe_no_dropout',
                   'representation': 'encoder', 'normalization': 'none', 'output': config.get('output', 'unit_mean'),
                   'device': device, 'dtype': 'bfloat16' if device == 'cuda' else config.get('cpu_dtype', 'float32'),
                   'batch_windows': batch_windows, 'max_batch_units': max_batch_units,
                   'inference': inference_policy(device, config.get('cpu_dtype', 'float32')), 'implementation': implementation}
+        if sampling is not None:
+            recipe['sampling'] = sampling
+        if config.get('cover_interval_end', False):
+            recipe['window']['cover_interval_end'] = True
         if model.rate_separation:
             recipe['embedding_layout'] = {'rate_coordinate': 0, 'rate_target': 'window_firing_rate_hz',
                                           'content_coordinates': list(range(1, model.emb_dim))}
@@ -184,8 +217,10 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
             shard_name = f'session-{number:05d}'
             desc = registry.describe(dataset, session)
             units = len(desc['rows'])
-            bounds = list(windows(desc['intervals'], tokenizer['ctx_duration'], tokenizer['ctx_duration'],
-                                  config.get('max_windows_per_session')))
+            intervals = domains[(dataset, session)] if domains is not None else desc['intervals']
+            bounds = list(windows(intervals, tokenizer['ctx_duration'], step,
+                                  config.get('max_windows_per_session'),
+                                  cover_end=config.get('cover_interval_end', False)))
             if units < 2 or not bounds:
                 raise ValueError(f'Empty session or too few units: {dataset}/{session}')
             summary = dict(selected, shard=shard_name, units=units, windows=len(bounds))
@@ -258,6 +293,8 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
             print(f"SESSION {number+1}/{len(selection)} {dataset}/{session} units={units} windows={len(bounds)} "
                   f"checkpoints={len(active)} elapsed_minutes={(time.monotonic()-started)/60:.2f}", flush=True)
     after = [registry.fingerprint(s['dataset_id'], [f['session_id'] for f in s['files']]) for s in sources]
+    if sampling is not None and file_digest(config['sampling_manifest']) != sampling['sha256']:
+        raise RuntimeError('Sampling manifest changed during extraction')
     if after != sources or implementation_stamp() != implementation:
         raise RuntimeError('Sources or implementation changed during extraction; publication refused')
     if session_queue is not None:

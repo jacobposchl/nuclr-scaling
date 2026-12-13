@@ -67,6 +67,9 @@ class EmbTable(nn.Module):
             values = torch.nan_to_num(values, nan=0.0)
             self.provenance = {"kind": "zen_cache", "path": str(path),
                                "sha256": file_digest(path)}
+            if dataset_id == "allen_visual_behavior":
+                self.provenance.update(dataset_id=dataset_id,
+                                       extraction_metadata=data.get("meta", {}))
         else:
             ids, values, self.provenance = self._load_collection(
                 artifact_root, collection_id, dataset_id

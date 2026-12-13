@@ -1,7 +1,8 @@
-"""Run selected reference IBL decoders in one existing GPU allocation.
+"""Run selected reference IBL decoders on one authorized GPU.
 
 Execute from a frozen runtime snapshot containing source.sha256. All model
-work, tests, and data checks take place in the supplied Slurm step.
+work, tests, and data checks take place in a supplied Slurm step or on an
+explicitly authorized local GPU. Local callers must wait until the GPU is idle.
 """
 
 import argparse
@@ -71,28 +72,47 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--artifact-root", type=Path, required=True)
-    parser.add_argument("--allocation-id", required=True)
+    location = parser.add_mutually_exclusive_group(required=True)
+    location.add_argument("--allocation-id")
+    location.add_argument("--local", action="store_true")
     parser.add_argument("--tasks", nargs="+", choices=TASKS, default=["reward"])
     parser.add_argument("--embeddings", choices=COLLECTIONS, default="zen_nuclr_ibl_e10")
+    parser.add_argument("--collection-id", help="Override the preset's frozen embedding collection")
+    parser.add_argument("--data-root", type=Path)
+    parser.add_argument("--num-workers", type=int, default=25)
     args = parser.parse_args()
     if len(set(args.tasks)) != len(args.tasks):
         parser.error("Each task can appear only once")
-    if (os.environ.get("SLURM_JOB_ID") != args.allocation_id
+    if not args.local and (os.environ.get("SLURM_JOB_ID") != args.allocation_id
             or not os.environ.get("SLURM_STEP_ID")):
         parser.error("Requires a step in the specified existing allocation")
-    if int(os.environ.get("SLURM_CPUS_PER_TASK", "0")) < 28:
+    if not args.local and int(os.environ.get("SLURM_CPUS_PER_TASK", "0")) < 28:
         parser.error("This queue requires the existing 28-CPU allocation")
+    if args.num_workers < 0:
+        parser.error("num-workers must be nonnegative")
+    if args.collection_id and args.embeddings == "zen_reference":
+        parser.error("The reference cache cannot be replaced with a collection")
+
+    collection_id = args.collection_id or COLLECTIONS[args.embeddings]
+    preflight_tasks = [task for task in args.tasks if args.local or args.collection_id
+                       or task != "reward" or args.embeddings != "zen_nuclr_ibl_e10"]
 
     root = working_path(args.root, root=args.artifact_root)
     runtime = Path(__file__).resolve().parents[1]
     os.chdir(runtime)
+    sys.path.insert(0, str(runtime))
+    if args.local:
+        from src.utils.run_resources import require_idle_gpu, check_free_storage
+        require_idle_gpu(os.environ.get("CUDA_VISIBLE_DEVICES", "0"))
+        check_free_storage(root, 15)
     root.mkdir(parents=True, exist_ok=True)
     state = {
         "state": "starting", "started_at": now(),
-        "job_id": args.allocation_id, "step_id": os.environ["SLURM_STEP_ID"],
-        "embedding_collection": COLLECTIONS[args.embeddings], "unit_encoder": args.embeddings,
+        "job_id": args.allocation_id, "step_id": os.environ.get("SLURM_STEP_ID"),
+        "execution": "local" if args.local else "slurm",
+        "embedding_collection": collection_id, "unit_encoder": args.embeddings,
         "embedding_cache": str(REFERENCE_CACHE) if args.embeddings == "zen_reference" else None,
-        "batch_size": 512, "num_workers": 25, "seed": 42,
+        "batch_size": 512, "num_workers": args.num_workers, "seed": 42,
         "num_epochs": 30, "early_stopping": {"enable": True, "patience": 10,
                                               "min_epochs": None, "ties_reset_patience": True},
         "runs": {task: {"state": "pending", "output": str(root / task)} for task in args.tasks},
@@ -144,15 +164,21 @@ def main():
                 f"task={task}", f"unit_encoder={args.embeddings}",
                 f"artifact_root={args.artifact_root.resolve()}", f"output_dir={root / task}",
                 "stop_after_epochs=null", "ckpt.load_from=null", "early_stopping.enable=true",
-                "early_stopping.patience=10", "num_epochs=30", "batch_size=512", "num_workers=25",
-                "seed=42", f"wandb.name={args.embeddings}-{task}-seed42-full",
+                "early_stopping.patience=10", "num_epochs=30", "batch_size=512",
+                f"num_workers={args.num_workers}",
+                "seed=42",
+                f"wandb.name={root.name if args.collection_id else args.embeddings}-{task}-seed42-full",
                 "disable_pbar=true",
             ]
+            if args.collection_id:
+                overrides.append(f"unit_encoder.collection_id={args.collection_id}")
+            if args.data_root:
+                overrides.append(f"data_root={args.data_root.resolve()}")
             with initialize_config_dir(config_dir=str(runtime / "configs"), version_base="1.2"):
                 cfg = compose(config_name="train_zen_ibl", overrides=overrides)
             resolved = OmegaConf.to_container(cfg, resolve=True)
             for key, value in reference["runs"][task]["config"].items():
-                if key == "unit_encoder":
+                if key in {"unit_encoder", "num_workers", "data_root"}:
                     continue
                 actual = resolved[key]
                 if key == "dataset":
@@ -163,7 +189,7 @@ def main():
                 if (Path(cfg.unit_encoder.embs_path).resolve(strict=True) != REFERENCE_CACHE.resolve(strict=True)
                         or cfg.unit_encoder.missing_policy != "zero"):
                     raise ValueError("Unexpected original ZEN cache or missing-unit policy")
-            elif cfg.unit_encoder.collection_id != COLLECTIONS[args.embeddings]:
+            elif cfg.unit_encoder.collection_id != collection_id:
                 raise ValueError("Unexpected embedding collection")
             if (cfg.unit_encoder_train.enable or cfg.stop_after_epochs is not None or cfg.ckpt.load_from is not None
                     or not cfg.ckpt.enable):
@@ -172,22 +198,27 @@ def main():
             commands[task] = [sys.executable, "-u", "train.py", "--config-name", "train_zen_ibl", *overrides]
         write_json(root / "plan.json", {"created_at": now(), "tasks": args.tasks,
                     "commands": commands, "reference": reference,
-                    "unit_encoder": args.embeddings, "embedding_collection": COLLECTIONS[args.embeddings],
+                    "unit_encoder": args.embeddings, "embedding_collection": collection_id,
                     "embedding_cache": str(REFERENCE_CACHE) if args.embeddings == "zen_reference" else None,
-                    "preflight_tasks": [task for task in args.tasks
-                                        if task != "reward" or args.embeddings != "zen_nuclr_ibl_e10"],
+                    "preflight_tasks": preflight_tasks,
                     "encoder_exposure": ("Original cache extraction domains have not been audited"
                                          if args.embeddings == "zen_reference" else
                                          "Encoder and mean embeddings include decoder-held-out recordings"),
                     "source_manifest": str(runtime / "source.sha256")})
 
-        for task in (task for task in args.tasks
-                     if task != "reward" or args.embeddings != "zen_nuclr_ibl_e10"):
+        for task in preflight_tasks:
             publish(state="validating", current=task)
             output = root / "validation" / task
-            execute([sys.executable, "-u", "scripts/validate_zen_decoder.py", "--task", task,
+            validation_command = [sys.executable, "-u", "scripts/validate_zen_decoder.py", "--task", task,
                      "--embeddings", args.embeddings, "--batch-size", "512",
-                     "--output", str(output)], root / f"validate-{task}.log")
+                     "--artifact-root", str(args.artifact_root.resolve()), "--output", str(output)]
+            if args.local:
+                validation_command.append("--local")
+            if args.collection_id:
+                validation_command.extend(["--collection-id", args.collection_id])
+            if args.data_root:
+                validation_command.extend(["--data-root", str(args.data_root.resolve())])
+            execute(validation_command, root / f"validate-{task}.log")
             report = read_json(output / "validation.json")
             if not report or report.get("status") != "passed":
                 raise RuntimeError(f"Missing successful {task} validation")

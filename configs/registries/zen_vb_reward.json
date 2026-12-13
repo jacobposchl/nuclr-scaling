@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "root": "/home/jposchl/data/processed",
+  "datasets": {
+    "allen_visual_behavior": {
+      "directory": "allen_visual_behavior_neuropixels_2022/processed",
+      "release": "visual_behavior_2022_all_regions_local",
+      "domain": "intervals/blocks/active",
+      "region_key": "structure_acronym",
+      "probe_key": "probe_id",
+      "unit_policy": "all_units_retained_by_source_preprocessing"
+    }
+  }
+}

@@ -8,6 +8,8 @@ import torch
 
 from src.utils.ema import ema_update, get_model_copy, switch_ema
 from src.trainers.zeroshot_base import ZeroshotBehaviorTrainer
+from src.metrics.metrics import LOSS_DICT
+from src.utils.util import move_to_device
 
 
 class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
@@ -51,16 +53,12 @@ class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
             case "eval":
                 self.unit_encoder.eval()
                 self.decoder.eval()
-                if self.cfg.model_ema.enable:
+                if self.cfg.model_ema.enable and not self.cfg.get("zen_reference_behavior", False):
                     self.ema_decoder.eval()
             case _:
                 raise ValueError(f"Unknown mode {mode}")
 
     def forward(self, X, Y):
-        if self.cfg.model_ema.enable and self.mode == "train":
-            beta = self.cfg.model_ema.beta
-            ema_update(self.ema_decoder, self.decoder, beta)
-
         X_enc = X["encoder_input"]
         X_dec = X["decoder_input"]
 
@@ -82,10 +80,39 @@ class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
         )
         return ans
 
+    def train_batch(self, batches):
+        """One optimizer update over CPU micro-batches, weighted by target count."""
+        batches = [batch for batch in batches if batch is not None]
+        weight = sum(batch[1]["values"].numel() for batch in batches)
+        if not weight:
+            return None
+        self.optimizer.zero_grad(set_to_none=True)
+        if self.cfg.model_ema.enable:
+            # Preserve ZEN's pre-update EMA ordering, once per optimizer update.
+            ema_update(self.ema_decoder, self.decoder, self.cfg.model_ema.beta)
+        mean_loss = 0.0
+        for batch in batches:
+            X, Y = move_to_device(batch, self.device)
+            fraction = Y["values"].numel() / weight
+            with torch.autocast(device_type=self.device.type, dtype=self.precision.dtype):
+                result = self.forward(X, Y)
+                prediction, extra_loss = (result, None) if isinstance(result, torch.Tensor) else result
+                loss = LOSS_DICT[self.train_dataset.loss_name](prediction, Y["values"])
+                if extra_loss is not None:
+                    loss = loss + extra_loss
+                if not torch.isfinite(loss).all():
+                    raise ValueError("Nonfinite decoder training loss")
+            (loss * fraction).backward()
+            mean_loss += loss.detach().item() * fraction
+        self.grad_clip()
+        self.optimizer.step()
+        self.lr_scheduler.step()
+        return mean_loss
+
     def grad_clip(self):
         if self.cfg.grad_clip.enable:
             max_norm = self.cfg.grad_clip.max_norm
-            torch.nn.utils.clip_grad_norm_(self.decoder.parameters(), max_norm)
+            torch.nn.utils.clip_grad_norm_(self.decoder.parameters(), max_norm, error_if_nonfinite=True)
             if self.cfg.unit_encoder_train.enable:
                 params = self.unit_encoder.parameters()
                 torch.nn.utils.clip_grad_norm_(params, max_norm)
@@ -201,16 +228,17 @@ class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
         ]
         self.optimizer = torch.optim.AdamW(params, lr=self.cfg.lr.peak)
 
-        steps_per_epoch = len(self.train_loader)
+        steps_per_epoch = self.optimizer_steps_per_epoch
         warmup_steps = self.cfg.lr.rise * steps_per_epoch
         total_steps = steps_per_epoch * self.cfg.num_epochs
+        if warmup_steps:
+            s1 = LinearLR(self.optimizer, start_factor=self.cfg.lr.min_factor,
+                          total_iters=warmup_steps)
         s2 = CosineAnnealingLR(
             self.optimizer, T_max=total_steps - warmup_steps,
             eta_min=self.cfg.lr.peak * self.cfg.lr.min_factor,
         )
         if warmup_steps:
-            s1 = LinearLR(self.optimizer, start_factor=self.cfg.lr.min_factor,
-                          total_iters=warmup_steps)
             self.lr_scheduler = SequentialLR(self.optimizer, schedulers=[s1, s2],
                                              milestones=[warmup_steps])
         else:

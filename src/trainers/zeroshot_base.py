@@ -1,6 +1,7 @@
 # Ported from the lab ZEN implementation; see docs/ZEN_DECODING.md.
 from typing import Literal
 from pathlib import Path
+from itertools import batched, islice
 import json
 import math
 import shutil
@@ -19,7 +20,7 @@ from torch import Tensor
 
 import wandb
 
-from src.metrics.metrics import METRIC_DICT, LOSS_DICT
+from src.metrics.metrics import METRIC_DICT
 from src.utils.stitcher import BehaviorStitcher
 from src.samplers import DistributedSamplerWrapper
 from src.samplers.trial_sampler import TrialSampler
@@ -28,12 +29,12 @@ from src.utils.util import (
     move_to_device,
 )
 from src.trainers.base import Trainer
+from src.trainers.gradient_accumulation import pretraining_batch_settings
 from src.datasets.behavior_wrapper import BehaviorDatasetWrapper
 from src.decoding.behavior_wrapper import ZenBehaviorDatasetWrapper
 
 # using hydra's instantiate as it allows instantiation from classmethods
 # from src.utils.util import instantiate
-from src.utils.distributed import all_reduce
 from src.metrics import affine_match
 
 
@@ -48,6 +49,13 @@ class ZeroshotBehaviorTrainer(Trainer):
         # reference evaluator's distributed concatenation with empty local shards.
         if self.world_size != 1:
             raise ValueError("ZEN currently requires one visible GPU")
+        self.micro_batch_size, self.accumulation_steps = pretraining_batch_settings(self.cfg, self.world_size)
+        if self.cfg.get("zen_reference_behavior", False):
+            if self.accumulation_steps != 1:
+                raise ValueError("Reference ZEN behavior requires direct batches, without accumulation")
+            if (self.cfg.dataset.get("reward_protocol") != "change_aligned"
+                    or float(self.cfg.dataset.get("context_window", 0)) != .8):
+                raise ValueError("Reference ZEN behavior requires the 0.8s change-aligned reward protocol")
         if self.cfg.finetune_rid is not None:
             raise ValueError("Use the fixed ZEN split; finetuning is a separate protocol")
         if self.cfg.unit_encoder_train.enable:
@@ -69,6 +77,11 @@ class ZeroshotBehaviorTrainer(Trainer):
                     raise ValueError(f"Cannot change {key} while resuming a decoder run")
             if previous_cfg.get("ccf") != current_cfg.get("ccf"):
                 raise ValueError("Cannot change CCF configuration while resuming a decoder run")
+            if previous_cfg.get("micro_batch_size") != current_cfg.get("micro_batch_size"):
+                raise ValueError("Cannot change micro_batch_size while resuming a decoder run")
+            for key in ("zen_reference_behavior", "num_workers", "persistent_workers"):
+                if previous_cfg.get(key, False) != current_cfg.get(key, False):
+                    raise ValueError(f"Cannot change {key} while resuming a decoder run")
         self._early_stopping_dict = dict(ckpt.get("early_stopping", {})) if ckpt is not None and self.cfg.ckpt.resume else {}
         if not self._early_stopping_dict:
             self._early_stopping_dict.update(best_val_metric=float("-inf"), best_test_metric=float("nan"), best_epoch=-1)
@@ -87,7 +100,9 @@ class ZeroshotBehaviorTrainer(Trainer):
             self.epoch -= 1  # _load_ckpt advances to the next training epoch.
             self.set_model_mode("eval")
             result = {"checkpoint": self.cfg.ckpt.load_from, "epoch": self.epoch + 1,
-                      "uses_ema": self.cfg.model_ema.enable, "dropout_enabled": False}
+                      "uses_ema": self.cfg.model_ema.enable,
+                      "dropout_enabled": bool(self.cfg.model_ema.enable
+                                              and self.cfg.get("zen_reference_behavior", False))}
             for split in ("val", "test"):
                 if split == "test" and not self.cfg.test.enable:
                     continue
@@ -195,41 +210,20 @@ class ZeroshotBehaviorTrainer(Trainer):
         self.set_model_mode("train")
         self.train_loader.sampler.set_epoch(self.epoch)  # type: ignore
 
-        loss_name = self.train_dataset.loss_name
-        loss_fn = LOSS_DICT[loss_name]
-
         completed_batches = 0
         started = time.perf_counter()
         cadence = self.cfg.get("progress_every_n_batches", 10)
         if not isinstance(cadence, int) or cadence <= 0:
             raise ValueError("progress_every_n_batches must be a positive integer")
-        for batch in self.logger.get_pbar(self.train_loader, "Train"):
-            if batch is None:
+        # Drop the same incomplete effective batch as a direct large-batch loader.
+        micro_batches = islice(self.logger.get_pbar(self.train_loader, "Train"),
+                               self.optimizer_steps_per_epoch * self.accumulation_steps)
+        for group_index, batches in enumerate(batched(micro_batches, self.accumulation_steps), 1):
+            loss = self.train_batch(batches)
+            if loss is None:
                 continue
-            X, Y = batch
-            self.optimizer.zero_grad()
-            X, Y = move_to_device((X, Y), self.device)
-
-            with torch.autocast(device_type="cuda", dtype=self.precision.dtype):
-                res = self.forward(X, Y)
-                pred, extra_loss = (res, None) if isinstance(res, Tensor) else res
-
-                loss = loss_fn(pred, Y["values"])
-                assert loss.isfinite().all(), "Loss is not finite"
-
-                if extra_loss is not None:
-                    assert extra_loss.isfinite().all(), "Extra loss is not finite"
-                    loss = loss + extra_loss
-
-                loss = all_reduce(loss)
-
-            self.logger.log("train/loss", loss.item(), pbar=True)
+            self.logger.log("train/loss", loss, pbar=True)
             self.log_lr()
-
-            loss.backward()
-            self.grad_clip()
-            self.optimizer.step()
-            self.lr_scheduler.step()
             self.log_grad_stats()
             self.push_logs()
 
@@ -238,9 +232,11 @@ class ZeroshotBehaviorTrainer(Trainer):
             if self.rank == 0 and (completed_batches == 1 or completed_batches % cadence == 0):
                 progress = {"phase": "train", "epoch": self.epoch + 1,
                             "completed_batches": completed_batches,
-                            "total_batches": len(self.train_loader),
+                            "total_batches": self.optimizer_steps_per_epoch,
+                            "micro_batches": group_index * self.accumulation_steps,
+                            "effective_batch_size": self.cfg.batch_size,
                             "elapsed_seconds": time.perf_counter() - started,
-                            "loss": loss.item()}
+                            "loss": loss}
                 temporary = self.result_dir / "progress.tmp"
                 temporary.write_text(json.dumps(progress, indent=2) + "\n")
                 temporary.replace(self.result_dir / "progress.json")
@@ -348,7 +344,8 @@ class ZeroshotBehaviorTrainer(Trainer):
             if not stitcher.pred_cache:
                 raise ValueError(f"No valid predictions for {name} recording {rid}")
             pred, target = stitcher.compute()
-            pred, target = pred.float(), target.float()
+            if not self.cfg.get("zen_reference_behavior", False):
+                pred, target = pred.float(), target.float()
             pred_matched = affine_match(pred, target)
 
             for metric_name in metric_names:
@@ -433,7 +430,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             dataset=ds,
             sampler=sampler,
             collate_fn=ds.collate_fn,
-            batch_size=self.cfg.batch_size // self.world_size,
+            batch_size=self.micro_batch_size,
             num_workers=self.cfg.num_workers,
             multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
             persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
@@ -441,13 +438,15 @@ class ZeroshotBehaviorTrainer(Trainer):
             drop_last=True,
         )
 
+        self.optimizer_steps_per_epoch = len(loader) // self.accumulation_steps
         self.logger.info(
             f"Train: {len(ds.recording_ids)} sessions"
             f", {len(ds.get_unit_ids())} units"
-            f", {len(loader)} batches/epoch"
+            f", {self.optimizer_steps_per_epoch} optimizer steps/epoch"
+            f", effective batch {self.cfg.batch_size} = {self.micro_batch_size} x {self.accumulation_steps}"
         )
 
-        if not len(loader):
+        if not self.optimizer_steps_per_epoch:
             raise ValueError("No full training batches; reduce batch_size or inspect behavior intervals")
         self.train_dataset = ds
         self.train_loader = loader
@@ -476,7 +475,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             dataset=ds,
             sampler=sampler,
             collate_fn=ds.collate_fn,
-            batch_size=self.cfg.batch_size // self.world_size,
+            batch_size=self.micro_batch_size,
             num_workers=self.cfg.num_workers,
             multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
             persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
@@ -514,7 +513,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             dataset=ds,
             sampler=sampler,
             collate_fn=ds.collate_fn,
-            batch_size=self.cfg.batch_size // self.world_size,
+            batch_size=self.micro_batch_size,
             num_workers=self.cfg.num_workers,
             multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
             persistent_workers=multi_wrkrs and self.cfg.persistent_workers,

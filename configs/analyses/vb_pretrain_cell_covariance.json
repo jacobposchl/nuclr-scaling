@@ -1,0 +1,9 @@
+{
+  "collections": "artifacts/extraction_runs/vb-pretrain-10m-e5-e50/collections.json",
+  "store": "artifacts",
+  "output": "results/vb_pretrain_10m_cell_covariance",
+  "ranks": [2, 3, 5],
+  "primary_rank": 3,
+  "bootstrap_draws": 2000,
+  "seed": 42
+}

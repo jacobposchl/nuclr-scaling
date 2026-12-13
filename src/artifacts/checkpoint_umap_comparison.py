@@ -109,8 +109,10 @@ def render_comparison(output, panels, rows, rate_scale):
     plt.rcParams.update({'font.family': 'DejaVu Sans', 'font.size': 11})
     paths = []
     for colorway, title in titles.items():
-        fig, axes = plt.subplots(nrows, ncols, figsize=(5*ncols, 4.4*nrows+1.5), squeeze=False)
-        fig.subplots_adjust(left=.06, right=.985, bottom=.045, top=.86, wspace=.12, hspace=.18)
+        width = 5*ncols + (2.4 if across_epochs else 0)
+        fig, axes = plt.subplots(nrows, ncols, figsize=(width, 4.4*nrows+1.5), squeeze=False)
+        fig.subplots_adjust(left=.145 if across_epochs else .06, right=.985,
+                            bottom=.045, top=.86, wspace=.12, hspace=.18)
         fig.suptitle(f'Pretrained embeddings · {title}', fontsize=24, y=.98)
         for ax in axes.flat:
             ax.set_axis_off()
@@ -137,10 +139,16 @@ def render_comparison(output, panels, rows, rate_scale):
             padding = np.maximum(high - low, 1) * .04
             ax.set(xlim=(low[0]-padding[0], high[0]+padding[0]),
                    ylim=(low[1]-padding[1], high[1]+padding[1]), xticks=[], yticks=[], xlabel='UMAP 1',
-                   ylabel=f'{name}\nUMAP 2' if across_epochs and index % ncols == 0 else 'UMAP 2')
+                   ylabel='UMAP 2')
             ax.set_aspect('equal', adjustable='box')
             for spine in ax.spines.values():
                 spine.set_color('#d9dde4')
+        if across_epochs:
+            for row_index, variant in enumerate(variants):
+                position = axes[row_index, 0].get_position()
+                fig.text(.025, position.y0 + position.height / 2,
+                         TITLES[VARIANTS.index(variant)], ha='left', va='center',
+                         fontsize=22, fontweight='bold', color='#253047')
         if colorway == 'firing_rate':
             bar_axis = fig.add_axes([.35, .915, .30, .012])
             low, high = rate_scale['vmin_hz'], rate_scale['vmax_hz']

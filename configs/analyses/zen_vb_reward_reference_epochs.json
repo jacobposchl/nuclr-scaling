@@ -1,0 +1,80 @@
+{
+  "artifact_root": "/home/jposchl/nuclr-scaling/artifacts",
+  "data_root": "/home/jposchl/data/processed",
+  "queue_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2",
+  "runtime": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/runtime",
+  "comparison_output": "/home/jposchl/nuclr-scaling/artifacts/.working/analysis/zen-vb-reward-epochs-20261211-reference",
+  "after_run": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/paper-seed42-0.8s-20261211-reference-gpu-free/run-status.json",
+  "runs": [
+    {
+      "epoch": 5,
+      "source_collection_id": "3bbcae25289f7db691e4a1914c41bf9d94ba2dd8750daf39d8b76684055a675c",
+      "output": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/e5",
+      "extraction": {
+        "registry": "configs/registries/zen_vb_reward.json",
+        "store": "/home/jposchl/nuclr-scaling/artifacts",
+        "work_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/extraction/e5",
+        "checkpoint_id": "0b5c661fb67342f828179238e3d2475228e9cbd050f2655467a767311accb680",
+        "epoch": 5,
+        "label": "NuCLR-VB-inductive-E5-ZENITH-reward-0.8s-pretest",
+        "reward_protocol": "change_aligned"
+      }
+    },
+    {
+      "epoch": 10,
+      "source_collection_id": "4f0949c3bea47178bb288d61f4bb33ecca09d9967f585eb7c96a93fdcd8a4d09",
+      "output": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/e10",
+      "extraction": {
+        "registry": "configs/registries/zen_vb_reward.json",
+        "store": "/home/jposchl/nuclr-scaling/artifacts",
+        "work_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/extraction/e10",
+        "checkpoint_id": "98facda88cadaedd27f9f503582798a02820bca1ec5e0ad9302da7192b95180a",
+        "epoch": 10,
+        "label": "NuCLR-VB-inductive-E10-ZENITH-reward-0.8s-pretest",
+        "reward_protocol": "change_aligned"
+      }
+    },
+    {
+      "epoch": 20,
+      "source_collection_id": "0e964fb1b9899ab9b82eba31cff283a9d6e7fc5c3acab6d0b75d8b701a6baa7b",
+      "output": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/e20",
+      "extraction": {
+        "registry": "configs/registries/zen_vb_reward.json",
+        "store": "/home/jposchl/nuclr-scaling/artifacts",
+        "work_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/extraction/e20",
+        "checkpoint_id": "9393879f77e6fa7fdadd485c5d8b442c3a38488c53b2acb5b84f21ed9970545d",
+        "epoch": 20,
+        "label": "NuCLR-VB-inductive-E20-ZENITH-reward-0.8s-pretest",
+        "reward_protocol": "change_aligned"
+      }
+    },
+    {
+      "epoch": 30,
+      "source_collection_id": "1e8e97e0a6256f4efe03bdfabed61b7f0a296a116a8c9a6c3c201c858d36b067",
+      "output": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/e30",
+      "extraction": {
+        "registry": "configs/registries/zen_vb_reward.json",
+        "store": "/home/jposchl/nuclr-scaling/artifacts",
+        "work_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/extraction/e30",
+        "checkpoint_id": "bf1d6d42552d3796d8b7b91d8525710ca83f230689f89d99e4090db4c62ec7d7",
+        "epoch": 30,
+        "label": "NuCLR-VB-inductive-E30-ZENITH-reward-0.8s-pretest",
+        "reward_protocol": "change_aligned"
+      }
+    },
+    {
+      "epoch": 112,
+      "source_collection_id": "1a62a5088470e736ce08dc124736df77a991d7ff579121fa63319e31b092db84",
+      "output": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/e112",
+      "extraction": {
+        "registry": "configs/registries/zen_vb_reward.json",
+        "store": "/home/jposchl/nuclr-scaling/artifacts",
+        "work_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/pretraining/zen-vb/reward/vb-epochs-20261211-reference-r2/extraction/e112",
+        "checkpoint_id": "5e5b2af6b55e73dc12f940c7f30ac5390021121e75e9eb770bcb8e15b0377181",
+        "epoch": 112,
+        "label": "NuCLR-VB-inductive-E112-ZENITH-reward-0.8s-pretest",
+        "reward_protocol": "change_aligned"
+      }
+    }
+  ]
+}

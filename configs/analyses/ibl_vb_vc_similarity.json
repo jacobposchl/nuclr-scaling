@@ -1,0 +1,9 @@
+{
+  "store": "artifacts",
+  "vb_collection": "82f96933647b1fb8502fa429d2381cb6b4682b8732d76fd0dcbdd64bb6c92488",
+  "vc_collection": "84616024ae8ec6861610cc765e1e8659aa45395d94ec8d9c0c64cf7967086bc1",
+  "output": "results/ibl_vb_vc_similarity_e10",
+  "seed": 42,
+  "shuffle_repeats": 20,
+  "distance_pairs": 20000
+}

@@ -77,7 +77,37 @@ def test_parallel_shared_inputs_match_reference_and_resume(tmp_path):
         extract_many(config, device='cpu', workers=2, batch_windows=3)
 
 
+def test_overlapping_windows_use_only_the_audited_domain(tmp_path):
+    registry, registry_path = fixture(tmp_path)
+    path = tmp_path/'base.pt'
+    checkpoint(path)
+    raw = torch.load(path, weights_only=False)
+    raw['epoch'] = 0
+    torch.save(raw, path)
+    sampling = tmp_path/'sampling.json'
+    sampling.write_text(json.dumps({'sessions': [dict(dataset_id='behavior', session_id='1',
+                                                     intervals=[[0., 5.5]])]}))
+    config = dict(registry=str(registry_path), store=str(tmp_path/'artifacts'),
+        work_directory=str(tmp_path/'artifacts/work'), sampling_manifest=str(sampling),
+        step_seconds=1., cover_interval_end=True, datasets=[dict(dataset_id='behavior', sessions=['1'])],
+        checkpoints=[dict(label='base', family='NuCLR', epoch=1, rate_separation=False, path=str(path))])
+    result = extract_many(config, device='cpu', workers=1, batch_windows=2)[0]
+    root = Path(result['path'])
+    bounds = json.loads((root/'session-00000/windows.json').read_text())
+    assert [(w['start'], w['end']) for w in bounds] == [(0., 2.), (1., 3.), (2., 4.), (3., 5.), (3.5, 5.5)]
+    with h5py.File(root/'session-00000/embeddings.h5') as f:
+        np.testing.assert_array_equal(f['observation_count'][:], np.full(4, 5))
+    store = ArtifactStore(config['store'])
+    manifest = store.read('collections', result['collection_id'])
+    assert manifest['recipe']['window']['step_seconds'] == 1.
+    assert manifest['recipe']['sampling']['protocol']['sessions'][0]['intervals'] == [[0., 5.5]]
+
+
 class MultiExtractionTests(unittest.TestCase):
     def test_shared_inputs_reference_and_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             test_parallel_shared_inputs_match_reference_and_resume(Path(directory))
+
+    def test_guarded_overlapping_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            test_overlapping_windows_use_only_the_audited_domain(Path(directory))

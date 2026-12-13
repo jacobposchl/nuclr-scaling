@@ -97,6 +97,7 @@ class AllenVisualBehaviorBenchmark(BehaviorDatasetMixin, SpikingDatasetMixin, Da
         return_target: bool = False,
         exclude_blocks: list[str] | tuple[str, ...] | None = None,
         split_pretrain_across_trials: bool = False,
+        reward_protocol: str = "change_aligned",
     ):
 
         # Verification
@@ -137,6 +138,11 @@ class AllenVisualBehaviorBenchmark(BehaviorDatasetMixin, SpikingDatasetMixin, Da
             ],
         )
 
+        if reward_protocol not in {"change_aligned", "filtered_0.7s"}:
+            raise ValueError(f"Unknown reward protocol: {reward_protocol}")
+        if reward_protocol == "filtered_0.7s" and (task != "reward" or not np.isclose(context_window, .7)):
+            raise ValueError("Filtered reward trials require task=reward and context_window=0.7")
+        self.reward_protocol = reward_protocol
         self.CONTEXT_WINDOW = context_window
         self.BEHAVIOR_SFREQ = behavior_sfreq
 
@@ -216,7 +222,13 @@ class AllenVisualBehaviorBenchmark(BehaviorDatasetMixin, SpikingDatasetMixin, Da
                     mean, std = self.normalization_coeffs[rid]
                     values = (values - mean) / std
             case "reward":
-                values = np.isfinite(data.behavior.trials.reward_time[:1])
+                if self.reward_protocol == "filtered_0.7s":
+                    trials = data.intervals.benchmark.reward.all
+                    if len(trials) != 1:
+                        raise ValueError(f"Expected one filtered reward trial, got {len(trials)}")
+                    values = np.asarray(trials.target)
+                else:
+                    values = np.isfinite(data.behavior.trials.reward_time[:1])
             case _:
                 raise NotImplementedError(f"Not impl for {self.task}")
 
@@ -227,7 +239,7 @@ class AllenVisualBehaviorBenchmark(BehaviorDatasetMixin, SpikingDatasetMixin, Da
             ts = data.get_nested_attribute(key)
         else:
             # some frame-level classification task
-            ts = self.CONTEXT_WINDOW / 2.0
+            ts = .45 if self.task == "reward" and self.reward_protocol == "filtered_0.7s" else self.CONTEXT_WINDOW / 2.0
 
         return {
             "values": chain(values),
@@ -257,6 +269,14 @@ class AllenVisualBehaviorBenchmark(BehaviorDatasetMixin, SpikingDatasetMixin, Da
         while eval regime uses a pre-selected subset of those windows.
         """
 
+        if self.task == "reward" and self.reward_protocol == "filtered_0.7s":
+            trials = recording.intervals.benchmark.reward
+            name = "all" if self.regime == "pretrain" else split
+            domain = getattr(trials, name)
+            if not np.allclose(domain.end - domain.start, .7):
+                raise ValueError("Stored reward trial duration differs from 0.7 seconds")
+            return Interval(start=domain.start, end=domain.end)
+
         match self.task:
             case "reward" | "running_speed":
                 trials = copy.deepcopy(recording.behavior.trials)
@@ -275,24 +295,6 @@ class AllenVisualBehaviorBenchmark(BehaviorDatasetMixin, SpikingDatasetMixin, Da
 
         ans = self._split_intervals(ans, split)
         return ans
-
-        benchmark = recording.intervals.benchmark
-        task_windows = getattr(benchmark, self.task)
-
-        if self.regime == "pretrain":
-            domain = task_windows.all
-        elif self.regime == "eval":
-            if not hasattr(task_windows, split):
-                raise ValueError(f"Unknown split: {split}")
-            domain = getattr(task_windows, split)
-        else:
-            raise ValueError(f"Unknown regime: {self.regime}")
-        if len(domain) == 0:
-            return None
-        domain = self._remove_blocks_from_domain(recording, domain, self.exclude_blocks)
-        if len(domain) == 0:
-            return None
-        return domain
 
     def _remove_blocks_from_domain(
         self,

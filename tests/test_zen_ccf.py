@@ -1,16 +1,22 @@
 """Bounded numerical CCF/decoder checks; run in an authorized compute step."""
 
 from pathlib import Path
+import json
 import pickle
+import tempfile
 from types import SimpleNamespace
 import unittest
 
 from hydra import compose, initialize_config_dir
+import h5py
 import numpy as np
+from omegaconf import OmegaConf
 import torch
 from torch_brain.batching import collate
 
-from src.decoding.ccf import CCFDecoderTokenizer
+from src.artifacts.ccf_coordinates import build_coordinates
+from src.datasets.ccf_coordinates import ALLEN_FIELDS
+from src.decoding.ccf import CCFDecoderTokenizer, connect_ccf, verify_ccf_baseline
 from src.models.decoders.patched_transformer_ccf import CCFSinusoidalEmbedding, PatchedTransformerCCF
 from src.models.decoders.patched_transformer_v2a import PatchedTransformerV2a
 
@@ -91,14 +97,54 @@ class CCFDecoderTests(unittest.TestCase):
 
     def test_ccf_config_changes_only_anatomy_and_run_label(self):
         with initialize_config_dir(version_base="1.2", config_dir=str(Path(__file__).resolve().parents[1] / "configs")):
-            base = compose(config_name="train_zen_ibl", overrides=["task=reward"])
-            ccf = compose(config_name="train_zen_ibl_ccf", overrides=["ccf.artifact_id=" + "a" * 64])
-            for key in ("task", "dataset", "unit_encoder", "batch_size", "num_epochs", "seed", "lr",
-                        "train_transform", "eval_transform", "early_stopping", "model_ema"):
-                self.assertEqual(base[key], ccf[key], key)
-            for key in base.decoder:
-                if key != "_target_":
-                    self.assertEqual(base.decoder[key], ccf.decoder[key], key)
+            for dataset in ("ibl", "vb"):
+                overrides = ["task=reward"]
+                if dataset == "vb":
+                    overrides.append("unit_encoder.collection_id=" + "b" * 64)
+                base = compose(config_name=f"train_zen_{dataset}", overrides=overrides)
+                ccf = compose(config_name=f"train_zen_{dataset}_ccf",
+                              overrides=[*overrides, "ccf.artifact_id=" + "a" * 64])
+                base, ccf = [OmegaConf.to_container(cfg, resolve=True) for cfg in (base, ccf)]
+                verify_ccf_baseline(base, ccf)
+                for key, value in (("seed", 43), ("batch_size", 64), ("zen_reference_behavior", False)):
+                    if ccf.get(key) != value:
+                        with self.assertRaisesRegex(ValueError, key):
+                            verify_ccf_baseline(base, dict(ccf, **{key: value}))
+                changed = dict(ccf, decoder=dict(ccf["decoder"], bin_size=.01))
+                with self.assertRaisesRegex(ValueError, "reference decoder"):
+                    verify_ccf_baseline(base, changed)
+
+    def test_allen_coordinate_join_retains_missing_neurons_and_rejects_stale_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "vb").mkdir()
+            with h5py.File(root / "vb/123.h5", "w") as handle:
+                handle["units/id"] = [11, 22]
+                for key, values in zip(ALLEN_FIELDS, [[6000, 0], [2000, 0], [8000, 0]]):
+                    handle[f"units/{key}"] = values
+            registry = root / "registry.json"
+            registry.write_text(json.dumps({"schema_version": 1, "root": str(root),
+                "datasets": {"allen_visual_behavior": {"directory": "vb"}}}))
+            path = build_coordinates(registry, None, artifact_root=root / "artifacts")
+            # The decoder's source row order deliberately differs from the artifact.
+            units = SimpleNamespace(id=np.array(["123/22", "123/11"]), **{
+                key: np.array(values) for key, values in
+                zip(ALLEN_FIELDS, [[0, 6000], [0, 2000], [0, 8000]])})
+            dataset = SimpleNamespace(recording_ids=["123"], split="train",
+                                      get_recording=lambda rid: SimpleNamespace(units=units))
+            cfg = SimpleNamespace(dataset_id="allen_visual_behavior", artifact_id=path.name,
+                                  include_warnings=True)
+            result = connect_ccf(self.decoder(True), [dataset], cfg, root / "artifacts")
+            self.assertEqual(result["coverage"]["train"]["neurons"], 2)
+            self.assertEqual(result["coverage"]["train"]["usable"], 1)
+            np.testing.assert_array_equal(dataset.decoder_tokenizer.coordinates, [[0, 0, 0], [6000, 2000, 8000]])
+            np.testing.assert_array_equal(dataset.decoder_tokenizer.valid, [False, True])
+            units.anterior_posterior_ccf_coordinate[1] += 1
+            with self.assertRaisesRegex(ValueError, "differs from current"):
+                connect_ccf(self.decoder(True), [dataset], cfg, root / "artifacts")
+            units.id[0] = "123/99"
+            with self.assertRaisesRegex(KeyError, "Coordinate unit not found"):
+                connect_ccf(self.decoder(True), [dataset], cfg, root / "artifacts")
 
 
 if __name__ == "__main__":

@@ -84,17 +84,30 @@ def compare_epochs(folder, tasks, results, entries):
     return table
 
 
-def render_epoch_comparison(folder, metrics, entries):
+def render_epoch_comparison(folder, metrics, entries, baseline_metrics=(), *, matching_dataset_only=False):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
     variants = [v for v in VARIANTS if any(e['variant'] == v for e in entries)]
-    colors = dict(zip(VARIANTS, ['#4477aa', '#66ccee', '#228833', '#aa3377', '#ccbb44', '#ee7733', '#884499']))
+    per_dataset = {'10m-vb': 'VB', '10m-vc': 'VC', '10m-ibl': 'IBL'}
+    if matching_dataset_only and baseline_metrics:
+        raise ValueError('Use per-dataset epoch curves or fixed baselines, not both')
+    colors = dict(zip(VARIANTS, ['#4477aa', '#66ccee', '#228833', '#aa3377', '#b59a18', '#ee7733', '#884499']))
     epochs = sorted({int(e['epoch']) for e in entries})
-    legend = [Line2D([], [], color=colors[v], marker='o', linewidth=2,
-                     label=VARIANT_NAMES[VARIANTS.index(v)]) for v in variants]
+    legend = [Line2D([], [], color=colors[v], marker='D' if v == '42m-deep' else 'o', linewidth=2,
+                     label=VARIANT_NAMES[VARIANTS.index(v)]) for v in variants
+              if not matching_dataset_only or v not in per_dataset]
+    if matching_dataset_only and any(v in per_dataset for v in variants):
+        legend.append(Line2D([], [], color='#333333', marker='o', linestyle='--', linewidth=1.8,
+                             label='10M per-dataset'))
+    baselines = {(r['task'], r['cohort']): r for r in baseline_metrics}
+    if len(baselines) != len(baseline_metrics):
+        raise ValueError('Provide at most one baseline per task and cohort')
+    if baselines:
+        legend.append(Line2D([], [], color='#333333', linestyle='--', linewidth=1.8,
+                             label='NuCLR E10 (per-dataset)'))
     for task, title, cohorts in [('brain_region', 'Brain-region linear decoding', ('VB', 'VC', 'IBL')),
                                  ('cell_type', 'Cell-type linear decoding', ('VB', 'VC', 'VB + VC'))]:
         fig, axes = plt.subplots(1, 3, figsize=(18, 6.5))
@@ -103,12 +116,26 @@ def render_epoch_comparison(folder, metrics, entries):
             table = {r['model']: r for r in metrics if r['task'] == task and r['cohort'] == cohort}
             all_values = []
             for variant in variants:
+                if matching_dataset_only and variant in per_dataset and per_dataset[variant] != cohort:
+                    continue
                 name = VARIANT_NAMES[VARIANTS.index(variant)]
                 available = sorted(int(e['epoch']) for e in entries if e['variant'] == variant)
                 scores = [100 * table[f'{name} E{epoch}']['balanced_accuracy'] for epoch in available]
                 all_values.extend(scores)
-                ax.plot(available, scores, color=colors[variant], marker='o', markersize=6, linewidth=2.2)
+                is_reference = matching_dataset_only and variant in per_dataset
+                ax.plot(available, scores, color='#333333' if is_reference else colors[variant],
+                        linestyle='--' if is_reference else '-',
+                        marker='D' if variant == '42m-deep' else 'o',
+                        markersize=7 if variant == '42m-deep' else 6, linewidth=2.2,
+                        zorder=4 if variant == '42m-deep' else 3)
             first = next(iter(table.values()))
+            baseline = baselines.get((task, cohort))
+            if baseline is not None:
+                if any(baseline[field] != first[field] for field in ('neurons', 'animals', 'classes')):
+                    raise ValueError(f'Baseline population differs for {task}/{cohort}')
+                score = 100 * baseline['balanced_accuracy']
+                all_values.append(score)
+                ax.axhline(score, color='#333333', linestyle='--', linewidth=1.8)
             # Panel-specific ranges keep epoch changes readable without mixing class sets.
             span = max(all_values) - min(all_values)
             padding = max(2., span * .18)
@@ -120,7 +147,7 @@ def render_epoch_comparison(folder, metrics, entries):
             ax.grid(axis='y', color='#dddddd', linewidth=.6)
             ax.set_axisbelow(True)
         fig.suptitle(title, fontsize=21, y=.97)
-        fig.legend(handles=legend, loc='upper center', bbox_to_anchor=(.5, .91), ncols=min(4, len(variants)),
+        fig.legend(handles=legend, loc='upper center', bbox_to_anchor=(.5, .91), ncols=min(5, len(legend)),
                    frameon=False, fontsize=12)
         fig.savefig(Path(folder) / f'{task}_decoding_epochs.png', dpi=220, facecolor='white')
         plt.close(fig)

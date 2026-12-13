@@ -1,0 +1,6 @@
+_target_: src.models.unit_encoders.emb_table.EmbTable
+embs_path: ???
+artifact_root: ${artifact_root}
+dataset_id: allen_visual_behavior
+ctx_duration: 20.0
+missing_policy: error

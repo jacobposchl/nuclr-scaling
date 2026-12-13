@@ -1,0 +1,12 @@
+{
+  "store": "artifacts",
+  "collections": [
+    "38bd2a32b30d2a2018121bde0cbd8157949e500837fd45f0e1f50290abd03c4b",
+    "84616024ae8ec6861610cc765e1e8659aa45395d94ec8d9c0c64cf7967086bc1"
+  ],
+  "labels": "results/cache/allen_vc_cell_types/allen_vc_2019.csv",
+  "atlas_directory": "results/cache/ibl_atlas_regions",
+  "output": "results/vc_ccf_removal_e5_e10",
+  "seed": 42,
+  "max_rows": 50000
+}

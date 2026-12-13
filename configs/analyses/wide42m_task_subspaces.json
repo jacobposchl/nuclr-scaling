@@ -1,0 +1,10 @@
+{
+  "store": "artifacts",
+  "source_analysis": "results/wide42m_epoch_subspaces",
+  "atlas_directory": "results/cache/ibl_atlas_regions",
+  "output": "results/wide42m_task_subspaces",
+  "random_repeats": 3,
+  "bootstrap_repeats": 2000,
+  "seed": 42,
+  "max_rows": 150000
+}

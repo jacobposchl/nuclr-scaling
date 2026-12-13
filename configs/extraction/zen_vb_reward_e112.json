@@ -1,0 +1,8 @@
+{
+  "registry": "configs/registries/zen_vb_reward.json",
+  "store": "artifacts",
+  "work_directory": "artifacts/.working/extraction/zen-vb-reward-e112-0.7s-pretest",
+  "checkpoint_id": "5e5b2af6b55e73dc12f940c7f30ac5390021121e75e9eb770bcb8e15b0377181",
+  "epoch": 112,
+  "label": "NuCLR-VB-inductive-E112-ZENITH-reward-0.7s-pretest"
+}

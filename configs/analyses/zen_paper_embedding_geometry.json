@@ -1,0 +1,18 @@
+{
+  "store": "/home/jposchl/nuclr-scaling/artifacts",
+  "output": "/home/jposchl/nuclr-scaling/artifacts/.working/analysis/zen-paper-embedding-geometry-20261211",
+  "data_directory": "/home/jposchl/data/processed/allen_visual_behavior_neuropixels_2022/processed",
+  "shuffle_repeats": 3,
+  "ours": [
+    {"name": "Ours E5", "collection_id": "3bbcae25289f7db691e4a1914c41bf9d94ba2dd8750daf39d8b76684055a675c"},
+    {"name": "Ours E10", "collection_id": "4f0949c3bea47178bb288d61f4bb33ecca09d9967f585eb7c96a93fdcd8a4d09"},
+    {"name": "Ours E20", "collection_id": "0e964fb1b9899ab9b82eba31cff283a9d6e7fc5c3acab6d0b75d8b701a6baa7b"},
+    {"name": "Ours E30", "collection_id": "1e8e97e0a6256f4efe03bdfabed61b7f0a296a116a8c9a6c3c201c858d36b067"},
+    {"name": "Ours E112", "collection_id": "1a62a5088470e736ce08dc124736df77a991d7ff579121fa63319e31b092db84"}
+  ],
+  "paper": [
+    {"name": "Paper 42", "path": "/home/jposchl/zen/repo/embeddings/seed_42_dqysthuf.pt"},
+    {"name": "Paper 43", "path": "/home/jposchl/zen/repo/embeddings/seed_43_wmxjzx7f.pt"},
+    {"name": "Paper 44", "path": "/home/jposchl/zen/repo/embeddings/seed_44_eb9okz8x.pt"}
+  ]
+}

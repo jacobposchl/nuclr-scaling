@@ -1,0 +1,8 @@
+{
+  "registry": "configs/registries/zen_vb_reward.json",
+  "store": "/home/jposchl/nuclr-scaling/artifacts",
+  "work_directory": "/home/jposchl/nuclr-scaling/artifacts/.working/extraction/zen-vb-reward-e30-0.7s-pretest",
+  "checkpoint_id": "bf1d6d42552d3796d8b7b91d8525710ca83f230689f89d99e4090db4c62ec7d7",
+  "epoch": 30,
+  "label": "NuCLR-VB-inductive-E30-ZENITH-reward-0.7s-pretest"
+}

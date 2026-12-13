@@ -39,6 +39,11 @@ class ZenVBTests(unittest.TestCase):
             actual = OmegaConf.to_container(cfg[key]) if OmegaConf.is_config(cfg[key]) else cfg[key]
             self.assertEqual(actual, reference[key], key)
         self.assertEqual(cfg.dataset.context_window, .8)
+        self.assertEqual(cfg.dataset.reward_protocol, "change_aligned")
+        self.assertTrue(cfg.zen_reference_behavior)
+        self.assertIsNone(cfg.micro_batch_size)
+        self.assertEqual(cfg.num_workers, 25)
+        self.assertTrue(cfg.persistent_workers)
         self.assertEqual(cfg.unit_encoder.dataset_id, "allen_visual_behavior")
         self.assertFalse(cfg.unit_encoder_train.enable)
         self.assertFalse(cfg.wandb_upload_code)
@@ -61,9 +66,15 @@ class ZenVBTests(unittest.TestCase):
 
     def test_vb_dispatch_does_not_use_ibl_and_rejects_wrong_domains(self):
         cfg = self.config()
-        with patch("src.decoding.vb_protocol.split_manifest", return_value={"vb": True}) as vb:
-            self.assertEqual(decoder_protocol(cfg), {"vb": True})
-            vb.assert_called_once_with(cfg.data_root, cfg.dataset.dirname)
+        cfg.dataset.reward_protocol = "change_aligned"
+        cfg.dataset.context_window = .8
+        manifest = {"recipe": {"sampling": {"protocol": {
+            "name": "zen_vbn_reward_change_aligned_pretest_v1", "reward_window": [0., .8],
+            "guard_seconds": 20., "window_seconds": 20., "step_seconds": 10., "sessions": []}}}}
+        with (patch("src.decoding.vb_protocol.split_manifest", return_value={"vb": True, "recordings": {}}) as vb,
+              patch("src.artifacts.store.ArtifactStore.read", return_value=manifest)):
+            self.assertEqual(decoder_protocol(cfg), {"vb": True, "recordings": {}})
+            vb.assert_called_once_with(cfg.data_root, cfg.dataset.dirname, reward_protocol="change_aligned")
         cfg.unit_encoder.dataset_id = "ibl_brain_wide_bench_2026"
         with self.assertRaisesRegex(ValueError, "VB embedding"):
             decoder_protocol(cfg)
@@ -98,6 +109,29 @@ class ZenVBTests(unittest.TestCase):
                 handle["behavior/trials/change_time"][0] = np.nan
             self.assertEqual(len(vb_protocol.reward_metadata(path, "train")["starts"]), 9)
 
+    def test_reference_collection_rejects_old_protocol_and_insufficient_guard(self):
+        cfg = self.config()
+        with tempfile.TemporaryDirectory() as folder:
+            cfg.data_root, cfg.dataset.dirname = folder, "."
+            metadata = vb_protocol.reward_metadata(self.metadata_file(folder), "test")
+            source = dict(session_id="1", decoder_split="test", last_embedding_end=50.,
+                          trial_metadata_sha256=metadata["trial_metadata_sha256"])
+            sampling = dict(name="zen_vbn_reward_change_aligned_pretest_v1", reward_window=[0., .8],
+                            guard_seconds=20., window_seconds=20., step_seconds=10., sessions=[source])
+            manifest = {"recipe": {"sampling": {"protocol": sampling}}}
+            protocol = {"recordings": {"test": {"1": {
+                "trial_metadata_sha256": metadata["trial_metadata_sha256"]}}}}
+            with (patch("src.decoding.vb_protocol.split_manifest", return_value=protocol),
+                  patch("src.artifacts.store.ArtifactStore.read", return_value=manifest)):
+                self.assertEqual(decoder_protocol(cfg), protocol)
+                source["last_embedding_end"] = 50.1
+                with self.assertRaisesRegex(ValueError, "held-out guard"):
+                    decoder_protocol(cfg)
+                source["last_embedding_end"] = 50.
+                sampling["name"] = "zen_vbn_reward_0.7s_pretest_v1"
+                with self.assertRaisesRegex(ValueError, "trial protocol"):
+                    decoder_protocol(cfg)
+
     def test_protocol_rejects_animal_overlap_and_records_trial_fingerprints(self):
         with tempfile.TemporaryDirectory() as folder:
             for rid in ("1", "2", "3"):
@@ -116,6 +150,7 @@ class ZenVBTests(unittest.TestCase):
     def test_reference_loader_change_windows_and_sliced_targets(self):
         ds = AllenVisualBehaviorBenchmark.__new__(AllenVisualBehaviorBenchmark)
         ds.task, ds.regime, ds.split = "reward", "pretrain", "train"
+        ds.reward_protocol = "change_aligned"
         ds.split_pretrain_across_trials = False
         ds.CONTEXT_WINDOW = .8
         ds.task_cfg = {"type": "classification"}
@@ -135,6 +170,25 @@ class ZenVBTests(unittest.TestCase):
         targets = collate([ds.get_target(rec.slice(s, e)) for s, e in zip(test.start, test.end)])
         torch.testing.assert_close(targets["values"].reshape(-1), torch.tensor([0., 1., 0., 1.]))
         np.testing.assert_allclose(targets["ts"], [.4] * 4)
+
+    def test_filtered_reward_windows_labels_and_change_time_query(self):
+        ds = AllenVisualBehaviorBenchmark.__new__(AllenVisualBehaviorBenchmark)
+        ds.task, ds.regime, ds.split = "reward", "pretrain", "train"
+        ds.reward_protocol, ds.CONTEXT_WINDOW = "filtered_0.7s", .7
+        ds.task_cfg = {"type": "classification"}
+        starts = np.array([10., 20., 30.]) - .45
+        domain = Interval(0., 40.)
+        all_trials = Interval(start=starts, end=starts + .7, target=np.array([1., 0., 1.]))
+        rec = Data(domain=domain, session=Data(id="1"), intervals=Data(domain=domain,
+            benchmark=Data(domain=domain, reward=Data(domain=domain,
+                all=all_trials, test=all_trials.select_by_mask(np.array([False, False, True]))))))
+        np.testing.assert_allclose(ds._get_behavior_sampling_domain(rec, "train").start, starts)
+        ds.regime = "eval"
+        selected = ds._get_behavior_sampling_domain(rec, "test")
+        np.testing.assert_allclose(selected.start, starts[-1:])
+        target = collate([ds.get_target(rec.slice(selected.start[0], selected.end[0]))])
+        np.testing.assert_allclose(target["values"], [[1.]])
+        np.testing.assert_allclose(target["ts"], [.45])
 
     def test_coverage_without_ibl_qc_retains_all_vb_neurons(self):
         # Use the real coverage method with an in-memory table; no model needed.

@@ -305,16 +305,23 @@ class AllenRegistry:
         )
 
 
-def windows(intervals, duration, step, limit=None):
+def windows(intervals, duration, step, limit=None, cover_end=False):
     if not (np.isfinite(duration) and np.isfinite(step) and duration > 0 and step > 0):
         raise ValueError("Window duration and step must be positive and finite")
     if limit is not None and (not isinstance(limit, int) or limit <= 0):
         raise ValueError("Window limit must be a positive integer or null")
     count = 0
     for start, end in intervals:
-        for i in range(max(0, int(np.floor((end - start - duration) / step)) + 1)):
+        steps = max(0, int(np.floor((end - start - duration) / step)) + 1)
+        for i in range(steps):
             a = start + i * step
             yield a, a + duration
+            count += 1
+            if limit is not None and count >= limit:
+                return
+        # Match SequentialFixedWindowSampler's final full window at the boundary.
+        if cover_end and steps and start + (steps - 1) * step + duration < end:
+            yield end - duration, end
             count += 1
             if limit is not None and count >= limit:
                 return

@@ -1,0 +1,14 @@
+{
+  "store": "artifacts",
+  "models": [
+    {"name": "10M VB-only", "collection_id": "82f96933647b1fb8502fa429d2381cb6b4682b8732d76fd0dcbdd64bb6c92488"},
+    {"name": "10M VC-only", "collection_id": "84616024ae8ec6861610cc765e1e8659aa45395d94ec8d9c0c64cf7967086bc1"},
+    {"name": "10M scaled", "collection_id": "603ed6435dc036dc32d622b487e7e1daaecf0ca280f2485891f64ff99e08eec5"},
+    {"name": "42M wide", "collection_id": "566c9b6e270a082219f648b7381157a4564d838f4ed854005afde697b01ff170"}
+  ],
+  "datasets": ["allen_visual_behavior", "ibl_brain_wide_bench_2026"],
+  "output": "results/scaled_encoder_similarity_e10",
+  "seed": 42,
+  "shuffle_repeats": 20,
+  "distance_pairs": 20000
+}

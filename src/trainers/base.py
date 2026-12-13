@@ -223,7 +223,8 @@ class Trainer(ABC):
         )
         # best.pt is a mutable selection used by the decoder's local evaluation
         # workflow. Publish an immutable copy each time that selection improves.
-        self._publish_retained_checkpoint(self.best_ckpt_path, role="best", remove_source=False)
+        if self.cfg.ckpt.get("publish_best", True):
+            self._publish_retained_checkpoint(self.best_ckpt_path, role="best", remove_source=False)
 
     def _publish_retained_checkpoint(self, path, role, remove_source):
         store = ArtifactStore(self.cfg.get("artifact_root", "artifacts"))

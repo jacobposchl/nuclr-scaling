@@ -44,6 +44,7 @@ stop_after_epochs: null
 eval_only: false
 progress_every_n_batches: 10
 batch_size: 512
+micro_batch_size: null  # Optional GPU batch; batch_size remains the effective batch.
 lr:
   peak: 5e-4
   rise: 10

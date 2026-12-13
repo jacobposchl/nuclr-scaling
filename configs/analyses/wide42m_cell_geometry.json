@@ -1,0 +1,8 @@
+{
+  "store": "artifacts",
+  "source_analysis": "results/wide42m_epoch_subspaces",
+  "output": "results/wide42m_cell_geometry",
+  "subspace_ranks": [32, 128],
+  "bootstrap_repeats": 2000,
+  "max_rows": 150000
+}

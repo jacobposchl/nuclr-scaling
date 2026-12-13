@@ -4,6 +4,210 @@ Dated results below retain their original path labels. Resolve those historical
 paths through `artifacts/catalog/locations.json`; current launch examples write
 under `artifacts/.working/`.
 
+## Current reference replication (December 11)
+
+`train_zen_vb` now reproduces the original Allen reward task: **0 to +0.8
+seconds after change**, all finite-change trials in the active block, a finite
+reward timestamp as the binary label, and a readout query at +0.4 seconds.
+Held-out evaluation uses the final `floor(0.4 * n)` eligible trials per recording.
+The local cohort contains 19,974 training, 4,520 validation, and 1,596 test trials
+across the unchanged 73/15/15 recording split.
+
+Direct batches of 128, 25 persistent workers, and the original optimizer schedule
+give 156 updates per epoch and 1,560 warmup updates. `zen_reference_behavior: true`
+intentionally preserves the original EMA evaluation bug: the EMA copy remains
+in training mode, so its dropout stays active during validation and test.
+Metrics retain the model output dtype, including bf16 sigmoid rounding near the
+classification threshold. The decoder class matches the reference source
+fingerprint, including complete 200 ms patches and the original spike binning.
+The earlier partial-patch implementation is retained in completed run snapshots.
+
+The reference mode rejects gradient accumulation or nonreference trial windows,
+and resumption rejects changes to this behavior or worker settings. Other decoder
+configurations keep their previous deterministic EMA evaluation. The GPU validator
+replays RNG state to verify reference predictions without disabling dropout.
+`scripts/run_zen_vb_paper.py` requires validation at the original batch/worker
+settings before running the paper-cache comparison and retaining its selected model.
+
+Forty focused tests and batch-128 GPU validation with 25 workers passed. The
+validation checked every sampling window, representative sliced labels, neuron
+coverage, finite gradients, and reproducibility with the EMA dropout RNG replayed.
+Peak allocated GPU memory for those bounded batches was 22.67 GiB.
+The full run under `paper-seed42-0.8s-20261211-reference/` and its
+`paper-seed42-0.8s-20261211-reference-allocator/` retry both exhausted GPU memory
+in the first epoch while another process held 5.96 GiB. These attempts produced
+no completed evaluation epoch; their logs and frozen runtimes are retained.
+
+After the suspended fold-2 process was terminated with user approval, the same
+validated snapshot was launched under
+`paper-seed42-0.8s-20261211-reference-gpu-free/` (run ID `y860ej3x`).
+It retains direct batch 128, 25 workers, and `expandable_segments:True`; the
+run directory contains its live status, logs, and validation-selected outputs.
+The paper control completed with early stopping after epoch 21. Validation
+selected epoch 11: mean balanced accuracy was 0.867455 on validation and
+0.841815 on held-out recordings. Results are published as analysis
+`94dd4f2b678f4178feeee536ec96b2143d99cc27a463b2bdb6b2f10e642cee70`.
+
+The VB-only E5/E10/E20/E30/E112 follow-up is configured in
+`configs/analyses/zen_vb_reward_reference_epochs.json` and runs sequentially under
+`vb-epochs-20261211-reference-r2/`. Each encoder checkpoint gets a newly audited
+collection, batch-128 GPU validation, and one seed-42 reference decoder run.
+The queue retains selected checkpoints and renders validation/test learning
+curves plus selected held-out performance after all five runs finish.
+
+The old filtered-trial collections cannot be reused for this trial split:
+their embedding windows overlap the new held-out block in 3 of 15 recordings.
+The new extraction uses the same fixed pretrained checkpoints and 20-second
+windows with a 10-second stride, ending exactly 20 seconds before the first
+reference test trial. All five plans cover 103 recordings, 72,370 neurons, and
+35,063 windows. Decoder startup checks the protocol, trial metadata hashes,
+and held-out guard. Thirty-one focused queue, extraction, and decoder tests
+passed. An initial queue launch failed before GPU work because the extraction
+entry point lacked its project import path; that was corrected before the
+`-r2` launch, and the failed launch remains preserved.
+
+The separate `reference-analysis-runtime/` supervisor waits for that queue to
+finish, then audits checkpoint selection, compares the common post-warmup epoch
+range, and writes paired recording differences. A descriptive 0.5-percentage-point
+validation tolerance exposes sensitivity among near-best decoder epochs without
+selecting on held-out scores. `reference-analysis-status.json` and
+`reference-analysis.json` track completion and the resulting tables. The analysis
+runs on CPU with remote sync disabled. All five decoder runs and the analysis
+completed. At each run's validation-selected decoder checkpoint:
+
+| NuCLR epoch | Decoder epoch | Validation balanced accuracy | Held-out balanced accuracy |
+| --- | --- | --- | --- |
+| 5 | 8 | 87.02% | 76.90% |
+| 10 | 23 | 87.38% | 84.81% |
+| 20 | 26 | 87.48% | 84.18% |
+| 30 | 23 | 87.05% | 85.80% |
+| 112 | 20 | 87.20% | 85.93% |
+
+The user selected **E20** as the reference for variants, based on its highest
+validation score. The maximum validation gap across encoder checkpoints is
+only 0.46 percentage points, with one decoder seed. E5's selected epoch precedes
+its held-out plateau; its decoder epochs 11–18 average 84.75% held-out accuracy.
+Final learning curves are analysis
+`8ba9791a3e6a616cd54927601f637afacf64aa40b411691a1e3f21083d6caf63`;
+the checkpoint analysis is
+`631c4e5fe9e20a5ae03a90a4a854612ba810585c00edeff3df62f44041f7c834`.
+
+## E20 Allen VBN CCF variant (December 12)
+
+`train_zen_vb_ccf` adds the existing projected CCF sinusoidal features to the
+fixed E20 NuCLR embeddings. It inherits the baseline decoder settings, seed 42,
+direct batch 128, 25 workers, 30-epoch maximum, early stopping, and reference EMA
+dropout behavior. The coordinate join now supports Allen VBN's native AP/DV/ML
+fields, checks exact namespaced neuron IDs and source coordinates, and preserves
+neurons without usable locations through the learned unknown-location vector.
+
+The coordinate artifact is
+`49a7260ac5a757068b14fd56bd3c41da8868d580cb05d43118171b6316a6a58c`:
+69,887 of 72,370 neurons have usable locations; 2,480 are missing and 3 are
+outside atlas bounds. The E20 embedding collection remains
+`5bb9891dd4d68ed405c7ee634623f8a937c47835e7ef87592667f7a5e41237ec`.
+
+`scripts/run_zen_vb_ccf.py` compares scientific settings to the completed no-CCF
+baseline, requires bounded GPU validation with identical embedding provenance,
+and retains the validation-selected checkpoint with both embedding and coordinate
+parents. Its frozen run is under
+`artifacts/.working/pretraining/zen-vb-ccf/reward/e20-20261212-reference/`;
+`run-status.json`, `validation/validation.json`, and `training.log` track progress.
+Remote sync is disabled. Eighteen focused coordinate, CCF, reference-behavior,
+and queue tests passed before launch.
+
+## Completed 0.7-second paper control (December 11)
+
+The paper cache `/home/jposchl/zen/repo/embeddings/seed_42_dqysthuf.pt` is used
+by the seed-42 control under
+`artifacts/.working/pretraining/zen-vb/reward/paper-seed42-0.7s-20261211-effective128/`.
+It used the same decoder, filtered −0.45 to +0.25 second trials, effective batch
+128 from two micro-batches of 64, optimizer schedule, EMA, and validation-only
+checkpoint selection as the E5/E10/E20/E30/E112 comparison. Only the embedding
+source changed. This was a 0.7-second experiment, not an exact reproduction
+of the original 0.8-second change-aligned protocol.
+
+`unit_encoder=zen_vb_paper` with `unit_encoder.embs_path` loads the legacy cache
+directly, preserves its values through the original float32 cast, and requires
+complete neuron coverage. Startup verifies the cache's recording splits,
+finite 256-dimensional vectors, and stated 20-second window/10-second stride/
+20-second guard metadata. Its exact extraction timestamps are unavailable and
+are explicitly recorded as unverified; the stricter collection audit remains
+required for our extracted collections. All 72,370 neurons matched, 17 focused
+tests passed, and batch-64 GPU validation passed on training, validation, and
+held-out data before launch.
+
+The run completed 30 epochs and selected decoder epoch 29: validation balanced
+accuracy 0.745041 and held-out balanced accuracy 0.727573. The frozen launcher,
+validation report, log, scores, and source snapshot remain in that run directory.
+
+## Historical 0.7-second VB comparison (December 11)
+
+The frozen runtimes for these runs used stored filtered reward trials from **−0.45 to
++0.25 seconds** relative to stimulus change, with the binary hit target queried
+at change time (0.45 seconds into the window). Training and validation use all
+eligible trials in their separate recording lists; held-out evaluation uses the
+stored chronological test partition. Raw trial metadata independently verifies
+the filters, labels, timing, and partitions before training.
+
+The frozen VB encoder at epoch 112 (50,176 optimizer steps) supplies collection
+`1a62a5088470e736ce08dc124736df77a991d7ff579121fa63319e31b092db84`.
+Its means use 20-second contexts every ten seconds over active behavior; held-out
+embedding extraction ends twenty seconds before the first reward test window.
+Training checks that the collection and decoder use identical trial metadata
+and recording splits. These historical runs use their saved runtime snapshots;
+the current default is the original change-aligned protocol described above.
+
+The decoder keeps 20 ms bins and 200 ms patches. Its final partial patch contains
+100 ms of observed activity and 100 ms of zero padding, with no activity read
+beyond the 0.7-second window. This is the agreed 0.7-second experiment, not an
+exact reproduction of the paper's 0.8-second window.
+
+The seed-42 run uses batch 64, four workers, the existing 30-epoch schedule,
+EMA evaluation, and validation patience ten. Its launch script, log, validation
+report, results, and checkpoints are under
+`artifacts/.working/pretraining/zen-vb/reward/vb-e112-0.7s-seed42-20261211-batch64/`.
+W&B is disabled for this local run. Before launch, 28 focused tests and a
+batch-128 GPU validation passed, including all 22,566 trial windows across
+73 training, 15 validation, and 15 held-out recordings.
+The first batch-128 attempt exhausted GPU memory during training while another
+job held 6 GB, so seed 42 was restarted from initialization at batch 64. The
+failed attempt's log remains in the sibling directory without `-batch64`.
+
+The batch-64 run completed all 30 epochs. Validation selected epoch 25, with
+mean balanced accuracy 0.735330 on validation and 0.711258 on held-out test
+recordings. It made 269 optimizer updates per epoch.
+
+The follow-up uses seed 42 from initialization with `batch_size=128` and
+`micro_batch_size=64`, under
+`artifacts/.working/pretraining/zen-vb/reward/vb-e112-0.7s-seed42-20261211-effective128-micro64/`.
+Two micro-batches contribute to one target-count-weighted mean loss. Clipping,
+AdamW, and the learning-rate scheduler run once per effective batch; EMA also
+updates once, retaining the source's pre-optimizer ordering. The same incomplete
+effective batch as direct batch-128 training is dropped, yielding 134 updates
+per epoch and 1,340 warmup updates over ten epochs. Evaluation uses batches of
+64 without accumulation. This preserves the effective batch and update schedule;
+dropout and floating-point differences can still change the exact trajectory.
+Thirty-two focused tests passed, including equivalence of gradients, clipped
+updates, optimizer state, and EMA for combined versus accumulated batches,
+unequal target counts, rejected samples, and the dropped remainder.
+
+The effective-128 E112 run completed 30 epochs and selected decoder epoch 28:
+validation balanced accuracy 0.729951 and test balanced accuracy 0.699223.
+The E5/E10/E20/E30 comparison uses the same seed, accumulated batches,
+schedule, and corrected extraction domains. Its inputs and output locations
+are in `configs/analyses/zen_vb_reward_epochs.json`; the sequential runner is
+`scripts/run_zen_vb_epoch_queue.py`. It executes a frozen source snapshot under
+the configured runtime directory.
+
+For this queue, `ckpt.every_n_epochs=null` and `ckpt.publish_best=false` keep
+rolling `last.pt` and validation-selected `best.pt` files without publishing
+every epoch or intermediate selection. After each successful run the queue
+publishes the final selected checkpoint. All epoch metrics are retained.
+After all four runs, `scripts/plot_zen_vb_epochs.py` verifies matching protocols,
+recomputes recording means, checks validation-only selection, and generates
+two PNG figures plus CSV tables including the effective-128 E112 baseline.
+
 ## VB reward port
 
 `train_zen_vb` adapts the original ZEN `train_zs_allen_vbn` configuration and
@@ -326,6 +530,14 @@ three separate worker pools. Limit CPU math threads to prevent oversubscription:
 ```bash
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 ```
+
+For an explicitly authorized workstation run, the queue and validation scripts
+accept `--local`. The queue requires an idle GPU and at least 15 GiB free storage.
+Use `--collection-id`, `--artifact-root`, and `--data-root` to select local inputs;
+the queue forwards those same inputs to its mandatory local GPU preflight.
+`--num-workers` changes the queue's loader concurrency without changing the
+reference batch size or optimization schedule. The queue still requires a frozen
+runtime with `source.sha256` and never interrupts another GPU process.
 
 The existing environment needs `torchmetrics` for reward metrics. All dependencies
 are now declared in the root `requirements.txt`; see [Setup](SETUP.md). No packages

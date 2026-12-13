@@ -16,6 +16,38 @@ SPLIT_FILES = {"train": "pretrain_train_ids.txt", "val": "pretrain_val_ids.txt",
                "test": "eval_ids.txt"}
 
 
+def audit_paper_embedding_cache(path, splits, artifact_root):
+    """Validate the paper cache without claiming identical extraction timestamps."""
+    import torch
+    from src.artifacts.lifecycle import resolve_path
+    from src.artifacts.store import file_digest
+
+    path = resolve_path(path, root=artifact_root).resolve(strict=True)
+    cache = torch.load(path, map_location="cpu", weights_only=False)
+    metadata = cache.get("meta", {})
+    expected = {"dataset": "AllenVisualBehaviorBenchmark", "guard": 20.0,
+                "window_length": 20.0, "step": 10.0,
+                "domains": "active block, cut before the test block in eval recordings"}
+    if any(metadata.get(key) != value for key, value in expected.items()):
+        raise ValueError("Paper VB cache extraction metadata differs from the expected protocol")
+    all_ids = set()
+    for prefix, recordings in (("train", splits["train"] + splits["val"]),
+                               ("eval", splits["test"])):
+        ids = [str(uid) for uid in cache[f"{prefix}_uids"]]
+        values = cache[f"{prefix}_embs"]
+        if len(ids) != len(set(ids)) or all_ids.intersection(ids):
+            raise ValueError("Duplicate neuron IDs in paper VB cache")
+        if {uid.split("/")[0] for uid in ids} != set(recordings):
+            raise ValueError(f"Paper VB cache {prefix} recording split differs from the decoder")
+        if values.shape != (len(ids), 256) or not torch.isfinite(values).all():
+            raise ValueError("Invalid or nonfinite paper VB cache embeddings")
+        all_ids.update(ids)
+    return {"kind": "paper_cache", "sha256": file_digest(path), "metadata": metadata,
+            "exact_extraction_timestamps_verified": False,
+            "limitation": "Cache records the broad extraction protocol, but no per-session "
+                          "windows or trial-metadata hashes; exact decoder-domain agreement is unverified."}
+
+
 def recording_splits():
     reference = json.loads(REFERENCE.read_text())
     splits, hashes = {}, {}
@@ -35,7 +67,7 @@ def recording_splits():
     return splits, hashes
 
 
-def reward_metadata(path, split):
+def reward_metadata(path, split, reward_protocol="change_aligned"):
     """Independently describe reference change windows using small HDF5 fields."""
     import h5py
     import numpy as np
@@ -43,6 +75,17 @@ def reward_metadata(path, split):
     if split not in SPLIT_FILES:
         raise ValueError(f"Unknown VB split: {split}")
     path = Path(path)
+    if reward_protocol == "filtered_0.7s":
+        from src.artifacts.zen_vb_extraction import reward_trials
+        audited = reward_trials(path)
+        with h5py.File(path, "r") as handle:
+            group = handle["intervals/benchmark/reward/" + ("test" if split == "test" else "all")]
+            return {"session": audited["session_id"], "subject": audited["subject_id"],
+                    "starts": group["start"][:], "labels": group["target"][:].astype(bool),
+                    "all_windows": audited["all_trials"], "source_units": audited["units"],
+                    "trial_metadata_sha256": audited["trial_metadata_sha256"]}
+    if reward_protocol != "change_aligned":
+        raise ValueError(f"Unknown reward protocol: {reward_protocol}")
     with h5py.File(path, "r") as handle:
         def text(value):
             return value.decode() if isinstance(value, bytes) else str(value)
@@ -90,7 +133,7 @@ def reward_metadata(path, split):
             "trial_metadata_sha256": digest.hexdigest()}
 
 
-def split_manifest(data_root, dirname):
+def split_manifest(data_root, dirname, reward_protocol="change_aligned"):
     """Verify fixed recording splits and animal separation against actual files."""
     splits, hashes = recording_splits()
     folder = (Path(data_root).expanduser() / dirname).resolve(strict=True)
@@ -100,7 +143,7 @@ def split_manifest(data_root, dirname):
         counts[split] = {"windows": 0, "rewarded": 0, "unrewarded": 0}
         for rid in rids:
             path = folder / f"{rid}.h5"
-            metadata = reward_metadata(path, split)
+            metadata = reward_metadata(path, split, reward_protocol)
             animals.add(metadata["subject"])
             windows, rewarded = len(metadata["starts"]), int(metadata["labels"].sum())
             counts[split]["windows"] += windows
@@ -117,6 +160,7 @@ def split_manifest(data_root, dirname):
     for a, b in (("train", "val"), ("train", "test"), ("val", "test")):
         if set(subjects[a]) & set(subjects[b]):
             raise ValueError(f"Overlapping VB {a}/{b} animals")
+    filtered = reward_protocol == "filtered_0.7s"
     return {
         "dataset_id": "allen_visual_behavior", "task": "reward",
         "split_sha256": hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest(),
@@ -124,11 +168,13 @@ def split_manifest(data_root, dirname):
         "recording_counts": {split: len(rids) for split, rids in splits.items()},
         "subject_counts": {split: len(ids) for split, ids in subjects.items()},
         "data_root": str(Path(data_root).expanduser().resolve()), "dirname": dirname,
-        "data_schema": "allen_vb_change_aligned", "context_window_seconds": .8,
-        "evaluation_domain": "final_floor_40_percent_of_active_finite_change_trials",
-        "training_domain": "all_active_finite_change_trials_in_training_recordings",
-        "validation_domain": "all_active_finite_change_trials_in_validation_recordings",
-        "reward_label": "finite_trial_reward_time", "query_offset_seconds": .4,
+        "data_schema": "allen_vb_filtered_reward_0.7s" if filtered else "allen_vb_change_aligned",
+        "context_window_seconds": .7 if filtered else .8,
+        "evaluation_domain": "stored_filtered_reward_test_40_percent" if filtered else "final_floor_40_percent_of_active_finite_change_trials",
+        "training_domain": "all_filtered_reward_trials_in_training_recordings" if filtered else "all_active_finite_change_trials_in_training_recordings",
+        "validation_domain": "all_filtered_reward_trials_in_validation_recordings" if filtered else "all_active_finite_change_trials_in_validation_recordings",
+        "reward_label": "hit" if filtered else "finite_trial_reward_time",
+        "query_offset_seconds": .45 if filtered else .4,
         "population": "all_source_retained_regions; drop qc_neural FAIL if field exists",
         "counts_before_context_and_inactive_unit_rejection": counts,
         "recordings": records,
@@ -152,10 +198,12 @@ def audit_dataset_targets(dataset, data_root, dirname):
     report = {"recordings": 0, "windows": 0, "target_checks": 0}
     intervals = dataset.get_sampling_intervals()
     for rid in dataset.recording_ids:
-        metadata = reward_metadata(Path(data_root) / dirname / f"{rid}.h5", dataset.split)
+        mode = dataset.reward_protocol
+        duration, query = (.7, .45) if mode == "filtered_0.7s" else (.8, .4)
+        metadata = reward_metadata(Path(data_root) / dirname / f"{rid}.h5", dataset.split, mode)
         actual = intervals[rid]
         np.testing.assert_allclose(actual.start, metadata["starts"], rtol=0, atol=1e-8)
-        np.testing.assert_allclose(actual.end, metadata["starts"] + .8, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(actual.end, metadata["starts"] + duration, rtol=0, atol=1e-8)
         indices = {0, len(actual) - 1}
         for label in (False, True):
             matches = np.flatnonzero(metadata["labels"] == label)
@@ -167,7 +215,7 @@ def audit_dataset_targets(dataset, data_root, dirname):
             values = target["values"].reshape(-1)
             if len(values) != 1 or float(values[0]) != float(metadata["labels"][index]):
                 raise ValueError(f"VB reward target alignment mismatch: {rid}, window {index}")
-            np.testing.assert_allclose(target["ts"], [.4], rtol=0, atol=1e-6)
+            np.testing.assert_allclose(target["ts"], [query], rtol=0, atol=1e-6)
             report["target_checks"] += 1
         report["recordings"] += 1
         report["windows"] += len(actual)

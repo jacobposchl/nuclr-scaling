@@ -1,0 +1,31 @@
+{
+  "store": "artifacts",
+  "work": "artifacts/.working/allen-vis-replication",
+  "regions": ["VISp", "VISal", "VISam", "VISl", "VISpm", "VISrl"],
+  "packages": {
+    "VB": "artifacts/.working/packages/allen-inductive-50k-20261210/vb-checkpoints-and-embeddings-a958d1969453",
+    "VC": "artifacts/.working/packages/allen-inductive-50k-20261210/vc-checkpoints-and-embeddings-d08ecba4e3af"
+  },
+  "inverse_penalties": [0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0],
+  "geometry_subsamples": 200,
+  "bootstrap_repeats": 2000,
+  "removal_directions": 10,
+  "removal_epochs": [5, 30, "last"],
+  "protocol": {
+    "reference": "https://docs.google.com/document/d/1FnnqC93sIa-56CjvHg40gGN46RYAVjcG-EQyA5vJ5a0/edit",
+    "cohort": "Active neurons in exactly the six configured shared visual regions; train on pretrain animals, test on eval animals; identical neurons and windows across epochs",
+    "region_class_support": "Use the same six region classes in VB and VC, in both pretrain and eval. Exclude VIS, VISrll, VISli, VISmma, VISmmp and all other regions. Region chance balanced accuracy is 1/6.",
+    "default_readout": "Raw embeddings; unweighted L2 logistic regression; C=1; default decision threshold",
+    "tuned_readout": "Raw embeddings; unweighted L2 logistic regression; joint C and additive class-offset selection by pooled animal-held-out OOF balanced accuracy; three fixed folds where supported; ties prefer lower C",
+    "thresholds": "Exact binary threshold search; multiclass deterministic three-pass coordinate search, not a global optimum",
+    "lda": "Raw embeddings; lsqr shrinkage=auto; empirical class priors",
+    "class_metric": "Per-class F1 (not macro F1); all classes decoded jointly",
+    "retention": "Keep all E5 coefficients and intercepts fixed, without recalibration; compare with refit C=1 readouts",
+    "direction_similarity": "Mean signed cosine of corresponding pairwise class-weight differences; VB one pair, VC three pairs",
+    "geometry": "Two rows pretrain/eval; columns E5-normalized within-class population variance, participation ratio with 200 fixed count-matched subsamples, pairwise centroid distance divided by equal-class pooled within-class RMS",
+    "removal": "E5, E30, and final checkpoint per dataset, shown as three rows with VB and VC columns. Independently restart removal from each checkpoint's original embeddings. Re-tune C and class-score offsets on remaining pretrain coordinates using the same animal folds at every step, fit the selected logistic probe, and remove its contrast span (one direction for binary, up to two for three classes). Continue through 10 directions regardless of eval accuracy; if a final span exceeds the remaining budget, retain its leading singular directions. Plot actual directions removed. Retained variance uses the same labeled six-region cohorts and is normalized to that checkpoint's original variance.",
+    "removal_tuning_scope": "Readout CV is conditional on the projection learned from the full pretrain cohort; its OOF scores are tuning diagnostics, not unbiased estimates of the complete removal pipeline. Eval animals never enter projection fitting or tuning.",
+    "intervals": "2000 seeded animal bootstrap draws conditional on fitted probes; stratify single-class animals by class; for region decoding retain only draws with every class present",
+    "figures": "PNG only; no bottom captions or methodological notes"
+  }
+}

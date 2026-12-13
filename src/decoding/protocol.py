@@ -69,11 +69,44 @@ def decoder_protocol(cfg):
             raise ValueError("The ZEN VB port currently supports reward only")
         if cfg.dataset.get("split_pretrain_across_trials", False):
             raise ValueError("ZEN VB requires the reference recording splits")
-        if float(cfg.dataset.get("context_window", .8)) != .8:
-            raise ValueError("The reference VB reward window is 0.8 seconds")
+        mode = cfg.dataset.get("reward_protocol", "change_aligned")
+        duration = .7 if mode == "filtered_0.7s" else .8
+        if float(cfg.dataset.get("context_window", .8)) != duration:
+            raise ValueError(f"VB {mode} reward window must be {duration} seconds")
         if cfg.dataset.get("recording_ids") is not None or cfg.dataset.get("exclude_blocks"):
             raise ValueError("ZEN VB uses all reference recordings and active change windows")
         if cfg.unit_encoder.get("dataset_id") != "allen_visual_behavior":
             raise ValueError("ZEN VB requires VB embedding rows")
-        return vb_split_manifest(cfg.data_root, cfg.dataset.dirname)
+        protocol = vb_split_manifest(cfg.data_root, cfg.dataset.dirname, reward_protocol=mode)
+        if cfg.unit_encoder.get("embs_path") is not None:
+            from src.decoding.vb_protocol import audit_paper_embedding_cache
+            protocol["embedding_extraction"] = audit_paper_embedding_cache(
+                cfg.unit_encoder.embs_path, protocol["recording_ids"], cfg.artifact_root)
+        else:
+            from src.artifacts.store import ArtifactStore
+            manifest = ArtifactStore(cfg.artifact_root).read("collections", cfg.unit_encoder.collection_id)
+            sampling = manifest["recipe"].get("sampling", {}).get("protocol", {})
+            filtered = mode == "filtered_0.7s"
+            name = "zen_vbn_reward_0.7s_pretest_v1" if filtered else "zen_vbn_reward_change_aligned_pretest_v1"
+            if (sampling.get("name") != name
+                    or sampling.get("reward_window") != ([-.45, .25] if filtered else [0., .8])
+                    or sampling.get("guard_seconds") != 20.0
+                    or sampling.get("window_seconds") != 20.0
+                    or sampling.get("step_seconds") != 10.0):
+                raise ValueError("VB reward requires the audited pre-test embedding collection for its trial protocol")
+            sessions = {s["session_id"]: s for s in sampling["sessions"]}
+            for split, records in protocol["recordings"].items():
+                for rid, record in records.items():
+                    source = sessions.get(rid, {})
+                    if (source.get("decoder_split") != split or source.get("trial_metadata_sha256")
+                            != record["trial_metadata_sha256"]):
+                        raise ValueError(f"Embedding and decoder reward protocol differ for {rid}")
+                    if split == "test":
+                        from src.decoding.vb_protocol import reward_metadata
+                        first = float(reward_metadata(Path(cfg.data_root) / cfg.dataset.dirname / f"{rid}.h5",
+                                                      "test", mode)["starts"][0])
+                        last = source.get("last_embedding_end", float("inf"))
+                        if not first - last >= 20.0 - 1e-7:
+                            raise ValueError(f"Embedding contexts violate the held-out guard for {rid}")
+        return protocol
     raise ValueError(f"Unsupported ZEN dataset protocol: {target}")

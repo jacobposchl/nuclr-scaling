@@ -1,0 +1,11 @@
+{
+  "collections": "artifacts/extraction_runs/vb-pretrain-10m-e5-e50/collections.json",
+  "store": "artifacts",
+  "output": "results/vb_pretrain_10m_full_covariance",
+  "plot_epochs": [5, 10, 20, 30, 40, 50],
+  "sample_sizes": [4, 8, 14, 20, 30, 60, 120, 300, 600],
+  "matched_sizes": [4, 8, 14, 20, 30],
+  "example_sizes": [4, 8, 14],
+  "repeats": 100,
+  "seed": 42
+}

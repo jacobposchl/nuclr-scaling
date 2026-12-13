@@ -1,0 +1,23 @@
+defaults:
+  - train_nuclr_allen_ibl_full
+  - _self_
+
+# Zen VB pretraining train+val animals only; all source-retained brain regions.
+dataset:
+  split_manifest: configs/splits/allen_vb_zen_pretrain.json
+
+num_epochs: 50
+batch_size: 81
+micro_batch_size: 3
+num_workers: 2
+compile_kernels: false
+seed: 42
+
+ckpt:
+  load_from: null
+  resume: false
+  every_n_epochs: 5
+  save_last: true
+
+wandb:
+  name: vb-pretrain-all-regions-10m-50epochs-baseline

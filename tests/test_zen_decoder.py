@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -22,10 +23,26 @@ from src.models.decoders.patched_transformer_v2a import PatchedTransformerV2a
 from src.models.unit_encoders.emb_table import EmbTable
 from src.trainers.zeroshot_base import ZeroshotBehaviorTrainer
 from src.trainers.nuclr_behavior import NuCLRBehaviorTrainer
+from src.trainers.base import Trainer
 from src.utils.stitcher import stitch
 
 
 class ZenDecoderTests(unittest.TestCase):
+    def test_best_checkpoint_can_defer_publication_without_losing_local_model(self):
+        for publish in (None, True, False):
+            with self.subTest(publish=publish), tempfile.TemporaryDirectory() as folder:
+                ckpt = {} if publish is None else {"publish_best": publish}
+                calls = []
+                trainer = SimpleNamespace(rank=0, ckpt_dir=Path(folder), epoch=3, train_step=12,
+                    cfg=OmegaConf.create({"ckpt": ckpt}), to_ckpt={},
+                    logger=SimpleNamespace(run_id="test"),
+                    _publish_retained_checkpoint=lambda *args, **kwargs: calls.append((args, kwargs)))
+                with patch("src.trainers.base.save_ckpt", side_effect=lambda **kw: kw["filepath"]) as save:
+                    Trainer._save_best_checkpoint(trainer)
+                save.assert_called_once()
+                self.assertEqual(trainer.best_ckpt_path, Path(folder) / "best.pt")
+                self.assertEqual(len(calls), int(publish is not False))
+
     def test_evaluation_disables_ema_dropout(self):
         trainer = SimpleNamespace(
             cfg=OmegaConf.create({"model_ema": {"enable": True}}),
@@ -170,6 +187,27 @@ class ZenDecoderTests(unittest.TestCase):
             decoder.zero_grad()
             loss_fn(output, torch.ones_like(output)).backward(retain_graph=True)
             self.assertTrue(all(torch.isfinite(p.grad).all() for p in decoder.parameters() if p.grad is not None))
+
+    def test_reference_binning_and_complete_patches(self):
+        decoder = PatchedTransformerV2a(
+            ctx_duration=.8, bin_size=.02, patch_size=.2,
+            encoder=SimpleNamespace(emb_dim=4), dim_out=1, dim=16, num_heads=2,
+            enc_layers=1, dec_layers=1, lin_dropout=0., rot_tmin=.02)
+        data = SimpleNamespace(units=SimpleNamespace(id=["u"]), spikes=SimpleNamespace(
+            timestamps=np.array([0., .61, .69, .79, .8]), unit_index=np.zeros(5, dtype=int)))
+        bins = collate([decoder.tokenize(data)])["bins"]
+        self.assertEqual(bins.shape, (1, 40))
+        self.assertEqual(int(bins.sum()), 4)
+        self.assertEqual(int(bins[0, 34]), 1)
+        self.assertEqual(int(bins[0, 39]), 1)
+        prediction = decoder(torch.zeros(1, 4), bins, torch.tensor([1]),
+                             torch.tensor([.4]), torch.tensor([1]))
+        self.assertEqual(prediction.shape, (1, 1))
+        self.assertTrue(torch.isfinite(prediction).all())
+        with self.assertRaises(AssertionError):
+            PatchedTransformerV2a(ctx_duration=.7, bin_size=.02, patch_size=.2,
+                encoder=SimpleNamespace(emb_dim=4), dim_out=1, dim=16, num_heads=2,
+                enc_layers=1, dec_layers=1, lin_dropout=0., rot_tmin=.02)
 
     def test_overlapping_predictions_are_averaged(self):
         times, values = stitch(torch.tensor([.5, .2, .5]), torch.tensor([[2.], [4.], [6.]]))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Build and verify shared neuron coordinates inside an existing CPU job step."""
+"""Build and verify shared neuron coordinates on an authorized compute machine."""
 
 import argparse
 import os
@@ -15,8 +15,9 @@ def main():
     parser.add_argument("--artifact-root", type=Path, default=root / "artifacts")
     parser.add_argument("--protocol", type=Path, help="Optional ZEN protocol for reporting retained-neuron coverage")
     parser.add_argument("--result", type=Path, help="Write a small JSON pointer after successful validation")
+    parser.add_argument("--local", action="store_true", help="Use an explicitly authorized local machine")
     args = parser.parse_args()
-    if not os.environ.get("SLURM_JOB_ID") or not os.environ.get("SLURM_STEP_ID"):
+    if not args.local and (not os.environ.get("SLURM_JOB_ID") or not os.environ.get("SLURM_STEP_ID")):
         parser.error("Run inside an existing authorized CPU job step, not on the login node")
     sys.path.insert(0, str(root))
     from src.artifacts.ccf_coordinates import build_coordinates
@@ -25,7 +26,7 @@ def main():
                              protocol_path=args.protocol)
     if args.result:
         args.result.parent.mkdir(parents=True, exist_ok=True)
-        write_json(args.result, {"artifact": str(path), "status": "validated", "job_id": os.environ["SLURM_JOB_ID"]})
+        write_json(args.result, {"artifact": str(path), "status": "validated", "job_id": os.environ.get("SLURM_JOB_ID")})
     print(f"Validated shared CCF coordinates: {path}", flush=True)
 
 
