@@ -116,7 +116,7 @@ def prepare(args, output):
         implementation=implementation_stamp(), gpu=torch.cuda.get_device_name(0),
         job_id=os.environ.get("SLURM_JOB_ID")))
     OmegaConf.save(trainer.cfg, output / "resolved_config.yaml", resolve=True)
-    trainer.logger.wandb_run.finish()
+    trainer.logger.finish()
 
 
 def candidate(args, output):
@@ -177,7 +177,7 @@ def candidate(args, output):
         del stress, cpu_stress, data, item
         torch.cuda.empty_cache()
         # Reinitialize after stress so every timing candidate starts identically.
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
         del trainer, base
         import gc
         gc.collect()
@@ -232,7 +232,7 @@ def candidate(args, output):
         result.update(status="passed", timings=timings, usable_pairs=expected_usable,
                       sampled_pairs=len(fixed),
                       median_pairs_per_second=float(np.median([x["pairs_per_second"] for x in timings])))
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
     except torch.OutOfMemoryError as error:
         result.update(status="out_of_memory", stage=stage, eligible=False, error=str(error))
     except Exception as error:

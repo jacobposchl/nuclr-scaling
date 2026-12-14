@@ -34,7 +34,6 @@ class Trainer(ABC):
         self.to_ckpt = {}
 
         if self.cfg.debug is not None:
-            self.cfg.wandb.mode = "disabled"
             self.cfg.ckpt.enable = False
 
         if self.cfg.debug == "tokenizer":
@@ -116,7 +115,7 @@ class Trainer(ABC):
         self.logger = Logger(
             self.rank, disable_pbar=self.cfg.get("disable_pbar", False)
         )
-        self.logger.init_wandb(self.cfg.wandb, upload_code=self.cfg.get("wandb_upload_code", True))
+        self.logger.init_wandb(self.cfg)
         self.logger.info(f"Run ID: {self.logger.run_id}")
         if self.cfg.wandb.mode != "online":
             self.logger.warn(f"W&B mode: {self.cfg.wandb.mode}")
@@ -154,8 +153,6 @@ class Trainer(ABC):
         else:
             diff_path = self.ckpt_dir / "diff.patch"
             diff_path.write_bytes(diff)
-            if self.cfg.get("wandb_upload_code", True):
-                self.logger.wandb_run.log_artifact(diff_path)
             (self.ckpt_dir / "commit_id.txt").write_text(commit_id)
 
         # Tell user what will be checkpointed
@@ -243,7 +240,7 @@ class Trainer(ABC):
             "config": config,
             "wandb": {"entity": getattr(run, "entity", None),
                       "project": getattr(run, "project", None),
-                      "run_id": self.logger.run_id, "url": getattr(run, "url", None)},
+                      "run_id": getattr(run, "id", None), "url": getattr(run, "url", None)},
         }
         embedding = getattr(getattr(self, "unit_encoder", None), "provenance", None)
         parents = []
@@ -261,7 +258,7 @@ class Trainer(ABC):
         provenance["code"] = {path.name: file_digest(path) for path in files if path.is_file()}
         artifact_id = store.publish_checkpoint(
             path, provenance, label=f"{model} {self.logger.run_id} epoch {self.epoch + 1} ({role})",
-            remove_source=remove_source, wandb_run=run, provenance_files=files)
+            remove_source=remove_source, provenance_files=files)
         payload = store.checkpoint_path(artifact_id, verify=False)
         records_path = self.ckpt_dir / "checkpoint_artifacts.json"
         import json
@@ -309,7 +306,6 @@ class Trainer(ABC):
                         {"checkpoint_role": "input_snapshot", "source_path": str(ckpt_path),
                          "provenance_status": "unregistered_training_input"},
                         label=f"Input checkpoint snapshot: {ckpt_path.name}",
-                        wandb_run=self.logger.wandb_run,
                     )
                 else:
                     # Legacy registrations may still reference mutable external
@@ -322,9 +318,6 @@ class Trainer(ABC):
                     "mode": "model_only" if self.cfg.ckpt.get("model_only", False)
                             else "resume" if self.cfg.ckpt.resume else "initialize",
                 }
-                if self.logger.wandb_run is not None:
-                    from src.artifacts.tracking import consume_artifact
-                    consume_artifact(store, "checkpoints", artifact_id, self.logger.wandb_run)
             except Exception as error:
                 if not self.is_distributed:
                     raise

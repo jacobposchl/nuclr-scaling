@@ -26,7 +26,6 @@ def main():
     args = parser.parse_args()
     if not args.local and (not os.environ.get("SLURM_JOB_ID") or not os.environ.get("SLURM_STEP_ID")):
         parser.error("Requires an authorized compute step or --local")
-    os.environ["WANDB_MODE"] = "disabled"
     root, baseline = args.root.resolve(), args.baseline.resolve()
     root.mkdir(parents=True, exist_ok=True)
     with (root / "run.lock").open("a") as lock:
@@ -78,7 +77,7 @@ def main():
                 f"ccf.artifact_id={args.ccf_artifact}", "seed=42", "batch_size=128", "micro_batch_size=null",
                 "num_workers=25", "persistent_workers=true", "zen_reference_behavior=true",
                 "dataset.reward_protocol=change_aligned", "dataset.context_window=0.8", "disable_pbar=true",
-                "progress_every_n_batches=10", "wandb.mode=disabled",
+                "progress_every_n_batches=10",
                 f"wandb.name=zen-vb-reward-e{encoder_epoch}-ccf-seed42-reference",
                 "ckpt.every_n_epochs=null", "ckpt.publish_best=false"]
             with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):

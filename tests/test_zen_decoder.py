@@ -63,7 +63,7 @@ class ZenDecoderTests(unittest.TestCase):
                 epoch=1, result_dir=Path(folder), val_loader="val", test_loader="test",
                 set_model_mode=lambda mode: calls.append(mode),
                 inference_epoch=lambda loader, split: (.5, {split: .5}), push_logs=lambda: None,
-                logger=SimpleNamespace(wandb_run=SimpleNamespace(finish=lambda: None)))
+                logger=SimpleNamespace(finish=lambda: None))
             result = ZeroshotBehaviorTrainer.train(trainer)
             self.assertEqual(result["epoch"], 1)
             self.assertEqual(calls, ["eval"])
@@ -93,7 +93,7 @@ class ZenDecoderTests(unittest.TestCase):
                                       "val": {"first": False, "every_n_epochs": 1}}),
                 epoch=0, rank=0, result_dir=Path(folder), _early_stopping_dict={},
                 logger=SimpleNamespace(info=lambda x: None,
-                    wandb_run=SimpleNamespace(finish=lambda: calls.append("finish"))),
+                    finish=lambda: calls.append("finish")),
                 train_epoch=lambda: calls.append("train"),
                 val_epoch=lambda: calls.append("eval"),
                 _save_checkpoint=lambda: calls.append("checkpoint"),

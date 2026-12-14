@@ -95,12 +95,11 @@ def benchmark(cfg, output, report):
     trainer = instantiate(cfg.trainer, cfg=cfg)
     report['setup_seconds'] = time.monotonic()-setup_start
     report['encoder_parameters'] = sum(p.numel() for p in trainer.model.parameters())
-    report['run_url'] = trainer.logger.wandb_run.url
     assert trainer.optimizer_steps_per_epoch == report['optimizer_steps_per_epoch']
     assert not trainer.doing_eval and not hasattr(trainer, 'eval_loader')
     allowed_units = set(trainer.train_dataset.get_unit_ids())
     report['epochs'] = []
-    with tracked_execution(ArtifactStore(cfg.artifact_root), 'pretraining',
+    with tracked_execution(ArtifactStore(cfg.artifact_root), 'validation',
                            {'purpose': 'vc_inductive_validation', 'target_steps': 50000}):
         for epoch in range(2):
             trainer.epoch = epoch
@@ -221,11 +220,6 @@ def benchmark(cfg, output, report):
         trainer.optimizer.zero_grad(set_to_none=True)
         print('POPULATION_STRESS '+json.dumps(report['population_stress']), flush=True)
         OmegaConf.save(trainer.cfg, output/'resumed_config.yaml', resolve=True)
-        trainer.logger.wandb_run.summary.update({
-            'validation/passed': True, 'validation/steps_per_epoch': warm['optimizer_steps'],
-            'validation/target_epochs': cfg.num_epochs,
-            'validation/projected_minutes': report['minutes_for_rounded_run']})
-    trainer.logger.wandb_run.finish()
 
 
 def main():
@@ -244,7 +238,7 @@ def main():
     from omegaconf import OmegaConf
     from scripts.run_allen_pretraining import freeze_data_inputs
     from src.artifacts.store import ArtifactStore, file_digest, implementation_stamp, write_json
-    from src.artifacts.tracking import tracked_execution, read_receipt
+    from src.artifacts.tracking import tracked_execution
     assert torch.cuda.device_count() == 1
     torch.cuda.set_device(0)
     with initialize_config_dir(config_dir=str(ROOT/'configs'), version_base='1.2'):
@@ -252,15 +246,12 @@ def main():
     cfg.output_dir = str(output)
     cfg.artifact_root = str(ROOT/'artifacts')
     cfg.ckpt.dir = str(output/'checkpoints')
-    cfg.wandb.dir = str(output/'wandb')
+    cfg.wandb.mode = 'disabled'
     cfg.wandb.name = 'validation-vc-pretrain42-inductive-50k'
     cfg.wandb.job_type = 'validation'
     cfg.wandb.tags.append('validation')
     OmegaConf.update(cfg, 'purpose', 'validation_only', force_add=True)
     OmegaConf.update(cfg, 'disable_pbar', True, force_add=True)
-    # source.tar.gz below freezes code explicitly; avoid W&B walking archived
-    # outputs and the virtual environment twice during trainer setup/resume.
-    OmegaConf.update(cfg, 'wandb_upload_code', False, force_add=True)
     freeze_data_inputs(cfg, output)
     report = dict(command=sys.argv, host=socket.gethostname(), job_id=os.environ['SLURM_JOB_ID'],
                   gpu=torch.cuda.get_device_name(0), batch_size=cfg.batch_size,
@@ -294,7 +285,7 @@ def main():
                   report_sha256=file_digest(product/'report.json'), source_sha256=file_digest(product/'source.tar.gz'))
     aid = store.publish_directory(product, 'analyses', recipe, label='VC inductive pretraining validation')
     result = dict(computation_status='completed', artifact_id=aid, report=str(store.path('analyses',aid)/'report.json'),
-                  wandb=read_receipt(store,'analyses',aid))
+                  tracking_status='disabled')
     write_json(output/'result.json', result)
     print(json.dumps(result), flush=True)
     print(json.dumps({k:v for k,v in report.items() if k not in ['inventory','windows_by_session','implementation','epochs']}), flush=True)

@@ -5,7 +5,7 @@ import json
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from omegaconf import OmegaConf
 import torch
@@ -45,22 +45,24 @@ class TrainingLifecycleTests(unittest.TestCase):
                 self.assertEqual(json.loads((saved_cache / f"{session}.json").read_text()),
                                  {"session_id": session})
 
-    def test_logging_preserves_shell_expressions_in_git_diff(self):
+    def test_logging_keeps_git_diff_local(self):
         cfg = OmegaConf.create({"seed": 42})
         diff = '+python_bin=${NUCLR_PYTHON:-$project_root/.venv/bin/python}\n'
-        with patch("src.utils.logger.git.Repo") as repository, patch("src.utils.logger.wandb.config") as logged:
+        logged = Mock()
+        with patch("src.utils.logger.git.Repo") as repository:
             repository.return_value.head.commit.hexsha = "example-commit"
             repository.return_value.git.diff.return_value = diff
-            Logger.save_config(SimpleNamespace(dummy=False), cfg)
+            Logger.save_config(SimpleNamespace(dummy=False, wandb_run=SimpleNamespace(config=logged)), cfg)
         logged.update.assert_called_once_with(
-            {"seed": 42, "git": {"commit_id": "example-commit", "diff": diff}},
+            {"seed": 42, "git": {"commit_id": "example-commit"}},
             allow_val_change=True,
         )
 
     def test_logging_without_git_metadata(self):
         cfg = OmegaConf.create({"seed": 42})
-        with patch("src.utils.logger.git.Repo", side_effect=RuntimeError("no repository")), patch("src.utils.logger.wandb.config") as logged:
-            Logger.save_config(SimpleNamespace(dummy=False), cfg)
+        logged = Mock()
+        with patch("src.utils.logger.git.Repo", side_effect=RuntimeError("no repository")):
+            Logger.save_config(SimpleNamespace(dummy=False, wandb_run=SimpleNamespace(config=logged)), cfg)
         logged.update.assert_called_once_with({"seed": 42}, allow_val_change=True)
 
     def test_checkpoint_cadence_uses_completed_epochs(self):

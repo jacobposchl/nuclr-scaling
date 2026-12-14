@@ -20,7 +20,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score, recall_score, roc_auc_score
 
 from src.artifacts.store import ArtifactStore, file_digest, implementation_stamp, write_json
-from src.artifacts.tracking import read_receipt, tracked_execution
+from src.artifacts.tracking import tracked_execution
 
 EMBEDDINGS = 'a2b18d7c39d595dbb94ba86cb1c478e1089234f9766775efc6fdbc1717c94358'
 REFERENCE = '42b135974cafc7a7407361c3e0822727d931472169b263c2234ed00999e750ce'
@@ -418,9 +418,9 @@ def run(args):
         uncertainty='2000 paired animal-cluster bootstrap resamples stratified by cell type, seed42; fixed heads',
         implementation=implementation_stamp(), runner_sha256=file_digest(__file__))
     with tracked_execution(store, 'vb_information_retention', recipe,
-            name='VB E5–E30 · plain readouts, geometry and direction removal', group='vb-information-20261208') as tracking:
+            name='VB E5–E30 · plain readouts, geometry and direction removal', group='vb-information-20261208'):
         validation=validate_math()
-        write_json(args.work/'status.json',dict(state='running',run_url=tracking.url if tracking else None))
+        write_json(args.work/'status.json',dict(state='running'))
         with store.build('analyses', recipe, 'VB-only plain probes: retention, geometry, and E30 direction removal',
                 [dict(kind='analyses',id=EMBEDDINGS),dict(kind='analyses',id=REFERENCE)]) as (stage,aid):
             if stage is not None:
@@ -447,19 +447,10 @@ def run(args):
                     resources={key:os.environ.get(key) for key in ('SLURM_JOB_ID','SLURM_STEP_ID','SLURM_CPUS_PER_TASK','OMP_NUM_THREADS')}))
                 print('COMPUTATION COMPLETE; publishing immutable product',flush=True)
         store.read('analyses',aid,verify=True)
-        media=dict(state='not_logged')
-        if tracking is not None and not tracking.disabled:
-            try:
-                import wandb
-                tracking.log({name:wandb.Image(str(store.path('analyses',aid)/(name+'.png')))
-                              for name in ('01_retention_and_readout','02_cell_type_geometry','03_e30_direction_removal')})
-                media=dict(state='logged')
-            except Exception as exc:
-                media=dict(state='failed',error=str(exc))
         result=dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),
-                    run_url=tracking.url if tracking else None,media=media,synchronization=read_receipt(store,'analyses',aid))
+                    tracking_status='disabled')
         write_json(args.work/'status.json',result)
-        print(json.dumps({k:v for k,v in result.items() if k!='synchronization'}),flush=True)
+        print(json.dumps(result),flush=True)
 
 
 def main():

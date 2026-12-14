@@ -69,8 +69,6 @@ def candidate(output, batch_size):
         gc.collect()
         torch.cuda.empty_cache()
         # Fresh initialization and seed for the actual diagnostic epoch.
-        import wandb
-        wandb.finish()
         trainer = instantiate(cfg.trainer, cfg=cfg)
         losses = []
         samples = 0
@@ -97,7 +95,7 @@ def candidate(output, batch_size):
                       epoch_peak_gib=torch.cuda.max_memory_allocated()/2**30,
                       mean_loss=float(np.mean(losses)), worst_case_headroom=headroom,
                       eligible=headroom >= 0.15)
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
     except torch.OutOfMemoryError as error:
         result.update(status="out_of_memory", eligible=False, error=str(error))
     except Exception as error:

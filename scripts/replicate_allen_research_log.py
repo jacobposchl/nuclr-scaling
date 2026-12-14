@@ -28,7 +28,7 @@ from scripts.decode_allen_inductive_logistic import annotate, atomic_json, now, 
 from scripts.analyze_vb_information_retention import geometry, validate_math
 from scripts.decode_pretrain_eval_regions import bootstrap_draws
 from src.artifacts.store import ArtifactStore, digest, file_digest, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 BASE = '0873c86dc276657711239c1b10d00f5f53f699eac5b4ad46f6a09c892f36b9db'
 PARAMS = dict(C=1.,class_weight=None,solver='newton-cg',max_iter=1000,tol=1e-4)
@@ -297,8 +297,8 @@ def run_within(work,workers):
                 removal='10 final-checkpoint refit/project rounds; remove full class-contrast span, 1 dimension binary and up to K-1 multiclass',
                 validation='all primary fitting on pretrain; held-out eval animals never select models or thresholds',
                 source_sha256=file_digest(__file__),source_manifest_sha256=file_digest(work/'source-manifest.json'))
-    with tracked_execution(store,'research_log_replication',recipe,name='Allen 50k · frozen probes and information retention',group='research-log-50k-20261209') as run:
-        atomic_json(work/'within-status.json',dict(state='running',run_url=run.url if run else None))
+    with tracked_execution(store,'research_log_replication',recipe,name='Allen 50k · frozen probes and information retention',group='research-log-50k-20261209'):
+        atomic_json(work/'within-status.json',dict(state='running'))
         validation=validate_math();records=[];within=[];between=[];matched=[]
         with ProcessPoolExecutor(workers,mp_context=mp.get_context('spawn')) as pool:
             futures=[pool.submit(epoch_task,(str(work),entry)) for entry in entries]
@@ -326,11 +326,7 @@ def run_within(work,workers):
                 shutil.copytree(work/'within',stage,dirs_exist_ok=True);shutil.copy2(__file__,stage/'runner.py');shutil.copy2(work/'research-log-source.json',stage/'research-log-source.json')
                 preserve_provenance(work,stage)
         store.read('analyses',aid,verify=True)
-        if run:
-            import wandb
-            for stem in ['retention_balanced_accuracy','retention_per_class_recall','retention_macro_f1','cell_type_geometry','direction_removal','readout_direction_similarity']:
-                run.log({stem:wandb.Image(str(store.path('analyses',aid)/(stem+'.png')))})
-        atomic_json(work/'within-status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),run_url=run.url if run else None,synchronization=read_receipt(store,'analyses',aid)))
+        atomic_json(work/'within-status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),tracking_status='disabled'))
 
 
 if __name__=='__main__':

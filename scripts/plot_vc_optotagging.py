@@ -41,7 +41,7 @@ def main():
     from matplotlib.backends.backend_pdf import PdfPages
     from matplotlib.patches import Rectangle
     from src.artifacts.store import ArtifactStore, file_digest, write_json
-    from src.artifacts.tracking import tracked_execution, read_receipt
+    from src.artifacts.tracking import tracked_execution
 
     plt.rcParams.update({'font.size': 10, 'axes.titlesize': 12, 'axes.labelsize': 10,
                          'figure.dpi': 110, 'savefig.dpi': 170, 'pdf.fonttype': 42,
@@ -78,7 +78,7 @@ def main():
                      command=sys.argv, python=sys.version, numpy=np.__version__, pandas=pd.__version__,
                      matplotlib=matplotlib.__version__, git_head=subprocess.check_output(
                          ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip())
-    write_json(work / 'status.json', dict(computation_status='running', tracking_status='pending'))
+    write_json(work / 'status.json', dict(computation_status='running', tracking_status='disabled'))
     try:
         with tracked_execution(store, 'analysis', config, name='VC tagging diagnostic figures', group='allen_vc_optotagging_v1'):
             labels = pd.read_csv(source / 'labels.csv', dtype={key: str for key in ['session_id', 'subject_id', 'unit_id']})
@@ -393,9 +393,8 @@ def main():
             write_json(product / 'execution.json',execution)
             recipe = dict(**config,files={str(p.relative_to(product)):file_digest(p) for p in sorted(product.rglob('*')) if p.is_file()})
             aid = store.publish_directory(product,'analyses',recipe,label='VC tagging diagnostic figures',parents=[{'kind':'analyses','id':args.artifact_id}])
-            receipt = read_receipt(store,'analyses',aid)
             result = dict(computation_status='completed',artifact_id=aid,artifact_path=str(store.path('analyses',aid)),
-                          tracking_status=receipt['state'] if receipt else 'not_registered',wandb_url=receipt.get('url') if receipt else None)
+                          tracking_status='disabled')
             write_json(work / 'status.json',result)
             print(json.dumps(result),flush=True)
             print(json.dumps(report),flush=True)

@@ -26,7 +26,7 @@ from threadpoolctl import threadpool_limits, threadpool_info
 from scripts.compare_e10_visual_regions import read_dataset
 from scripts.decode_pretrain_eval_regions import bootstrap_draws, write_csv
 from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 from src.datasets.allen_vc_optotagging import join_vc_labels
 
 DATASETS = {'VB': 'allen_visual_behavior', 'VC': 'allen_visual_coding'}
@@ -259,9 +259,8 @@ def main():
     write_json(work/'metadata'/'reference.json',references)
     parents=[dict(kind='collections',id=e['collection_id']) for e in entries]+[dict(kind='analyses',id=LABEL_ID)]
     records=[]
-    with tracked_execution(store,'inductive_decoding',recipe,name='VB + VC 50k · plain logistic · all epochs',group='allen-inductive-50k-20261209') as run:
-        url=run.url if run else None
-        atomic_json(work/'status.json',dict(state='running',job=environment['job'],run_url=url,started_at=now()))
+    with tracked_execution(store,'inductive_decoding',recipe,name='VB + VC 50k · plain logistic · all epochs',group='allen-inductive-50k-20261209'):
+        atomic_json(work/'status.json',dict(state='running',job=environment['job'],started_at=now()))
         # Interleave datasets so both trajectories advance during every worker wave.
         entries=sorted(entries,key=lambda e:(e['epoch'],e['dataset']))
         with ProcessPoolExecutor(args.workers,mp_context=mp.get_context('spawn')) as pool:
@@ -269,7 +268,6 @@ def main():
             for future in as_completed(futures):
                 result=future.result();records.extend(result)
                 atomic_json(work/'progress.json',dict(completed_checkpoints=len(records)//2,total_checkpoints=66,completed_fits=len(records),total_fits=132,updated_at=now()))
-                if run: run.log({'completed_checkpoints':len(records)//2,'completed_fits':len(records)})
         if len(records)!=132 or len({(r['dataset'],r['epoch'],r['task']) for r in records})!=132:
             raise ValueError('Incomplete results')
         records.sort(key=lambda r:(r['dataset'],r['task'],r['epoch']))
@@ -282,7 +280,7 @@ def main():
                         full_collection_hdf5_bytes_rehashed=False,prior_full_extraction_validation='allen-inductive-50k-all-checkpoints-20261209',
                         inputs_never_modified=True)
         write_json(work/'completed'/'validation.json',validation)
-        atomic_json(work/'status.json',dict(state='publishing',computation='completed',job=environment['job'],run_url=url))
+        atomic_json(work/'status.json',dict(state='publishing',computation='completed',job=environment['job']))
         with store.build('analyses',recipe,label='VB and VC: all-epoch within-dataset plain logistic decoding',parents=parents) as (stage,aid):
             if stage is not None:
                 shutil.copytree(work/'completed',stage,dirs_exist_ok=True)
@@ -292,17 +290,8 @@ def main():
                     shutil.copy2(work/name,stage/name)
         output=store.path('analyses',aid)
         store.read('analyses',aid,verify=True)
-        if run:
-            try:
-                import wandb
-                columns=list(records[0])
-                run.log({'metrics':wandb.Table(columns=columns,data=[[r[k] for k in columns] for r in records]),
-                         'balanced_accuracy_trajectories':wandb.Image(str(output/'trajectories_balanced_accuracy.png'))})
-                run.summary.update({'fits':132,'checkpoints':66,'artifact_id':aid,'all_converged':True})
-            except Exception as exc:
-                write_json(work/'media-error.json',dict(error=repr(exc)))
         atomic_json(work/'status.json',dict(state='completed',job=environment['job'],artifact_id=aid,output=str(output),
-                    run_url=url,completed_at=now(),validation=validation,synchronization=read_receipt(store,'analyses',aid)))
+                    completed_at=now(),validation=validation,tracking_status='disabled'))
         print('COMPLETED',output,flush=True)
 
 

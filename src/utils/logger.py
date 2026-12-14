@@ -3,17 +3,17 @@
 # Adapted from code by: Vinam Arora, Divyansh Lachi
 # --------------------------------------------------
 
-import sys
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable
+from uuid import uuid4
 
 import git
 import torch.distributed as dist
 from omegaconf import DictConfig, OmegaConf
 from tqdm import tqdm
-from wandb.sdk.wandb_run import Run
 
-import wandb
+from src.training_tracking import scalar_metrics, start_training_run
 from src.utils.util import get_cli_logger
 
 EPOCH_PBAR_FMT = "{l_bar}{bar}| Epoch {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}{postfix}]"
@@ -34,15 +34,15 @@ class Logger:
 
     _pbar = None
     _epoch_pbar = None
-    log_to_pbar = {}
-    log_to_wandb = {}
     dummy: bool = False
-    wandb_run: Run | None = None
-    run_id: str = None
     pbar_prefix: str = ""
 
     def __init__(self, rank: int, disable_pbar: bool = False):
         self.rank = rank
+        self.wandb_run = None
+        self.run_id = None
+        self.log_to_pbar = {}
+        self.log_to_wandb = {}
         self.dummy = rank != 0
         self.disable_pbar = disable_pbar
 
@@ -53,37 +53,38 @@ class Logger:
         )
 
     @skip_if_dummy
-    def init_wandb(self, cfg: DictConfig, upload_code: bool = True):
-        self.upload_code = upload_code
-        Path(cfg.dir).mkdir(exist_ok=True, parents=True)
-        wandb.init(**cfg)  # type: ignore
-        wandb.define_metric("train/step")
-        wandb.define_metric("*", step_metric="train/step")
-        assert wandb.run is not None
-        self.wandb_run = wandb.run
-        if upload_code:
-            self.wandb_run.log_code(root=".", include_fn=wandb_code_include_fn)
-        self.run_id = self.wandb_run.id
+    def init_wandb(self, cfg: DictConfig):
+        self.wandb_run = start_training_run(cfg)
+        # Checkpoint and result directories need an ID even without the SDK.
+        self.run_id = self.wandb_run.id if self.wandb_run is not None else uuid4().hex[:12]
+        self.figure_dir = Path(cfg.output_dir) / "figures" / self.run_id
 
     @skip_if_dummy
     def save_config(self, cfg: DictConfig):
+        if self.wandb_run is None:
+            return
         config = OmegaConf.to_container(cfg, resolve=True)
-        # Get git info
+        # Full provenance, including a dirty-tree patch, stays on the host.
+        config.pop("git", None)
+        config.pop("wandb_upload_code", None)
+        config.pop("wandb", None)
         try:
             repo = git.Repo(search_parent_directories=True)
-            commit_id = repo.head.commit.hexsha
-            diff = repo.git.diff()
-
-            # Add git info to config
-            config["git"] = {"commit_id": commit_id}
-            if diff and getattr(self, "upload_code", True):
-                config["git"]["diff"] = diff
+            config["git"] = {"commit_id": repo.head.commit.hexsha}
         except Exception:
-            # If git info can't be retrieved, continue without it
+            # A copied source tree can lack Git metadata.
             pass
+        self.wandb_run.config.update(config, allow_val_change=True)
 
-        # Git diffs can contain literal shell ${...}; do not parse them as config.
-        wandb.config.update(config, allow_val_change=True)
+    @skip_if_dummy
+    def save_figure(self, name, figure, step):
+        self.figure_dir.mkdir(exist_ok=True, parents=True)
+        stem = re.sub(r"[^a-zA-Z0-9_.-]+", "_", name)
+        figure.savefig(self.figure_dir / f"{step:08d}_{stem}.png")
+
+    def finish(self):
+        if self.wandb_run is not None:
+            self.wandb_run.finish()
 
     def info(self, msg, all_ranks=False):
         if all_ranks or not self.dummy:
@@ -102,10 +103,10 @@ class Logger:
         self._push_wandb()
 
     def _push_wandb(self):
-        if self.wandb_run is None:
-            return
-
-        self.wandb_run.log(self.log_to_wandb)
+        if self.wandb_run is not None:
+            metrics = scalar_metrics(self.log_to_wandb)
+            if metrics:
+                self.wandb_run.log(metrics)
         self.log_to_wandb = {}
 
     def _push_pbar(self):
@@ -172,39 +173,6 @@ def _pbar_value_format(value):
         return f"{value:.3f}"
 
     return str(value)
-
-
-def wandb_code_include_fn(path: str):
-    _path = Path(path)
-    # Execution snapshots and retained outputs have their own artifact records.
-    # Walking them into every live training code snapshot duplicates history.
-    if any(part in {"artifacts", "runs", "figures", ".git", ".validation-deps", ".uv-cache"}
-           for part in _path.parts):
-        return False
-    if sys.prefix in str(_path):
-        # Ignore any paths containing the Python path (virtual env)
-        return False
-    if "venv" in str(_path):
-        return False
-    if "logs/" in str(_path):
-        return False
-    if "wandb/" in str(_path):
-        return False
-    if "notebooks/" in str(_path):
-        return False
-    if "results" in str(_path):
-        return False
-    if "outputs" in str(_path):
-        return False
-    if "torch_brain/" in str(_path):
-        return False
-    if _path.suffix == ".py":
-        return True
-    if _path.name == "pyproject.toml":
-        return True
-    if _path.name == "setup.sh":
-        return True
-    return False
 
 
 def log_on_rank_zero(msg: str):

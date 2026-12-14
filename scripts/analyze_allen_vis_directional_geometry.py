@@ -18,7 +18,6 @@ def main():
         parser.error('Workers must fit within available CPUs')
     for variable in ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS']:
         os.environ[variable] = '1'
-    os.environ['WANDB_MODE'] = 'offline'
     from src.artifacts.allen_vis_directional_geometry import run
     print('VERIFIED RESULT', run(args.store, args.source, args.workers), flush=True)
 

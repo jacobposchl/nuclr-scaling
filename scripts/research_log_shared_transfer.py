@@ -22,7 +22,7 @@ from scripts.analyze_vc_pair_features import spectrum
 from scripts.plot_rate_removal_summary import sequential_removal
 from scripts.residualize_joint_vc_embeddings import ridge_path
 from src.artifacts.store import ArtifactStore,digest,file_digest,write_json
-from src.artifacts.tracking import tracked_execution,read_receipt
+from src.artifacts.tracking import tracked_execution
 
 
 def dataset_task(args):
@@ -176,8 +176,8 @@ def main(args):
                 rate_removal='raw Hz primary, log1p sensitivity; orthogonal OLS removal, stop training R2<=.01',
                 adaptation='New VB-only and VC-only final encoders replace historical VB-only/IBL-only pair; each target has one in-domain and one out-of-domain encoder',
                 source_sha256=file_digest(__file__),log_source_sha256=file_digest(work/'research-log-source.json'),source_manifest_sha256=file_digest(work/'source-manifest.json'))
-    with tracked_execution(store,'research_log_replication',recipe,name='Allen 50k · shared/residual and transfer',group='research-log-50k-20261209') as run:
-        write_json(work/'shared-status.json',dict(state='running',run_url=run.url if run else None))
+    with tracked_execution(store,'research_log_replication',recipe,name='Allen 50k · shared/residual and transfer',group='research-log-50k-20261209'):
+        write_json(work/'shared-status.json',dict(state='running'))
         with ProcessPoolExecutor(2,mp_context=mp.get_context('spawn')) as pool: results=list(pool.map(dataset_task,[(str(work),s) for s in ['VB','VC']]))
         render(work,results)
         for name in ['biological','continuous','dimensionality','pca','rate','precision']: table(work/'shared'/(name+'.csv'),[row for r in results for row in r[name]])
@@ -189,11 +189,7 @@ def main(args):
                 shutil.copytree(work/'statistics',stage/'statistics');shutil.copy2(work/'research-log-source.json',stage/'research-log-source.json')
                 preserve_provenance(work,stage)
         store.read('analyses',aid,verify=True)
-        if run:
-            import wandb
-            for stem in ['components_balanced_accuracy','components_macro_f1','component_dimensionality','spike_statistics','shared_rate_removal']:
-                run.log({stem:wandb.Image(str(store.path('analyses',aid)/(stem+'.png')))})
-        write_json(work/'shared-status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),run_url=run.url if run else None,synchronization=read_receipt(store,'analyses',aid)))
+        write_json(work/'shared-status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),tracking_status='disabled'))
 
 
 if __name__=='__main__':

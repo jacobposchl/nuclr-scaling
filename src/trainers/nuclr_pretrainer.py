@@ -150,6 +150,9 @@ class NuCLRPreTrainer(Trainer):
                 eval_embs=eval_embs,
                 eval_uids=eval_uids,
             )
+            for key in list(metrics):
+                if key.endswith("/cm"):
+                    self.logger.save_figure(key, metrics.pop(key), self.train_step)
             self.logger.log_dict(metrics)
             self.push_logs()
 

@@ -72,7 +72,7 @@ def main():
     import h5py
     import numpy as np
     from src.artifacts.store import ArtifactStore, file_digest, write_json
-    from src.artifacts.tracking import tracked_execution, read_receipt
+    from src.artifacts.tracking import tracked_execution
     from src.datasets.allen_vc_optotagging import (
         load_protocol, load_inventory, write_csv, coverage,
     )
@@ -116,7 +116,7 @@ def main():
                      job_id=os.environ['SLURM_JOB_ID'], step_id=os.environ['SLURM_STEP_ID'],
                      git_head=subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip())
     (product / 'working_tree_status.txt').write_text(subprocess.check_output(['git', '-C', str(root), 'status', '--short'], text=True))
-    write_json(work / 'status.json', {'computation_status': 'running', 'tracking_status': 'pending'})
+    write_json(work / 'status.json', {'computation_status': 'running', 'tracking_status': 'disabled'})
     try:
         with tracked_execution(store, 'analysis', resolved, name='VC optotagging ' + args.purpose,
                                group=config['protocol']):
@@ -160,10 +160,8 @@ def main():
             recipe = dict(operation=config['protocol'], purpose=args.purpose, resolved=resolved,
                           files={str(p.relative_to(product)): file_digest(p) for p in sorted(product.rglob('*')) if p.is_file()})
             aid = store.publish_directory(product, 'analyses', recipe, label='VC optotagging ' + args.purpose)
-            receipt = read_receipt(store, 'analyses', aid)
             result = dict(computation_status='completed', artifact_id=aid, artifact_path=str(store.path('analyses', aid)),
-                          tracking_status=receipt['state'] if receipt else 'not_registered',
-                          wandb_url=receipt.get('url') if receipt else None, summary=summary)
+                          tracking_status='disabled', summary=summary)
             write_json(work / 'status.json', result)
             print(json.dumps({k: v for k, v in result.items() if k != 'summary'}), flush=True)
     except BaseException as exc:

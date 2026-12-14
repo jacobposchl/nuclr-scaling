@@ -265,7 +265,7 @@ also supports seeds 43 and 44; this port defaults to one seed. Checkpoint
 selection uses mean validation balanced accuracy. Test scores are averaged
 across recordings. The existing deterministic EMA evaluation, checkpoint
 resumption and local per-recording metrics are preserved. W&B defaults online
-for full runs, with code/diff uploads disabled in the VB configuration.
+for full training runs. Code, Git diffs, plots and decoder outputs stay local.
 
 ### Validation after extraction
 
@@ -605,7 +605,8 @@ Within its working directory, each execution saves:
   durable locations through `artifacts/catalog/checkpoints.json`.
 
 Completed decoder results publish into `artifacts/analyses/` with their exact
-input collection. W&B records decoder training and evaluation in `pretraining`.
+input collection. [W&B](WANDB_WORKFLOW.md) records scalar metrics during
+training, including validation and test scores. Standalone evaluation is local.
 The `results/` name above is internal to a working execution, not a repository
 output directory.
 

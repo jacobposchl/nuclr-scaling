@@ -1,11 +1,6 @@
-"""Publish/update W&B migration reports; requires wandb-workspaces.
+"""Reconstruct migration report text locally from the historical ledger."""
 
-Run after upload_wandb_migration.py. No training, payload loading, or plotting.
-Default writes the report text locally; --publish updates the saved report URLs.
-"""
 import argparse
-from datetime import datetime, timezone
-import os
 
 from upload_wandb_migration import BASE, read, write
 
@@ -102,50 +97,11 @@ def documents(data, ledger):
 
 def main():
     parser = argparse.ArgumentParser(__doc__)
-    parser.add_argument("--publish", action="store_true")
-    args = parser.parse_args()
+    parser.parse_args()
     data, ledger = read(BASE / "inventory.json"), read(BASE / "upload_ledger.json")
     docs = documents(data, ledger)
     write(BASE / "report_content.json", docs)
-    if not args.publish:
-        print(str(BASE / "report_content.json"))
-        return
-    os.environ["WANDB_BASE_URL"] = "https://api.wandb.ai"
-    for key, name in (("WANDB_CACHE_DIR", "cache"), ("WANDB_CONFIG_DIR", "config"), ("WANDB_DATA_DIR", "data")):
-        os.environ.setdefault(key, "/tmp/nuclr-wandb-" + name)
-    import wandb_workspaces.reports.v2 as wr
-    saved_path = BASE / "reports.json"
-    saved = read(saved_path) if saved_path.exists() else {}
-    entity, project = data["target"]["entity"], data["target"]["project"]
-    for key, title in [("overview", "NuCLR scaling: runs, analyses and migration"),
-                       ("ccf_reward", "ZEN reward decoding: IBL E10 with and without CCF")]:
-        report = wr.Report.from_url(saved[key]["url"]) if key in saved else wr.Report(entity=entity, project=project, title=title)
-        report.title = title
-        report.description = "Historical results and provenance from the nuclr-scaling project."
-        report.blocks = [wr.MarkdownBlock(text=docs[key])]
-        if key == "overview":
-            runset = wr.Runset(entity=entity, project=project, name="NuCLR pretraining",
-                filters="JobType == 'nuclr_pretrain'", visible_columns=["summary:completed_epochs", "summary:optimizer_steps",
-                    "summary:checkpoint_epochs", "summary:embedding_epochs", "summary:migration/recorded_state"])
-            panels = [wr.LinePlot(title="Saved epoch loss", x="training_epoch", y=["epoch/mean_loss"], aggregate=False),
-                      wr.LinePlot(title="Saved step loss", x="optimizer_step", y=["train/loss"], aggregate=False)]
-        else:
-            runset = wr.Runset(entity=entity, project=project, name="IBL E10 CCF comparison",
-                filters="ID in ['xxq1w39m', 'af2xrc4m']", visible_columns=["config:ccf_enabled.value",
-                    "summary:selected/best_epoch_1based", "summary:selected/test/avg_binary_bacc", "summary:selected/test/avg_auroc"])
-            panels = [wr.LinePlot(title="Validation balanced accuracy", x="Step", y=["val/avg_binary_bacc"], aggregate=False),
-                      wr.LinePlot(title="Test AUROC", x="Step", y=["test/avg_auroc"], aggregate=False),
-                      wr.BarPlot(title="Test balanced accuracy at selected checkpoint", metrics=[wr.SummaryMetric("selected/test/avg_binary_bacc")], aggregate=False)]
-        report.blocks.append(wr.PanelGrid(runsets=[runset], panels=panels))
-        report.save()
-        # Preserve the app URL's /wandb prefix when the server uses one.
-        # wandb-workspaces 0.4.13 drops that prefix from Report.url.
-        project_url = next(row["url"].split("/runs/")[0] for row in ledger["runs"].values()
-                           if row["project"] == project)
-        url = project_url + "/reports/" + report.url.rsplit("/", 1)[1]
-        saved[key] = {"url": url, "updated_at": datetime.now(timezone.utc).isoformat()}
-        write(saved_path, saved)
-        print(key, url, flush=True)
+    print(str(BASE / "report_content.json"))
 
 
 if __name__ == "__main__":

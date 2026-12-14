@@ -8,7 +8,6 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 import multiprocessing as mp
-import os
 from pathlib import Path
 import shutil
 import time
@@ -23,32 +22,12 @@ from scripts.decode_pretrain_eval_cosmos import fit_logreg
 from scripts.decode_pretrain_eval_regions import bootstrap_draws, write_csv
 from src.artifacts.brain_region_decoding import beryl_gray_mapping
 from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 DATASETS = {'VB': 'allen_visual_behavior', 'IBL': 'ibl_brain_wide_bench_2026'}
 ORDER = ['1s30rxzc', 'bnulprry', '061dk8lx', 'g3lr7ziv', 'xf6qqqr7']
 COLORS = ['#df8b21', '#8060ac', '#c15c92', '#259d8c', '#277bb5']
 TASKS = ['VB_cell_type', 'VB_region', 'IBL_region']
-
-
-class AnalysisStore(ArtifactStore):
-    def _published(self, kind, artifact_id):
-        # Historical input migration may still be in progress. Do not implicitly
-        # upload terabytes of existing collections to publish this small result.
-        parents = self.read(kind, artifact_id, verify=False)['parents']
-        ready = all((read_receipt(self, p['kind'], p['id']) or {}).get('state') == 'synced' for p in parents)
-        if ready:
-            return super()._published(kind, artifact_id)
-        previous = os.environ.get('WANDB_MODE')
-        try:
-            os.environ['WANDB_MODE'] = 'offline'
-            super()._published(kind, artifact_id)
-        finally:
-            if previous is None:
-                os.environ.pop('WANDB_MODE', None)
-            else:
-                os.environ['WANDB_MODE'] = previous
-        print('ARTIFACT_SYNC_PENDING: historical input receipts incomplete; metrics logged independently', flush=True)
 
 
 def check_partitions(rows):
@@ -223,7 +202,7 @@ def main():
     p.add_argument('--workers', type=int, default=9)
     p.add_argument('--probe', choices=['standardized-balanced', 'plain'], default='standardized-balanced')
     args = p.parse_args()
-    store = AnalysisStore()
+    store = ArtifactStore()
     entries = sorted(json.loads((args.work / 'inventory.json').read_text()), key=lambda e:(ORDER.index(e['run_id']), e['epoch']))
     expected = {run: list(range(5, 51 if run == '061dk8lx' else 31, 5)) for run in ORDER}
     if {run: sorted(e['epoch'] for e in entries if e['run_id'] == run) for run in ORDER} != expected:
@@ -246,9 +225,9 @@ def main():
                   implementation=implementation_stamp(), source_hashes={f:file_digest(f) for f in source_names},
                   atlas_hashes={f:file_digest(atlas / f) for f in ('beryl.npy', 'allen_structure_tree.csv')})
     parents = [dict(kind='collections', id=e['collection_id']) for e in entries]
-    with tracked_execution(store, 'inductive_decoding', recipe, name=f'Inductive trajectories · {args.probe} logreg', group='inductive-trajectories-20261207') as run:
+    with tracked_execution(store, 'inductive_decoding', recipe, name=f'Inductive trajectories · {args.probe} logreg', group='inductive-trajectories-20261207'):
         with store.build('analyses', recipe, label=f'Inductive trajectories: 5 runs, 34 checkpoints, {args.probe} logistic regression', parents=parents) as (stage, aid):
-            write_json(args.work / 'status.json', dict(state='running', artifact_id=aid, run_url=run.url if run else None))
+            write_json(args.work / 'status.json', dict(state='running', artifact_id=aid))
             if stage is not None:
                 plans, references, metadata, controls = {}, {}, {}, []
                 first = dict(entries[0], recipe=store.read('collections', entries[0]['collection_id'], verify=False)['recipe'])
@@ -297,8 +276,6 @@ def main():
                     for future in as_completed(futures):
                         records.extend(future.result())
                         write_json(args.work / 'progress.json', dict(completed_checkpoints=len(records)//3, total_checkpoints=len(entries), metrics=records))
-                        if run:
-                            run.log({'completed_checkpoints': len(records)//3})
                 if len(records) != 102 or len({(r['run_id'],r['epoch'],r['task']) for r in records}) != 102:
                     raise ValueError('Incomplete results')
                 records.sort(key=lambda r:(TASKS.index(r['task']), ORDER.index(r['run_id']), r['epoch']))
@@ -309,27 +286,8 @@ def main():
                     raw_coefficient_predictions_verified=True, metadata_hashes_verified=True,
                     full_collection_hdf5_bytes_rehashed=False))
         store.read('analyses', aid, verify=True)
-        # Commit scientific results before optional media logging so a tracking
-        # failure cannot remove completed fits from the publication staging area.
-        media_logging = dict(state='not_logged')
-        if run:
-            try:
-                import wandb
-                output = store.path('analyses', aid)
-                records = [json.loads(path.read_text()) for path in output.glob('*/E*/*/metrics.json')]
-                columns = list(records[0])
-                run.log({'metrics': wandb.Table(columns=columns, data=[[r[k] for k in columns] for r in records]),
-                         'balanced_accuracy': wandb.Image(str(output / 'trajectories_balanced_accuracy.png')),
-                         'macro_f1': wandb.Image(str(output / 'trajectories_macro_f1.png'))})
-                media_logging = dict(state='submitted', run_url=run.url)
-            except Exception as exc:
-                media_logging = dict(state='failed', error=repr(exc), run_url=run.url)
-                print('MEDIA_LOGGING_FAILED', repr(exc), flush=True)
-        write_json(args.work / 'media_logging.json', media_logging)
         write_json(args.work / 'status.json', dict(state='completed', artifact_id=aid,
-                   output=str(store.path('analyses', aid)), run_url=run.url if run else None,
-                   media_logging=media_logging,
-                   synchronization=read_receipt(store, 'analyses', aid)))
+                   output=str(store.path('analyses', aid)), tracking_status='disabled'))
         print('COMPLETED', store.path('analyses', aid), flush=True)
 
 

@@ -145,7 +145,7 @@ def main():
                     "num_workers=25", "persistent_workers=true", "disable_pbar=true",
                     "zen_reference_behavior=true", "dataset.reward_protocol=change_aligned",
                     "dataset.context_window=0.8",
-                    "progress_every_n_batches=10", "wandb.mode=disabled",
+                    "progress_every_n_batches=10",
                     f"wandb.name=zen-vb-reward-e{epoch}-0.8s-seed42-reference",
                     "ckpt.every_n_epochs=null", "ckpt.publish_best=false"]
                 command = [sys.executable, "-u", "train.py", "--config-name", "train_zen_vb", *overrides]

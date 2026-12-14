@@ -62,7 +62,7 @@ def supervise(plan_path, check_only=False):
                 subprocess.run(command,check=True,stdout=output,stderr=subprocess.STDOUT)
             completed=json.loads((bundle/'completed.json').read_text())
             if completed['state']!='completed': raise RuntimeError('Extraction did not publish verified completion')
-            publish('completed',collections=completed['collections'],wandb_url=completed.get('wandb_url'))
+            publish('completed',collections=completed['collections'])
         except Exception as error:
             publish('failed',error=f'{type(error).__name__}: {error}')
             raise

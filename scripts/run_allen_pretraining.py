@@ -308,7 +308,7 @@ def main():
         optimizer_hook.remove()
         publish(state="complete", completed_epochs=cfg.num_epochs,
                 last_completed_checkpoint=str(trainer.last_ckpt_path))
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
     except Exception as error:
         publish(state="failed", error=f"{type(error).__name__}: {error}")
         raise

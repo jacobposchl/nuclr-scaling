@@ -252,7 +252,7 @@ def benchmark(args, output):
         result['winner'] = eligible[0]
         result['state'] = 'complete'
         write(output/'results.json', result)
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
         print('BENCHMARK_COMPLETE', json.dumps(result['winner']), flush=True)
         return
     # Longer confirmation of the two fastest candidates and the active baseline.
@@ -273,7 +273,7 @@ def benchmark(args, output):
     result['winner'] = result['finalists'][0]
     result['state'] = 'complete'
     write(output/'results.json', result)
-    trainer.logger.wandb_run.finish()
+    trainer.logger.finish()
     print('BENCHMARK_COMPLETE', json.dumps(result['winner']), flush=True)
 
 

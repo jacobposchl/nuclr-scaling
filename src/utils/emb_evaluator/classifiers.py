@@ -14,7 +14,6 @@ from sklearn.metrics import (
     ConfusionMatrixDisplay,
 )
 import ray
-import wandb
 
 
 @ray.remote(num_cpus=1)
@@ -119,9 +118,10 @@ class ParallelClassifier(ABC):
             f"{self.name}/bacc": bacc,
             f"{self.name}/f1_macro": f1_macro,
             f"{self.name}/f1_micro": f1_micro,
-            f"{self.name}/cm": wandb.Image(disp.figure_),
+            f"{self.name}/cm": disp.figure_,
             **f1_scores_dict,
         }
+        plt.close(disp.figure_)
         return metrics
 
 

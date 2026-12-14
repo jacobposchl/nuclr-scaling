@@ -1,5 +1,9 @@
 # Multi-checkpoint embedding extraction
 
+New extractions run without W&B. Progress and execution records remain on
+the host. Use the collection ID and local manifest to trace the checkpoint.
+
+
 The standard CUDA extraction path uses fused feed-forward and rotary-position
 kernels, bf16 inference, parallel input preparation, and streaming neuron means.
 Both the multi-checkpoint runner and the single-checkpoint collection API use

@@ -19,8 +19,6 @@ def main():
         parser.error('Workers must fit within available CPUs')
     for variable in ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS']:
         os.environ[variable] = '1'
-    # Results stay local; remote synchronization is a separate explicit action.
-    os.environ['WANDB_MODE'] = 'offline'
     from src.artifacts.allen_vis_replication import run
     run(json.loads(args.config.read_text()), args.config, args.workers, args.reuse_epochs_from)
 

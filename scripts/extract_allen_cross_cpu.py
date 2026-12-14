@@ -12,7 +12,7 @@ from src.artifacts.collections import expand_selection
 from src.artifacts.inference import forward_windows, prepare_inference
 from src.artifacts.parallel_extract import extract_many_parallel
 from src.artifacts.store import ArtifactStore, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 from src.datasets.allen_sessions import AllenRegistry, windows
 from src.models.unit_encoders.nuclr import NuCLR
 
@@ -54,16 +54,16 @@ def main(args):
     work=args.work.resolve();config=json.loads((work/'cross-extraction.json').read_text());store=ArtifactStore(config['store'])
     bench=benchmark(config,work)
     with tracked_execution(store,'embedding_extraction',dict(config=config,benchmark=bench),
-                           name='VB + VC final encoders · matched CPU cross-dataset extraction',group='research-log-50k-20261209') as run:
-        write_json(work/'cross-status.json',dict(state='extracting',run_url=run.url if run else None,benchmark=bench))
+                           name='VB + VC final encoders · matched CPU cross-dataset extraction',group='research-log-50k-20261209'):
+        write_json(work/'cross-status.json',dict(state='extracting',benchmark=bench))
         products=extract_many_parallel(config,gpu_count=config.get('cpu_processes',5),workers=config.get('cpu_input_workers',2),
                                        batch_windows=config.get('cpu_batch_windows',2),max_batch_units=4000,device='cpu')
         assert len(products)==2
         for product in products:
             store.read('collections',product['collection_id'],verify=True)
-        write_json(work/'cross-status.json',dict(state='completed',products=products,run_url=run.url if run else None,
+        write_json(work/'cross-status.json',dict(state='completed',products=products,
                    validation='all session coverage, source fingerprints, observation counts and complete payload checksums verified',
-                   synchronization=[read_receipt(store,'collections',p['collection_id']) for p in products]))
+                   tracking_status='disabled'))
 
 
 if __name__=='__main__':

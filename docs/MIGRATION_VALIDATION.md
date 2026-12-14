@@ -1,5 +1,8 @@
 # Betty organization migration validation
 
+These checks describe the historical migration. New work follows the
+[training-only W&B policy](WANDB_WORKFLOW.md).
+
 Validated on 2026-12-07–08. Numerical checks use the user-supplied existing
 allocation **11966481**, on a B200 GPU. No new allocation, workstation access,
 or transfer operation is part of these checks.
@@ -55,8 +58,8 @@ are preserved historical links, not missing migrated payload files.
 
 Local preservation verification and remote synchronization are separate checks.
 Historical cluster references retain that status: copying a reference into a new
-W&B project does not upload the large tensor payload. New ordinary published
-products upload by default; failures retain explicit retry records.
+W&B project does not upload the large tensor payload. The migration-era software
+uploaded new products by default and recorded failures for retry.
 
 The approved analysis download check is recorded in
 `artifacts/catalog/migration/historical-analysis-upload-verification.json`.

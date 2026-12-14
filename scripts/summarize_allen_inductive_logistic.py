@@ -11,7 +11,7 @@ from sklearn.metrics import confusion_matrix, f1_score
 from scripts.decode_allen_inductive_logistic import render, render_recalls, atomic_json, now
 from scripts.decode_pretrain_eval_regions import write_csv
 from src.artifacts.store import ArtifactStore, file_digest, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 
 def main():
@@ -76,7 +76,7 @@ def main():
     recipe=dict(operation='allen_inductive_logistic_requested_metrics',input_analysis=aid,
                 metrics=['balanced_accuracy','per_class_recall','macro_f1'],no_refitting=True,
                 code={str(p.relative_to(work/'report-source')):file_digest(p) for p in sorted((work/'report-source').rglob('*.py'))})
-    with tracked_execution(store,'inductive_decoding_report',recipe,name='VB + VC 50k · balanced accuracy, recall, macro F1',group='allen-inductive-50k-20261209') as run:
+    with tracked_execution(store,'inductive_decoding_report',recipe,name='VB + VC 50k · balanced accuracy, recall, macro F1',group='allen-inductive-50k-20261209'):
         with store.build('analyses',recipe,label='VB and VC all epochs: balanced accuracy, class recall, macro F1',parents=[dict(kind='analyses',id=aid)]) as (stage,rid):
             if stage is not None:
                 shutil.copytree(output,stage,dirs_exist_ok=True)
@@ -84,19 +84,9 @@ def main():
                 shutil.copytree(work/'report-source',stage/'source',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
         destination=store.path('analyses',rid)
         store.read('analyses',rid,verify=True)
-        if run:
-            import wandb
-            for name,table in [('metrics',records),('per_class_recall',recalls)]:
-                columns=list(table[0])
-                run.log({name:wandb.Table(columns=columns,data=[[r[k] for k in columns] for r in table])})
-            for metric in ['balanced_accuracy','macro_f1','per_class_recall']:
-                run.log({metric:wandb.Image(str(destination/f'trajectories_{metric}.png'))})
-            for record in final:
-                for metric in ['balanced_accuracy','macro_f1']:
-                    run.summary[f"final/{record['dataset']}/{record['task']}/{metric}"]=record[metric]
         atomic_json(report/'status.json',dict(state='completed',artifact_id=rid,output=str(destination),
-                    run_url=run.url if run else None,completed_at=now(),validation=validation,
-                    synchronization=read_receipt(store,'analyses',rid)))
+                    completed_at=now(),validation=validation,
+                    tracking_status='disabled'))
         print('REPORT_COMPLETED',destination,flush=True)
         print('FINAL_METRICS',json.dumps(final),flush=True)
 

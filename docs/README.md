@@ -1,7 +1,7 @@
 # Project documentation
 
 Current operating guidance and dated evidence serve different purposes.
-The [cleanup queue](CLEANUP.md) records what has been implemented and what remains.
+The [migration record](CLEANUP.md) describes the earlier storage and W&B migration.
 
 ## Current guidance
 
@@ -9,7 +9,7 @@ The [cleanup queue](CLEANUP.md) records what has been implemented and what remai
 | --- | --- |
 | [Setup](SETUP.md) | Python, dependencies, data locations, and environment verification. |
 | [Workflow](WORKFLOW.md) | Host selection, execution records, artifact provenance, and agent procedure. |
-| [W&B workflow](WANDB_WORKFLOW.md) | Projects, automatic publication, relationships, inventory, and synchronization retries. |
+| [W&B workflow](WANDB_WORKFLOW.md) | Training metrics, local provenance, and historical W&B records. |
 | [Pretraining](PRETRAINING.md) | NuCLR configurations, launch paths, and resume rules. |
 | [Extraction](MULTI_CHECKPOINT_EXTRACTION.md) | Single/multiple checkpoint embedding extraction. |
 | [Collections and analyses](COLLECTIONS.md) | Artifact recipes, dataset choices, and analysis methods. |

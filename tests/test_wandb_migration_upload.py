@@ -2,26 +2,25 @@
 import json
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
 
-from scripts.upload_wandb_migration import Importer, artifact_projects, clean, freeze_histories, histories, select_inventory, should_upload
+from scripts.upload_wandb_migration import artifact_projects, clean, freeze_histories, histories, select_inventory, should_upload
 from scripts.prepare_wandb_migration import Inventory
 
 
 class UploadTests(unittest.TestCase):
-    def test_wrong_sdk_run_identity_is_rejected_before_upload(self):
-        importer = Importer.__new__(Importer)
-        importer.remote = {}
-        importer.entity = "team"
-        importer.settings = SimpleNamespace(model_copy=Mock(return_value=object()))
-        wrong = SimpleNamespace(id="other", project="research", config={"migration_identity":"expected"}, finish=Mock())
-        importer.wandb = SimpleNamespace(init=Mock(return_value=wrong))
-        with self.assertRaisesRegex(RuntimeError, "different run identity"):
-            importer.start("research", "correct", "expected", "run", "analysis", {})
-        wrong.finish.assert_called_once_with(exit_code=1)
-        importer.settings.model_copy.assert_called_once_with(deep=True)
+    def test_legacy_upload_switch_is_rejected_before_reading_the_inventory(self):
+        from scripts import upload_wandb_migration as migration
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+
+        with patch("sys.argv", ["upload_wandb_migration.py", "--upload"]), \
+                patch.object(migration, "read") as read, redirect_stderr(StringIO()), \
+                self.assertRaises(SystemExit) as error:
+            migration.main()
+        self.assertEqual(error.exception.code, 2)
+        read.assert_not_called()
 
     def test_retry_does_not_shift_history_when_source_keeps_training(self):
         with tempfile.TemporaryDirectory() as tmp:

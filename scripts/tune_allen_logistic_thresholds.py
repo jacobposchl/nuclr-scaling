@@ -23,7 +23,7 @@ from scripts.compare_e10_visual_regions import read_dataset
 from scripts.decode_allen_inductive_logistic import DATASETS, CLASSIFIER, annotate, atomic_json, now
 from scripts.decode_pretrain_eval_regions import bootstrap_draws, write_csv
 from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 BASE = '0873c86dc276657711239c1b10d00f5f53f699eac5b4ad46f6a09c892f36b9db'
 
@@ -391,24 +391,22 @@ def main():
                                           threads_per_worker=1,started_at=now(),affinity=sorted(os.sched_getaffinity(0))))
     output=work/'completed';output.mkdir(exist_ok=True)
     records=[]
-    with tracked_execution(store,'threshold_tuning',recipe,name='VB + VC all epochs · threshold-only logistic tuning',group='allen-inductive-50k-20261209') as run:
-        url=run.url if run else None
-        atomic_json(work/'status.json',dict(state='running',job=os.environ['SLURM_JOB_ID'],run_url=url,started_at=now()))
+    with tracked_execution(store,'threshold_tuning',recipe,name='VB + VC all epochs · threshold-only logistic tuning',group='allen-inductive-50k-20261209'):
+        atomic_json(work/'status.json',dict(state='running',job=os.environ['SLURM_JOB_ID'],started_at=now()))
         with ProcessPoolExecutor(args.workers,mp_context=mp.get_context('spawn')) as pool:
             futures=[pool.submit(evaluate,(str(store.root),e,references[e['dataset']],plans[e['dataset']],cvs[e['dataset']],str(output))) for e in sorted(entries,key=lambda e:(e['epoch'],e['dataset']))]
             for future in as_completed(futures):
                 records.extend(future.result())
                 atomic_json(work/'progress.json',dict(completed_checkpoints=len(records)//2,total_checkpoints=66,completed_readouts=len(records),updated_at=now()))
-                if run:run.log({'completed_checkpoints':len(records)//2})
         assert len(records)==132 and len({(r['dataset'],r['epoch'],r['task']) for r in records})==132
         records.sort(key=lambda r:(r['dataset'],r['task'],r['epoch']))
-        atomic_json(work/'status.json',dict(state='validating',job=os.environ['SLURM_JOB_ID'],run_url=url))
+        atomic_json(work/'status.json',dict(state='validating',job=os.environ['SLURM_JOB_ID']))
         validation=validate_saved(output,records,plans,rows,cvs)
         validation['optimizer']=optimizer_validation
         write_json(output/'validation.json',validation)
         write_csv(output/'metrics.csv',records)
         recalls,final=render(output,records)
-        atomic_json(work/'status.json',dict(state='publishing',computation='completed',run_url=url))
+        atomic_json(work/'status.json',dict(state='publishing',computation='completed'))
         with store.build('analyses',recipe,label='VB and VC all epochs: training-animal threshold tuning',parents=[dict(kind='analyses',id=BASE)]) as (stage,aid):
             if stage is not None:
                 shutil.copytree(output,stage,dirs_exist_ok=True)
@@ -417,16 +415,8 @@ def main():
                 for name in ['source-manifest.json','git-status.txt','git-diff.patch','git-commit.txt','environment.json']:
                     shutil.copy2(work/name,stage/name)
         destination=store.path('analyses',aid);store.read('analyses',aid,verify=True)
-        if run:
-            import wandb
-            for name,table in [('metrics',records),('per_class_recall',recalls)]:
-                columns=list(table[0]);run.log({name:wandb.Table(columns=columns,data=[[r[k] for k in columns] for r in table])})
-            for metric in ['balanced_accuracy','macro_f1','per_class_recall']:
-                run.log({metric:wandb.Image(str(destination/f'threshold_comparison_{metric}.png'))})
-            for r in final:
-                for metric in ['balanced_accuracy','macro_f1']:run.summary[f"final/{r['dataset']}/{r['task']}/{metric}"]=r[metric]
         atomic_json(work/'status.json',dict(state='completed',job=os.environ['SLURM_JOB_ID'],artifact_id=aid,output=str(destination),
-                    run_url=url,completed_at=now(),validation=validation,synchronization=read_receipt(store,'analyses',aid)))
+                    completed_at=now(),validation=validation,tracking_status='disabled'))
         print('COMPLETED',destination,flush=True)
         print('FINAL_METRICS',json.dumps(final),flush=True)
 

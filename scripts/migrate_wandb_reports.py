@@ -1,10 +1,4 @@
-"""Prepare or publish copies of existing reports against migrated run records.
-
-Original scientific text and panels are preserved. Run URLs, selected IDs and
-project destinations are remapped through the verified migration ledger.
-Use the pinned wandb-workspaces package. Without --publish only local plans are
-written; original reports are never edited or deleted.
-"""
+"""Read historical reports and save remapped plans locally for inspection."""
 
 import argparse
 import copy
@@ -15,7 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.artifacts.tracking import _write
-from migrate_wandb_projects import BASE, read, now
+from migrate_wandb_projects import BASE, read
 
 
 def replace_links(value, replacements):
@@ -90,8 +84,7 @@ def runsets(blocks, wr):
 
 def main():
     parser = argparse.ArgumentParser(__doc__)
-    parser.add_argument("--publish", action="store_true")
-    args = parser.parse_args()
+    parser.parse_args()
     import wandb_workspaces.reports.v2 as wr
     from wandb_workspaces.reports.v2 import internal
     data, ledger = read(BASE / "inventory.json"), read(BASE / "ledger.json")
@@ -105,8 +98,6 @@ def main():
         destination = ledger["runs"][row["source"]]["url"]
         replacements[row["source_url"]] = destination
         replacements["https://wandb.ai/" + row["source"].rsplit("/", 1)[0] + "/runs/" + row["source_id"]] = destination
-    states_path = BASE / "reports-migration.json"
-    states = read(states_path, {})
     for row in data["reports"]:
         source_url = row.get("source_url")
         if not source_url:
@@ -123,48 +114,8 @@ def main():
             raise ValueError("Report conversion changed scientific text")
         report = wr.Report._from_model(internal.ReportViewspec.model_validate(model))
         _write(BASE / "report-plans" / (source_id.replace("/", "_") + ".json"), model)
-        if not args.publish:
-            print(json.dumps({"title": report.title, "project": report.project, "runsets": len(list(runsets(report.blocks, wr)))}))
-            continue
-        prior = states.get(source_id)
-        if prior is None:
-            # Recover a prior successful save if a later verification/API call
-            # failed before the local receipt was committed.
-            import wandb
-            candidates = [r for r in wandb.Api(timeout=60).reports(f"{data['entity']}/{report.project}", per_page=100)
-                          if r._attrs.get("description", "").endswith("input runs and links now use the migrated records.")
-                          and r._attrs.get("displayName") == report.title]
-            if len(candidates) > 1:
-                raise ValueError("Ambiguous prior migrated report")
-            if candidates:
-                prior = {"id": candidates[0].id}
-        report.id = prior["id"] if prior else ""
-        report.save(clone=not bool(prior))
-        project_base = next(value["url"].split("/runs/")[0] for value in ledger["runs"].values()
-                            if value["project"] == report.project)
-        url = project_base + "/reports/" + report.url.rsplit("/", 1)[1]
-        states[source_id] = {"id": report.id, "source_url": source_url, "url": url,
-                             "project": report.project, "verification_pending": True}
-        _write(states_path, states)
-        # The report helper parses exactly /entity/project/reports/name; display
-        # URLs may additionally contain CoreWeave's /wandb application prefix.
-        api_url = f"https://wandb.ai/{data['entity']}/{report.project}/reports/" + report.url.rsplit("/", 1)[1]
-        verified = wr.Report.from_url(api_url)
-        actual_runsets = list(runsets(verified.blocks, wr))
-        if (any(r.project not in {"pretraining", "analysis"} for r in actual_runsets)
-                or sum(len(b.panels) for b in verified.blocks if isinstance(b, wr.PanelGrid)) != original_panel_count
-                or text_fragments(verified._to_model().spec.model_dump(by_alias=True, mode="json")) != text_fragments(model["spec"])):
-            raise ValueError("Report copy failed panel/destination verification")
-        states[source_id] = {"id": report.id, "source_url": source_url, "url": url,
-            "project": report.project, "verified_at": now(), "panels_preserved": original_panel_count,
-            "scientific_text_fragments_preserved": len(text_fragments(model["spec"])),
-            "runsets": [{"project": r.project, "name": r.name, "filters": str(r.filters)} for r in actual_runsets]}
-        _write(states_path, states)
-        print(url, flush=True)
-    if args.publish:
-        ledger["reports_migrated"] = {"count": len(states), "verified": len(states) == len(data["reports"]),
-                                      "ledger": str(states_path)}
-        _write(BASE / "ledger.json", ledger)
+        print(json.dumps({"title": report.title, "project": report.project,
+                          "runsets": len(list(runsets(report.blocks, wr)))}))
 
 
 if __name__ == "__main__":

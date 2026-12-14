@@ -23,7 +23,7 @@ from scripts.decode_pretrain_eval_regions import bootstrap_draws, write_csv
 from scripts.tune_allen_logistic_thresholds import (
     BASE, balanced, make_cv_plan, fit_thresholds, logits_from_head, tune_offsets, validate_optimizer)
 from src.artifacts.store import ArtifactStore, digest, implementation_stamp, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 
 def vis_plan(rows, dataset):
@@ -238,9 +238,8 @@ def main():
         threads_per_worker=1,started_at=now(),affinity=sorted(os.sched_getaffinity(0))))
     output=work/'completed';output.mkdir(exist_ok=True)
     records=[]
-    with tracked_execution(store,'VIS_cell_type_decoding',recipe,name='VB + VC · VIS-only cell type · all epochs',group='allen-inductive-50k-20261209') as run:
-        url=run.url if run else None
-        atomic_json(work/'status.json',dict(state='running',job=os.environ['SLURM_JOB_ID'],run_url=url,started_at=now()))
+    with tracked_execution(store,'VIS_cell_type_decoding',recipe,name='VB + VC · VIS-only cell type · all epochs',group='allen-inductive-50k-20261209'):
+        atomic_json(work/'status.json',dict(state='running',job=os.environ['SLURM_JOB_ID'],started_at=now()))
         optimizer=validate_optimizer()
         write_json(work/'optimizer_validation.json',optimizer)
         with ProcessPoolExecutor(args.workers,mp_context=mp.get_context('spawn')) as pool:
@@ -248,14 +247,13 @@ def main():
             for future in as_completed(futures):
                 records.extend(future.result())
                 atomic_json(work/'progress.json',dict(completed_checkpoints=len(records)//2,total_checkpoints=66,completed_readouts=len(records),updated_at=now()))
-                if run:run.log({'completed_checkpoints':len(records)//2})
         assert len(records)==132 and len({(r['dataset'],r['epoch'],r['mode']) for r in records})==132
         records.sort(key=lambda r:(r['dataset'],r['epoch'],r['mode']))
-        atomic_json(work/'status.json',dict(state='validating',job=os.environ['SLURM_JOB_ID'],run_url=url))
+        atomic_json(work/'status.json',dict(state='validating',job=os.environ['SLURM_JOB_ID']))
         validation=validate_results(output,records,plans,rows,cvs);validation['optimizer']=optimizer
         write_json(output/'validation.json',validation);write_csv(output/'metrics.csv',records)
         recalls,final=render(output,records)
-        atomic_json(work/'status.json',dict(state='publishing',computation='completed',run_url=url))
+        atomic_json(work/'status.json',dict(state='publishing',computation='completed'))
         parents=[dict(kind='analyses',id=BASE),dict(kind='analyses',id=LABEL_ID)]+[dict(kind='collections',id=e['collection_id']) for e in entries]
         with store.build('analyses',recipe,label='VIS-only cell type: default and threshold-tuned logistic probes across all VB/VC epochs',parents=parents) as (stage,aid):
             if stage is not None:
@@ -265,16 +263,8 @@ def main():
                 for name in ['source-manifest.json','git-status.txt','git-diff.patch','git-commit.txt','environment.json']:
                     shutil.copy2(work/name,stage/name)
         destination=store.path('analyses',aid);store.read('analyses',aid,verify=True)
-        if run:
-            import wandb
-            for name,table in [('metrics',records),('per_class_recall',recalls)]:
-                columns=list(table[0]);run.log({name:wandb.Table(columns=columns,data=[[r[k] for k in columns] for r in table])})
-            for metric in ['balanced_accuracy','macro_f1','per_class_recall']:
-                run.log({metric:wandb.Image(str(destination/f'vis_cell_type_{metric}.png'))})
-            for r in final:
-                for metric in ['balanced_accuracy','macro_f1']:run.summary[f"final/{r['dataset']}/{r['mode']}/{metric}"]=r[metric]
         atomic_json(work/'status.json',dict(state='completed',job=os.environ['SLURM_JOB_ID'],artifact_id=aid,output=str(destination),
-            run_url=url,completed_at=now(),validation=validation,synchronization=read_receipt(store,'analyses',aid)))
+            completed_at=now(),validation=validation,tracking_status='disabled'))
         print('COMPLETED',destination,flush=True)
         print('FINAL_METRICS',json.dumps(final),flush=True)
 

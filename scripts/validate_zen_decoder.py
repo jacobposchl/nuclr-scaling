@@ -186,7 +186,7 @@ def main():
         (output / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps({"status": "passed", "report": str(output / "validation.json")}, indent=2))
     finally:
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
 
 
 if __name__ == "__main__":

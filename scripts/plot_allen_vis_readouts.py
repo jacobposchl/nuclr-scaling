@@ -1,7 +1,6 @@
 """Combine the verified tuning ablation and LDA results in one readout figure."""
 
 import argparse
-import os
 from pathlib import Path
 import sys
 
@@ -14,7 +13,6 @@ def main():
                         help='Verified regularization/threshold ablation analysis ID')
     parser.add_argument('--store', type=Path, default=Path('artifacts'))
     args = parser.parse_args()
-    os.environ['WANDB_MODE'] = 'offline'
     from src.artifacts.allen_vis_tuning_ablation import publish_readout_comparison
     print('VERIFIED FIGURE', publish_readout_comparison(args.store, args.source), flush=True)
 

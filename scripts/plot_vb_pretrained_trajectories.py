@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.artifacts.store import ArtifactStore, file_digest, write_json
-from src.artifacts.tracking import read_receipt, tracked_execution
+from src.artifacts.tracking import tracked_execution
 
 SOURCE = "42b135974cafc7a7407361c3e0822727d931472169b263c2234ed00999e750ce"
 VARIANTS = {
@@ -126,12 +126,12 @@ def main():
         "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "code_snapshot": "plot_vb_pretrained_trajectories.py", "recipe": recipe,
     }
-    status = {"computation": "running", "wandb": "pending", "provenance": provenance}
+    status = {"computation": "running", "tracking_status": "disabled", "provenance": provenance}
     write_json(args.work / "status.json", status)
     try:
         with tracked_execution(store, "figure_refinement", recipe,
                                name="Inductive trajectories · VB-pretrained variants",
-                               group="inductive_decoding_trajectories") as run:
+                               group="inductive_decoding_trajectories"):
             with store.build("analyses", recipe, label="Plain logistic trajectories · VB-pretrained variants",
                              parents=[{"kind": "analyses", "id": SOURCE}]) as (stage, artifact_id):
                 if stage is not None:
@@ -154,14 +154,7 @@ def main():
                     })
             output = store.path("analyses", artifact_id)
             store.read("analyses", artifact_id, verify=True)
-            receipt = read_receipt(store, "analyses", artifact_id) or {}
-            status.update(computation="completed", artifact_id=artifact_id, output=str(output),
-                          wandb=receipt.get("state", "pending"),
-                          wandb_payload_complete=receipt.get("remote_payload_complete", False),
-                          run_url=receipt.get("producer_run_url"))
-            if run is not None:
-                import wandb
-                run.log({metric: wandb.Image(str(output / f"trajectories_{metric}.png")) for metric in METRICS})
+            status.update(computation="completed", artifact_id=artifact_id, output=str(output))
     except BaseException as exc:
         status.update(failure=type(exc).__name__ + ": " + str(exc))
         if status["computation"] != "completed":

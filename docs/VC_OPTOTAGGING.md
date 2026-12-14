@@ -80,9 +80,8 @@ selected pulse for every measured unit. It does not change classification.
 
 ## Outputs and use
 
-The execution directory contains a status record with separate computation and
-W&B publication states. Successful runs publish under `artifacts/analyses/<id>`
-and log to `nuclr-scaling/analysis`, including:
+The execution directory records progress and completion locally. Successful
+runs save the following files under `artifacts/analyses/<id>` with W&B disabled.
 
 - `labels.csv`: all requested units, labels, measured response statistics,
   QC metrics and rejection reasons, source genotype, and identity keys.

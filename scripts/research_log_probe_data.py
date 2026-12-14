@@ -12,7 +12,7 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 from scripts.replicate_allen_research_log import BASE,PARAMS,table,fit,head,logits,score,direction_similarity,preserve_provenance
 from src.artifacts.store import ArtifactStore,file_digest,write_json
-from src.artifacts.tracking import tracked_execution,read_receipt
+from src.artifacts.tracking import tracked_execution
 
 DATA={}
 
@@ -184,8 +184,8 @@ def main(args):
                 protocols=['fixed pretrain/eval animal split, both encoders on both datasets','five stratified animal folds on the entire labeled target dataset, only for the encoder never pretrained on that dataset'],
                 method='nested animal subsets; paired samples across encoders and weighting; full-data endpoint fitted once; external folds pooled per repeat before scoring',
                 uncertainty='10th/50th/90th training-subset percentiles, not population CIs',source_sha256=file_digest(__file__),source_manifest_sha256=file_digest(work/'source-manifest.json'))
-    with tracked_execution(store,'research_log_replication',recipe,name='Allen 50k · probe-data and animal diversity',group='research-log-50k-20261209') as run:
-        write_json(work/'learning-status.json',dict(state='running',groups=len(tasks),run_url=run.url if run else None))
+    with tracked_execution(store,'research_log_replication',recipe,name='Allen 50k · probe-data and animal diversity',group='research-log-50k-20261209'):
+        write_json(work/'learning-status.json',dict(state='running',groups=len(tasks)))
         records=[]
         with ProcessPoolExecutor(args.workers,mp_context=mp.get_context('spawn'),initializer=initialize,initargs=(str(work),)) as pool:
             futures=[pool.submit(run_group,task) for task in tasks]
@@ -203,12 +203,7 @@ def main(args):
                 shutil.copytree(work/'learning',stage,dirs_exist_ok=True);shutil.copy2(__file__,stage/'runner.py');shutil.copy2(work/'research-log-source.json',stage/'research-log-source.json')
                 preserve_provenance(work,stage)
         store.read('analyses',aid,verify=True)
-        if run:
-            import wandb
-            for protocol in ['strict_holdout','external_fivefold']:
-                for metric in ['balanced_accuracy','macro_f1','per_class_recall','pair_direction_cosine']:
-                    stem=protocol+'_'+metric;run.log({stem:wandb.Image(str(store.path('analyses',aid)/(stem+'.png')))})
-        write_json(work/'learning-status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),run_url=run.url if run else None,synchronization=read_receipt(store,'analyses',aid)))
+        write_json(work/'learning-status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),tracking_status='disabled'))
 
 
 if __name__=='__main__':

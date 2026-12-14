@@ -24,7 +24,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from src.artifacts.store import ArtifactStore, file_digest, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 CACHE = 'a2b18d7c39d595dbb94ba86cb1c478e1089234f9766775efc6fdbc1717c94358'
 HEADS = 'cb6f30934456246b229f97353589d40a9d351f1235b9dde7ddeae31dc337ff3a'
@@ -367,10 +367,10 @@ def run(args):
     if marker.exists() and marker.read_text().strip()!=recipe_id:
         raise ValueError('Case cache belongs to a different recipe')
     marker.write_text(recipe_id+'\n')
-    status=dict(computation='running',wandb='pending',started_at=datetime.now(timezone.utc).isoformat(),
+    status=dict(computation='running',tracking_status='disabled',started_at=datetime.now(timezone.utc).isoformat(),
                 expected_fits=len(cases),artifact_id=recipe_id)
     write_json(args.work/'status.json',status)
-    with tracked_execution(store,'decoder_sampling_analysis',recipe,name='VB decoder geometry and training-animal sensitivity') as tracking:
+    with tracked_execution(store,'decoder_sampling_analysis',recipe,name='VB decoder geometry and training-animal sensitivity'):
         with store.build('analyses',recipe,'VB shared boundary and probe training-animal sensitivity',
                          parents=[dict(kind='analyses',id=CACHE),dict(kind='analyses',id=HEADS)]) as (stage,aid):
             if stage is not None:
@@ -428,17 +428,7 @@ def run(args):
                     if (args.work/name).is_file():shutil.copy2(args.work/name,stage/name)
                 print('COMPUTATION COMPLETE',aid,flush=True)
         store.read('analyses',aid,verify=True)
-        receipt=read_receipt(store,'analyses',aid) or {}
-        status.update(computation='completed',wandb=receipt.get('state','pending'),
-                      wandb_payload_complete=receipt.get('remote_payload_complete',False),
-                      output=str(store.path('analyses',aid)),run_url=tracking.url if tracking else None)
-        if tracking is not None:
-            try:
-                import wandb
-                tracking.log({p.stem:wandb.Image(str(p)) for p in store.path('analyses',aid).glob('*.png')})
-                status['media']='logged'
-            except Exception as exc:
-                status['media']='failed: '+str(exc)
+        status.update(computation='completed', output=str(store.path('analyses', aid)))
     status['finished_at']=datetime.now(timezone.utc).isoformat()
     write_json(args.work/'status.json',status)
     print(json.dumps(status),flush=True)

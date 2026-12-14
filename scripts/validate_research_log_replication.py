@@ -14,7 +14,7 @@ from scipy.special import softmax
 from sklearn.metrics import f1_score
 from scripts.replicate_allen_research_log import BASE,logits,table,preserve_provenance
 from src.artifacts.store import ArtifactStore,file_digest,write_json
-from src.artifacts.tracking import tracked_execution,publish_artifact,read_receipt
+from src.artifacts.tracking import tracked_execution
 
 
 def validate_case(task):
@@ -115,20 +115,16 @@ def main(args):
     recipe=dict(operation='allen_50k_research_log_replication_index',products=parents,
                 research_log_source_sha256=file_digest(work/'research-log-source.json'),study_plan=json.loads((work/'study-plan.json').read_text()),
                 source_manifest_sha256=file_digest(work/'source-manifest.json'),validation=validation)
-    with tracked_execution(store,'research_log_replication_validation',recipe,name='Allen 50k research log · completion and validation',group='research-log-50k-20261209') as run:
+    with tracked_execution(store,'research_log_replication_validation',recipe,name='Allen 50k research log · completion and validation',group='research-log-50k-20261209'):
         with store.build('analyses',recipe,label='Allen 50k research-log replication: verified results index',parents=parents) as (stage,aid):
             if stage is not None:
                 write_json(stage/'products.json',results);write_json(stage/'validation.json',validation)
                 table(stage/'final_checkpoint_retention.csv',final)
                 shutil.copy2(work/'research-log-source.json',stage/'research-log-source.json');preserve_provenance(work,stage)
-        # Retry any transient publication failures without repeating computation.
-        for parent in parents: publish_artifact(store,parent['kind'],parent['id'])
-        publish_artifact(store,'analyses',aid)
-        receipts=[read_receipt(store,p['kind'],p['id']) for p in parents]+[read_receipt(store,'analyses',aid)]
-        synchronized=all(r and r.get('state')=='synced' for r in receipts)
-        write_json(work/'completion.json',dict(state='completed',computation_status='validated',synchronization_status='synced' if synchronized else 'pending',
-                   index_artifact_id=aid,index_path=str(store.path('analyses',aid)),run_url=run.url if run else None,products=parents,validation=validation))
-        print('REPLICATION_COMPLETED',json.dumps(dict(artifact_id=aid,validation=validation,synchronization=synchronized)),flush=True)
+        store.read('analyses', aid, verify=True)
+        write_json(work/'completion.json',dict(state='completed',computation_status='validated',tracking_status='disabled',
+                   index_artifact_id=aid,index_path=str(store.path('analyses',aid)),products=parents,validation=validation))
+        print('REPLICATION_COMPLETED',json.dumps(dict(artifact_id=aid,validation=validation)),flush=True)
 
 
 if __name__=='__main__':

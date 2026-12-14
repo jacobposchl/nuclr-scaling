@@ -218,4 +218,4 @@ def profile_candidate(output, config, size, pipeline_only=False):
     write_rows(output / f'pipeline_{size}.csv', pipeline)
     write_rows(output / f'telemetry_{size}.csv', telemetry)
     print(f'COMPLETE micro_batch_size={size}', flush=True)
-    trainer.logger.wandb_run.finish()
+    trainer.logger.finish()

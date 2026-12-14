@@ -13,11 +13,10 @@ defines the agreed organization; [CLEANUP.md](CLEANUP.md) records migration stat
    immutable manifests or assume workstation paths exist on Betty.
 3. Select the authorized host and resources. Betty normally runs NuCLR and
    occasional ZEN training. Extraction/analysis normally use the workstation.
-   Never run numerical work on the Betty login node. For this migration only,
-   the user supplied existing allocation 11966481 for validation.
-4. Choose a unique execution directory under `artifacts/.working/`. Configure
-   W&B under `nuclr-scaling/pretraining` for NuCLR or ZEN training, or
-   `nuclr-scaling/analysis` for extraction and downstream analysis.
+   Never run numerical work on the Betty login node. Use an explicitly
+   authorized allocation for computation.
+4. Choose a unique execution directory under `artifacts/.working/`.
+   Follow the [training-only W&B policy](WANDB_WORKFLOW.md) on both hosts.
 
 ## Execution and publication
 
@@ -35,11 +34,11 @@ Retained epoch checkpoints publish while training continues. Mutable last/resume
 snapshots remain working state. Preserve the frozen scientific configuration
 when resuming; do not silently adopt today's defaults.
 
-Every activity, including CPU analysis, records W&B inputs/outputs. Cross-project
-artifact references connect NuCLR training, extraction, analyses, and ZEN.
-Computation success and remote synchronization success are separate states.
-Failed sync retains retryable evidence; never report an upload solely because a
-local artifact was produced.
+Use local manifests to trace inputs and outputs. Only NuCLR pretraining and
+ZEN decoder training use W&B for metrics and configuration. Keep source code,
+figures, files and artifact relationships on the host. Extraction, analysis,
+standalone evaluation and validation must work without W&B. Never add a W&B
+call to an artifact store or analysis script.
 
 ## Retention and recovery
 
@@ -47,7 +46,7 @@ Do not edit completed manifests or overwrite a published artifact with changed
 results. Use catalog location mappings for moved legacy paths. Keep unique
 historical output additions even if a neighboring manifest is duplicated.
 Do not delete a working directory until its durable outputs, essential provenance,
-and required remote synchronization have been checked. Failed jobs and resume
+and local file integrity have been checked. Failed jobs and resume
 snapshots require an explicit retention decision.
 
 The checkpoint inventory is derived from artifact records. Rebuild it after
@@ -61,12 +60,10 @@ the workstation. Preserve references to workstation-only products as references.
 
 ## Validation and reporting
 
-Run relevant tests on authorized compute, keeping the tests directory unchanged
-for this cleanup. Check checkpoint publication/recovery, artifact integrity,
-configuration resolution, training/resume, extraction, and downstream decoding
-as appropriate. Keep synthetic validation outputs distinct from scientific runs
-using purpose metadata within the same two W&B projects.
+Run relevant tests on authorized compute. Check checkpoint recovery, artifact
+integrity, configuration resolution, training/resume, extraction and downstream
+decoding as appropriate. Use local fixtures and a mocked SDK for tracking tests.
 
-Report exact inputs, durable outputs, test results, W&B links and sync state.
+Report exact inputs, durable outputs, test results and any training run link.
 Distinguish full payload verification, metadata-only checks, unavailable remote
 files, and tests not run. Historical notes are evidence, not launch instructions.

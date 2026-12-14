@@ -104,8 +104,6 @@ class ArtifactStore:
     def _published(self, kind, artifact_id):
         if kind == "checkpoints":
             self._refresh_checkpoint_catalog()
-        from .tracking import publish_artifact
-        publish_artifact(self, kind, artifact_id)
 
     def identity(self, kind, recipe):
         if kind not in KINDS:
@@ -193,8 +191,6 @@ class ArtifactStore:
                 shutil.rmtree(stage)
             lock.close()
         if published:
-            # Network work never holds the artifact publication lock. A failed
-            # upload leaves retry state and does not unpublish local products.
             self._published(kind, artifact_id)
 
     def list(self, kind=None):
@@ -318,7 +314,7 @@ class ArtifactStore:
         return artifact_id
 
     def publish_checkpoint(self, path, training_provenance, label="", remove_source=False,
-                           wandb_run=None, provenance_files=()):
+                           provenance_files=()):
         """Publish retained checkpoint bytes and their provenance atomically.
 
         New products own their weights. Re-registering a legacy reference keeps
@@ -360,9 +356,6 @@ class ArtifactStore:
         payload = self.checkpoint_path(artifact_id, verify=False)
         if not payload.is_relative_to(self.root / "checkpoints"):
             payload = self.materialize_checkpoint(artifact_id)
-        if wandb_run is not None:
-            from .tracking import publish_artifact
-            publish_artifact(self, "checkpoints", artifact_id, run=wandb_run)
         if remove_source and source != payload:
             # Publication and local catalog are complete before removing the
             # working name. An explicit mapping preserves frozen input paths.

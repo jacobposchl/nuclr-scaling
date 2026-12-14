@@ -22,7 +22,7 @@ from sklearn.metrics import balanced_accuracy_score, f1_score, recall_score, roc
 from threadpoolctl import threadpool_limits
 
 from src.artifacts.store import ArtifactStore, file_digest, implementation_stamp, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 PAIR = '58fc1997f065c2771a98948575f68a5c03d8d3faf6b05194a5b7f0d2b71a85f6'
 LABELS = 'a40d53f135fc8f99642d6bfa8de329fd7d188398f50ce3415a1797e373e912a7'
@@ -354,7 +354,7 @@ def run(args):
     np.testing.assert_array_equal(metadata['uids'],np.load(root/LABELS/'statistics/statistics.npz')['uids'])
     assert (root/PAIR/'cohort.csv').read_bytes()==(root/LABELS/'cohort.csv').read_bytes()
     validation=validate_math()
-    with tracked_execution(store,'vc_pair_features',recipe,name='VC E10 · matched VB/IBL shared and residual features',group='vc-pair-20261208') as tracking:
+    with tracked_execution(store,'vc_pair_features',recipe,name='VC E10 · matched VB/IBL shared and residual features',group='vc-pair-20261208'):
         with store.build('analyses',recipe,'VC E10 VB/IBL: matched shared/residual dimensionality and plain feature probes',
                          [dict(kind='analyses',id=aid) for aid in (PAIR,LABELS,CACHE)]) as (stage,aid):
             if stage is not None:
@@ -382,7 +382,7 @@ def run(args):
                 print('COMPUTATION COMPLETE '+aid,flush=True)
         store.read('analyses',aid,verify=True)
         write_json(args.work/'status.json',dict(state='completed',artifact_id=aid,output=str(store.path('analyses',aid)),
-                                               synchronization=read_receipt(store,'analyses',aid)))
+                                               tracking_status='disabled'))
 
 
 if __name__=='__main__':

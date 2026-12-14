@@ -1,5 +1,8 @@
 # Project cleanup and migration status
 
+This is a historical record. For current work use the
+[training-only W&B policy](WANDB_WORKFLOW.md). Past allocations grant no current authorization.
+
 Updated 2026-12-08. The user approved the [artifact-only target](TARGET_WORKFLOW.md)
 and authorized existing allocation 11966481 for validation. Scope is Betty
 repository organization, matching code, and W&B. Workstation changes and Globus
@@ -30,9 +33,8 @@ The migration implements these decisions together:
   `artifacts/catalog/locations.json`; do not rewrite scientific history.
 - Archive useful execution records, result bundles, figures, and unique additions.
   Verify duplicate contents before consolidating them.
-- Use W&B `pretraining` for NuCLR and ZEN decoder training, and `analysis` for
-  extraction and downstream work, with exact artifact dependencies and explicit
-  synchronization state.
+- At migration time, W&B held training and analysis records in two projects.
+  New runs follow the training-only policy linked above.
 - Preserve historical remote runs, artifacts, files, and reports before retiring
   old projects. External file references do not imply uploaded payload backups.
 
@@ -98,9 +100,8 @@ in `artifacts/catalog/migration/historical-publication-approval.json`,
 
 ## Validation
 
-Validation runs inside the supplied allocation, never on the login node.
-Track configuration equivalence, publication/recovery, relocation integrity,
-training/resume, extraction, decoder behavior, and W&B synchronization separately.
+Migration validation ran inside the supplied allocation and included checks
+of the former W&B synchronization workflow.
 Checks passed for configuration equivalence, artifact publication and recovery,
 local payload integrity, targeted pipeline regressions, a bounded B200 ZEN
 step, and an actual online checkpoint-to-collection-to-analysis publication.

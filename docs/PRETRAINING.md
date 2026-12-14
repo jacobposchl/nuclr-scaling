@@ -106,18 +106,17 @@ captured, so resume is not a bitwise continuation of the sample sequence.
 Retained epochs and rolling `last.pt` serve different purposes; downstream
 extraction should identify an exact retained checkpoint.
 
-Retained epoch checkpoints publish automatically with their configuration, source
-provenance, and W&B relationship. Improved `best.pt` files also get immutable
+Retained epoch checkpoints publish locally with their configuration, source
+provenance, and training run ID when available. Improved `best.pt` files also get immutable
 snapshots. The mutable `last.pt` file remains working state. The generated
 `artifacts/catalog/checkpoints.json` supplies epoch identities and actual file
 locations for selection; the user operates transfers separately. Rebuild it with
 `python -m src.artifacts.catalog --store artifacts` when recovering an interrupted
 publication.
 
-New products upload to W&B by default; failures leave retry receipts under
-`artifacts/catalog/wandb/`. Use `scripts/sync_artifacts.py` to inspect and retry.
-Historical reference-only artifacts remain references until explicitly uploaded.
-An existing W&B record does not establish that its large payload is backed up.
+[W&B tracking](WANDB_WORKFLOW.md) records training curves, settings and the
+Git commit when available. Checkpoint files, code, Git diffs and embedding
+exports stay on the host. Resuming from a checkpoint never uploads its bytes.
 
 Resuming an archived execution reads its frozen records and checkpoint through
 the location catalog, then creates a fresh working execution. It never writes

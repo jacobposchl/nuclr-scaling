@@ -148,7 +148,7 @@ def main():
             raise RuntimeError("Checkpoint is missing dataset provenance")
         # Verify model, loss, optimizer, scheduler and progress restoration through
         # the production resume path; do not launch a second epoch.
-        trainer.logger.wandb_run.finish()
+        trainer.logger.finish()
         resumed_cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
         resumed_cfg.ckpt.load_from = str(checkpoint)
         resumed_cfg.ckpt.resume = True
@@ -178,7 +178,7 @@ def main():
         equal_state(trainer.ssl_loss.state_dict(), restored.ssl_loss.state_dict())
         _, restored_embeddings = evaluate(restored.model, restored.ssl_loss)
         torch.testing.assert_close(trained_embeddings, restored_embeddings, rtol=0, atol=0)
-        restored.logger.wandb_run.finish()
+        restored.logger.finish()
         report.update(status="passed", optimizer_steps=expected_steps,
                       dataset_batch_counts=dict(datasets),
                       first_loss=losses[0], last_loss=losses[-1], mean_loss=float(np.mean(losses)),

@@ -18,8 +18,6 @@ import torch.multiprocessing as mp
 from torch.utils.data import DataLoader
 from torch import Tensor
 
-import wandb
-
 from src.metrics.metrics import METRIC_DICT
 from src.utils.stitcher import BehaviorStitcher
 from src.samplers import DistributedSamplerWrapper
@@ -112,7 +110,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             self.push_logs()
             if self.cfg.get("artifact_root") is not None:
                 self._publish_results(evaluation_only=True)
-            self.logger.wandb_run.finish()
+            self.logger.finish()
             return result
         if self.cfg.val.first:
             self.val_epoch()
@@ -146,7 +144,7 @@ class ZeroshotBehaviorTrainer(Trainer):
                 break
         if self.cfg.get("artifact_root") is not None:
             self._publish_results()
-        self.logger.wandb_run.finish()
+        self.logger.finish()
         return dict(self._early_stopping_dict)
 
     def _publish_results(self, evaluation_only=False):
@@ -296,7 +294,7 @@ class ZeroshotBehaviorTrainer(Trainer):
         Args:
             loader: the dataloader
             name: name used as a prefix for logging
-            plot_every: plot every n-th recording's predictions in the logs
+            plot_every: save every n-th recording's predictions locally
         Returns:
             the main metric
         """
@@ -360,13 +358,13 @@ class ZeroshotBehaviorTrainer(Trainer):
                     fig, ax = plt.subplots(figsize=(5, 4))
                     ax.plot(target[50 * 0 : 50 * 5].cpu().float())
                     ax.plot(pred[50 * 0 : 50 * 5].cpu().float())
-                    self.logger.log(f"{name}_plots/{rid}", wandb.Image(fig))
+                    self.logger.save_figure(f"{name}_plots/{rid}", fig, self.train_step)
                     plt.close()
 
                     fig, ax = plt.subplots(figsize=(5, 4))
                     ax.plot(target[50 * 0 : 50 * 5].cpu().float())
                     ax.plot(pred_matched[50 * 0 : 50 * 5].cpu().float())
-                    self.logger.log(f"{name}_matched_plots/{rid}", wandb.Image(fig))
+                    self.logger.save_figure(f"{name}_matched_plots/{rid}", fig, self.train_step)
                     plt.close()
 
         means = {

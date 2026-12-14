@@ -23,7 +23,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score, confusion_matrix, roc_auc_score
 from scripts.compare_e10_visual_regions import read_dataset
 from src.artifacts.store import ArtifactStore, digest, file_digest, write_json
-from src.artifacts.tracking import tracked_execution, read_receipt
+from src.artifacts.tracking import tracked_execution
 
 PARENT = 'dfa23fb819e0a71451eabea3727bd7b19a958333f519ff25b70f3aa421c271e8'
 COLLECTION = '769204f4448cdd02886e14c49f412979bfa09d544fe8e351f0614220c7612710'
@@ -283,7 +283,7 @@ def render(folder, summary, records):
 def run(args):
     args.work.mkdir(parents=True, exist_ok=True)
     store = ArtifactStore(ROOT/'artifacts')
-    status = dict(computation='preparing', wandb='pending', started_at=datetime.now(timezone.utc).isoformat())
+    status = dict(computation='preparing', tracking_status='disabled', started_at=datetime.now(timezone.utc).isoformat())
     write_json(args.work/'status.json', status)
     provenance = prepare(store, args.work)
     init_worker(args.work/'data.npz')
@@ -309,7 +309,7 @@ def run(args):
     marker.write_text(identity+'\n')
     status.update(computation='running', expected_fits=len(cases), artifact_id=identity)
     write_json(args.work/'status.json', status)
-    with tracked_execution(store, 'vc_probe_learning', recipe, name='Frozen VB-only encoder: VC probe animal learning curve') as tracking:
+    with tracked_execution(store, 'vc_probe_learning', recipe, name='Frozen VB-only encoder: VC probe animal learning curve'):
         for fold in range(5):
             for weighting in ('plain', 'balanced'):
                 model = fit(np.flatnonzero(DATA['folds'] != fold), weighting)
@@ -367,13 +367,7 @@ def run(args):
                         shutil.copy2(args.work/name, stage/name)
                 print('COMPUTATION_COMPLETE', aid, flush=True)
         store.read('analyses', aid, verify=True)
-        receipt = read_receipt(store, 'analyses', aid) or {}
-        status.update(computation='completed', wandb=receipt.get('state', 'pending'),
-                      remote_payload_complete=receipt.get('remote_payload_complete', False),
-                      output=str(store.path('analyses', aid)), run_url=tracking.url if tracking else None)
-        if tracking is not None:
-            import wandb
-            tracking.log({p.stem: wandb.Image(str(p)) for p in store.path('analyses', aid).glob('*.png')})
+        status.update(computation='completed', output=str(store.path('analyses', aid)))
     status['finished_at'] = datetime.now(timezone.utc).isoformat()
     write_json(args.work/'status.json', status)
     print(json.dumps(status), flush=True)

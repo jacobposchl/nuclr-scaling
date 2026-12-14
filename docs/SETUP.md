@@ -57,5 +57,5 @@ The held-out sessions and QC rules are part of the scientific input.
 - Keep credentials in the established environment/credential store. Do not
   record secrets in run configuration, documentation, or source snapshots.
 
-W&B uses `pretraining` for NuCLR and ZEN training and `analysis` for extraction
-and downstream work. See [WORKFLOW.md](WORKFLOW.md) for tracking and retention.
+Only NuCLR and ZEN training use [W&B](WANDB_WORKFLOW.md). Extraction,
+analysis, evaluation and validation require no W&B login.
