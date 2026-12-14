@@ -81,6 +81,23 @@ An interrupted build cannot produce a ready final directory. Rebuilding the
 same selection verifies and reuses the package; changed selections have new IDs.
 The plan is frozen: create a new plan file after changing a selection.
 
+### Stage the inductive IBL and joint runs together
+
+[The pinned selection](../configs/packages/inductive-ibl-joint.json) lists the
+10 IBL-only collections from E5 to E50 and the 41 joint collections from E1 to
+E41. Each includes VB, VC and IBL unit means. The planner selects the linked
+weights and checks each epoch. For older checkpoints without a recorded run ID,
+it uses the catalog's rule for reading the original checkpoint directory.
+The manifests and session split labels stay unchanged.
+
+On authorized Betty compute, use the module `scripts.stage_transfer_packages`
+with `--store` set to the shared artifact root, `--selection` set to
+`configs/packages/inductive-ibl-joint.json`, `--output` set to the job output
+directory and `--output-parent` set to the dedicated transfer folder under
+`artifacts/.working/packages/`. The plans stay in the job output directory.
+Wait for the job's `transfer-ready.json` before selecting its recorded parent
+folder in Globus. Verify and import the two child packages individually.
+
 ## Transfer and use on the workstation
 
 Select the complete ready folder in Globus. Keep the package structure intact.

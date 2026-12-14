@@ -17,6 +17,7 @@ import socket
 import tempfile
 from datetime import datetime, timezone
 
+from .catalog import checkpoint_origin
 from .lifecycle import atomic_json, catalog_lock, record_locations, working_path
 from .store import ArtifactStore, digest, file_digest
 
@@ -76,6 +77,8 @@ def plan_package(store, runs, epochs='all', products=('checkpoints',),
         training = manifest['recipe'].get('training', {})
         run = training.get('run_id')
         epoch = training.get('completed_epochs', training.get('epoch'))
+        if not run and epoch is not None and 'reference.json' in manifest['files']:
+            _, run = checkpoint_origin(store, manifest)
         if run in runs and epoch is not None and (wanted is None or epoch in wanted):
             checkpoints.append((run, int(epoch), manifest))
     for run in runs:

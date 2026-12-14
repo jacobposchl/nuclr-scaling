@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts.stage_transfer_packages import plan_transfer, stage_transfer
 from src.artifacts import packages as pkg
 from src.artifacts.store import ArtifactStore, file_digest
 from src.artifacts.lifecycle import atomic_json
@@ -182,6 +183,35 @@ class PackageValidation(unittest.TestCase):
         pkg.import_package(destination, received)
         path = destination.checkpoint_path(identity, verify=True)
         self.assertTrue(path.is_relative_to(destination.root))
+
+    def test_transfer_with_legacy_run_directory_and_pinned_epochs(self):
+        original = self.root / 'old/checkpoints/061dk8lx/epoch_5.pt'
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b'legacy')
+        identity = self.artifact('checkpoints', {
+            'checkpoint_sha256': file_digest(original), 'training': {'completed_epochs': 5}},
+            {'reference.json': json.dumps({'path': str(original)}).encode()})
+        legacy = self.collection(identity, 'VB')
+        selection = {'datasets': ['VB'], 'output_mode': 'unit_mean', 'packages': [
+            {'name': 'legacy', 'run_id': '061dk8lx', 'collections': {'5': legacy}},
+            {'name': 'modern', 'run_id': 'testrun1',
+             'collections': {'5': self.collections[0], '10': self.collections[1]}}]}
+        parent = self.root / 'transfer'
+        summary = stage_transfer(self.store, selection, self.root / 'plans', parent)
+        self.assertEqual(len(list(parent.iterdir())), 2)
+        self.assertEqual([r['artifacts'] for r in summary['packages'].values()], [2, 4])
+        original.unlink()
+        destination = ArtifactStore(self.root / 'received/artifacts')
+        pkg.import_package(destination, summary['packages']['legacy']['path'])
+        self.assertEqual(destination.checkpoint_path(identity).read_bytes(), b'legacy')
+        self.assertNotIn('run_id', destination.read('checkpoints', identity)['recipe']['training'])
+
+    def test_transfer_rejects_swapped_epochs(self):
+        selection = {'datasets': ['VB'], 'output_mode': 'unit_mean', 'packages': [
+            {'name': 'modern', 'run_id': 'testrun1',
+             'collections': {'5': self.collections[1], '10': self.collections[0]}}]}
+        with self.assertRaisesRegex(ValueError, 'Unexpected epoch mapping'):
+            plan_transfer(self.store, selection)
 
     def test_package_metadata_and_identity_tampering(self):
         folder = self.build()

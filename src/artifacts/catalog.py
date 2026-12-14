@@ -49,18 +49,29 @@ def _current_wandb_producer(row, migrations):
             "catalog/migration/wandb-projects/ledger.json runs[" + source + "]")
 
 
-def _legacy_metadata(store, manifest, config_cache, resolve_location):
-    """Read bounded, small provenance files; never deserialize checkpoint tensors."""
+def checkpoint_origin(store, manifest):
+    """Return the original checkpoint path and run ID before location remapping."""
     training = manifest["recipe"].get("training", {})
     folder = store.path("checkpoints", manifest["id"])
     reference = json.loads((folder / "reference.json").read_text())
     original = training.get("original_path") or (None if reference.get("relative") else reference["path"])
+    run = training.get("run_id")
+    if original and not run:
+        match = re.search(r"(?:^|/)checkpoints/([a-z0-9]{8})/(?:epoch_\d+|best|last)\.pt$", original)
+        if match:
+            run = match.group(1)
+    return original, run
+
+
+def _legacy_metadata(store, manifest, config_cache, resolve_location):
+    """Read bounded, small provenance files; never deserialize checkpoint tensors."""
+    training = manifest["recipe"].get("training", {})
+    original, run = checkpoint_origin(store, manifest)
     result = {"metadata_sources": {}}
     if original:
         result["original_path"] = original
-        match = re.search(r"(?:^|/)checkpoints/([a-z0-9]{8})/(?:epoch_\d+|best|last)\.pt$", original)
-        if match and not training.get("run_id"):
-            result["run_id"] = match.group(1)
+        if run and not training.get("run_id"):
+            result["run_id"] = run
             result["metadata_sources"]["run_id"] = "inferred from checkpoint directory: " + original
     config = training.get("config")
     config_source = "manifest.recipe.training.config" if isinstance(config, dict) else None
