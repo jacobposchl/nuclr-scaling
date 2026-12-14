@@ -18,10 +18,11 @@ The following presets describe the current held-out/QC experiment family:
 | `train_nuclr_vb_pretrain_parcc_30epochs` | VB pretraining sessions, 10.5M encoder, 30 epochs. |
 | `train_nuclr_vb_pretrain_parcc_50k` | VB-only inductive, unchanged 88 pretraining sessions, 10.5M encoder, approximately 50,000 optimizer updates. |
 | `train_nuclr_vc_pretrain_parcc_50k` | VC-only inductive, published 42-animal pretraining cohort, 10.5M encoder, approximately 50,000 optimizer updates. |
+| `train_nuclr_joint_inductive_probe_window_150k` | Inductive VB88/VC42/IBL391 with [probe-window sampling](#joint-probe-window-pretraining), batch 126, 41 epochs and 149,978 updates. |
 | `train_nuclr_ibl_pretrain_qc_10m_parcc_50epochs` | Neural-QC IBL pretraining population, 10.5M encoder, 50 epochs. |
 
 Resolve each preset and inspect its registry and split manifest before choosing
-it. The joint presets use 88 VB pretraining sessions, 58 VC sessions, and 391
+it. The older joint 30-epoch presets use 88 VB pretraining sessions, 58 VC sessions, and 391
 neural-QC-eligible IBL pretraining sessions. Those joint presets hold out the VB
 and IBL evaluation populations and include all 58 VC sessions. Equal epochs
 across different populations do not imply equal numbers of training updates.
@@ -70,6 +71,65 @@ loader, and checks finite gradients and a largest-population memory stress case.
 Use `--audit-only` to count windows and optimizer updates first. Both modes require
 an existing authorized allocation; use `scripts/run_existing_gpu.sh <job-id>`.
 Validation outputs are explicitly marked and are not the full scientific run.
+
+### Joint probe-window pretraining
+
+The [150k preset](../configs/train_nuclr_joint_inductive_probe_window_150k.yaml)
+uses the [inductive split](../configs/splits/allen_ibl_inductive_pretrain_probe_qc.json).
+All three datasets contribute only pretraining sessions during optimization.
+IBL probes marked FAIL are excluded.
+
+| Dataset | Pretraining sessions | Held-out sessions | Pairs per epoch | Target share |
+| --- | ---: | ---: | ---: | ---: |
+| VB | 88 | 15 | 222,177 | 48.21% |
+| VC | 42 | 16 | 112,102 | 24.33% |
+| IBL | 391 | 29 | 126,550 | 27.46% |
+| Total | 521 | 60 | 460,829 | 100% |
+
+Both temporal views come from the same probe. The
+[sampler](../src/samplers/probe_window.py) sums `floor(duration / 20s)` across
+valid intervals for each probe. It draws that many pairs with fresh continuous
+start times each epoch. Longer recordings contribute more pairs. Each effective
+batch approximates the dataset shares above, with cumulative deficits determining
+rounding. The [trainer](../src/trainers/probe_window_pretrainer.py) checks the
+configured capacities and requires one GPU.
+
+Two micro-batches of 63 form an effective batch of 126. Each valid probe pair
+contributes equally to the positive and negative loss terms. The final 47 pairs
+retain their actual weight. This gives 3,657 full updates plus one partial
+update per epoch, or **149,978 updates over 41 epochs**. The schedule has one
+warmup epoch. Retained checkpoints and rolling resume state are saved every epoch.
+
+#### Execution and tracking
+
+- The [benchmark](../scripts/benchmark_probe_window_batches.py) measures input
+  stalls, CPU and GPU activity, throughput and peak memory. It supports
+  `--stress` for the largest probe. Compare throughput at fixed sample exposure
+  when changing batch size. The original preset used 56 loader processes on
+  28 logical CPUs with one math thread each to overlap reads.
+- The [validator](../scripts/validate_probe_window_pretraining.py) checks
+  deterministic sampling, exposure, batch composition, gradients, the partial
+  tail and largest-probe memory. By default it runs 20 warmup and 100 timed
+  updates on disposable weights. Both diagnostics save `resolved_config.yaml`
+  and `result.json` with a local per-update loss trace and no W&B run.
+- The [stage runner](../scripts/run_joint_probe_window.sh) checks the frozen
+  source and validation receipt before training. Only authorized pretraining
+  uses the [training logger](WANDB_WORKFLOW.md). It inherits the launch mode.
+- Extraction reads the frozen registry and split manifest, including all 581
+  sessions with pretraining and held-out labels preserved. It computes neuron
+  means over eligible complete 20-second windows without probe dropout. The
+  local `extraction-receipt.json` links the training run ID to each verified
+  epoch, collection ID and path. No W&B sync is needed.
+
+The [original supervisor](../scripts/run_joint_probe_window_pipeline.py)
+chains validation, training and extraction in an existing Betty allocation.
+**It cancels the supplied allocation after successful extraction.** Its
+supervisor mode requires explicit authorization for the whole sequence and
+allocation release. A failed stage stops the chain. Historical receipts and
+plans do not authorize a new launch or cancellation. Follow the
+[execution rules](WORKFLOW.md) for new work.
+
+### Earlier configurations
 
 Older full-population, rate-separated, probe-balanced, and scaling experiments
 remain documented in [the historical workflow notes](history/WORKFLOW_NOTES.md).

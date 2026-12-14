@@ -1,0 +1,44 @@
+defaults:
+  - train_nuclr_allen_ibl_parcc_30epochs_compiled
+  - _self_
+
+# Fresh standard 10.5M NuCLR: 88 VB, 42 VC, 391 IBL pretraining sessions.
+# One epoch = 460,829 probe pairs. Batch 126 -> 3,658 updates, retaining tail.
+# 41 epochs = 149,978 updates, the nearest whole-epoch budget to 150,000.
+trainer:
+  _target_: src.trainers.probe_window_pretrainer.ProbeWindowPreTrainer
+dataset:
+  _target_: src.datasets.probe_balanced.ProbeBalancedDataset
+  registry: configs/registries/parcc_allen_ibl_probe_qc.json
+  split_manifest: configs/splits/allen_ibl_inductive_pretrain_probe_qc.json
+  probe_qc: exclude_fail
+  window_length: ${views.duration}
+loss:
+  weighting: equal_probe
+samples_per_recording: null
+expected_probe_window_capacity:
+  allen_visual_behavior: 222177
+  allen_visual_coding: 112102
+  ibl_brain_wide_bench_2026: 126550
+num_epochs: 41
+batch_size: 126
+micro_batch_size: 63
+# Overlap file reads within the existing 28-logical-CPU allocation. Benchmarks
+# showed low worker CPU activity and substantially fewer input stalls at 56.
+num_workers: 56
+compile_kernels: true
+train_transform:
+  transforms:
+    - _target_: src.datasets.probe_balanced.ProbeUnitDropout
+      min_units: 0.5
+ckpt:
+  enable: true
+  load_from: null
+  resume: false
+  every_n_epochs: 1
+  save_last: true
+save_embs:
+  enable: false
+wandb:
+  name: nuclr-joint-inductive-probe-window-150k-batch126-41epochs
+  tags: [nuclr, pretraining, joint, inductive, probe_window, capacity_proportional]
