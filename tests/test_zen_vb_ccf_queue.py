@@ -93,7 +93,9 @@ class PaperCCFTests(unittest.TestCase):
                            embedding_provenance=self.embedding, decoder_protocol=protocol, ccf_provenance=coords), checkpoint)
             return SimpleNamespace(pid=1, wait=lambda: 0)
 
-        with (patch.object(ccf, "verify_source"), patch.object(ccf.subprocess, "Popen", side_effect=start)):
+        # Leave subprocess available to libraries that inspect the platform on import.
+        with patch.object(ccf, "verify_source"), patch.object(ccf, "subprocess", wraps=subprocess) as child:
+            child.Popen.side_effect = start
             result = ccf.run_pair(args, self.root / "out", baseline, None)
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["state"], "complete")
@@ -106,8 +108,8 @@ class PaperCCFTests(unittest.TestCase):
 class CCFQueueTests(unittest.TestCase):
     def test_worker_socket_under_long_job_path(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # Same 77-byte base path as the workstation's Eden job output.
-            deep = Path(tmp) / ("a" * (76 - len(os.fsencode(tmp))))
+            # Eden's TMPDIR may itself already exceed the 77-byte test threshold.
+            deep = Path(tmp) / ("a" * max(1, 76 - len(os.fsencode(tmp))))
             deep.mkdir()
             with patch.dict(os.environ, TMPDIR=str(deep)):
                 with ccf.stage_environment() as env:
