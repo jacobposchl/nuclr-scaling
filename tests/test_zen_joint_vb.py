@@ -1,6 +1,7 @@
 """Joint VB extraction and queue invariants, using only local CPU fixtures."""
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 import tempfile
@@ -52,6 +53,28 @@ class JointRewardTests(unittest.TestCase):
             self.assertEqual(dst.checkpoint_path(cid).read_bytes(), weights.read_bytes())
             self.assertEqual(dst.read('checkpoints', cid)['files'], src.read('checkpoints', cid)['files'])
             self.assertFalse(src.checkpoint_path(cid).samefile(dst.checkpoint_path(cid)))
+
+    def test_existing_headers_only_affect_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sweep.subprocess, 'run') as run:
+            folder = Path(tmp)
+            (folder / 'Python.h').touch()
+            version = folder / 'patchlevel.h'
+            version.write_text(f'#define PY_MAJOR_VERSION {sys.version_info.major}\n'
+                               f'#define PY_MINOR_VERSION {sys.version_info.minor}\n')
+            run.return_value.returncode = 0
+            original = sweep.os.environ.get('CPATH')
+            with patch.object(sweep, 'stage_environment', side_effect=lambda: nullcontext({'CPATH': 'existing'})):
+                sweep.run_stage(folder, 'extract', 'fixture', python_include=folder)
+                self.assertTrue(run.call_args.kwargs['env']['CPATH'].startswith(tmp))
+                self.assertEqual(sweep.os.environ.get('CPATH'), original)
+                sweep.run_stage(folder, 'train', 'fixture')
+                self.assertEqual(run.call_args.kwargs['env']['CPATH'], 'existing')
+                version.write_text('#define PY_MAJOR_VERSION 1\n')
+                other = folder / 'other'
+                other.mkdir()
+                with self.assertRaisesRegex(ValueError, 'do not match'):
+                    sweep.run_stage(other, 'extract', 'fixture', python_include=folder)
+                self.assertEqual(run.call_count, 2)
 
     def test_extraction_guard_and_parent(self):
         with tempfile.TemporaryDirectory() as tmp:

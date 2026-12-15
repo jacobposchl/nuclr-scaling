@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -61,9 +63,20 @@ def import_checkpoint(package, store, cid):
         raise ValueError('Conflicting local checkpoint payload')
 
 
-def run_stage(folder, stage, *command):
+def run_stage(folder, stage, *command, python_include=None):
     print(f'{folder.name}: {stage}', flush=True)
     with stage_environment() as env, (folder / f'{stage}.log').open('x') as log:
+        if stage == 'extract':
+            # The short socket directory is temporary. Reuse compiled kernels within this job.
+            env['TORCHINDUCTOR_CACHE_DIR'] = str(folder.parent / 'inductor')
+            if python_include is not None:
+                header = (python_include / 'patchlevel.h').read_text()
+                for field, number in zip(('MAJOR', 'MINOR'), sys.version_info[:2]):
+                    if not re.search(rf'^#define\s+PY_{field}_VERSION\s+{number}\b', header, re.M):
+                        raise ValueError('Python development headers do not match the interpreter')
+                if not (python_include / 'Python.h').is_file():
+                    raise ValueError('Missing Python.h')
+                env['CPATH'] = os.pathsep.join(filter(None, (str(python_include), env.get('CPATH'))))
         result = subprocess.run([sys.executable, '-u', *command], cwd=PROJECT, env=env,
                                 stdout=log, stderr=subprocess.STDOUT)
     (folder / f'{stage}_exit_code').write_text(f'{result.returncode}\n')
@@ -71,7 +84,7 @@ def run_stage(folder, stage, *command):
         raise RuntimeError(f'{stage} exited {result.returncode}, see {log.name}')
 
 
-def extract(folder, store, epoch, cid):
+def extract(folder, store, epoch, cid, python_include=None):
     work = folder / 'extraction'
     config = folder / 'extraction_config.json'
     atomic_json(config, dict(registry=REGISTRY, store=str(store.root), work_directory=str(work),
@@ -79,7 +92,7 @@ def extract(folder, store, epoch, cid):
         label=f'NuCLR-joint-inductive-E{epoch}-ZEN-VB-reward-0.8s-pretest'))
     run_stage(folder, 'extract', 'scripts/extract_zen_vb_reward.py', '--config', str(config),
               '--local', '--workers', '4', '--batch-windows', '8', '--max-batch-units', '6000',
-              '--gpu-memory-fraction', '.9')
+              '--gpu-memory-fraction', '.9', python_include=python_include)
     [entry] = read(work / 'collections.json')
     audit = read(work / 'verification.json')
     collection = entry['collection_id']
@@ -126,6 +139,7 @@ def main():
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--artifact-root', type=Path, required=True)
     parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--python-include', type=Path, help='Existing CPython headers for Triton extraction only')
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--checkpoint', nargs=2, action='append', metavar=('EPOCH', 'ID'), required=True)
     parser.add_argument('--ccf-artifact', required=True)
@@ -141,7 +155,8 @@ def main():
     verify_source(commit)
     with (root / 'queue.json').open('x') as handle:
         json.dump(dict(commit=commit, run_id=args.run_id, package=str(package.root),
-                       checkpoints=checkpoints, ccf_artifact=args.ccf_artifact), handle, indent=2)
+                       checkpoints=checkpoints, ccf_artifact=args.ccf_artifact,
+                       python_include=str(args.python_include) if args.python_include else None), handle, indent=2)
     state = dict(stage='preflight', runs={})
 
     def update(**changes):
@@ -163,7 +178,7 @@ def main():
             folder.mkdir()
             record = state['runs'][str(epoch)] = dict(checkpoint_id=cid, step=epoch * 3658)
             update(epoch=epoch, stage='extraction')
-            collection = record['collection_id'] = extract(folder, store, epoch, cid)
+            collection = record['collection_id'] = extract(folder, store, epoch, cid, args.python_include)
             update(stage='baseline')
             record['baseline'] = baseline(folder, store, epoch, collection)
             update(stage='ccf')
