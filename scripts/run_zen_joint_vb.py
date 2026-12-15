@@ -1,4 +1,4 @@
-"""Run matched ZEN VB reward decoders for frozen joint inductive checkpoints."""
+"""Run ZEN VB reward decoders for frozen joint checkpoints, optionally paired with CCF."""
 
 import argparse
 import json
@@ -142,7 +142,9 @@ def main():
     parser.add_argument('--python-include', type=Path, help='Existing CPython headers for Triton extraction only')
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--checkpoint', nargs=2, action='append', metavar=('EPOCH', 'ID'), required=True)
-    parser.add_argument('--ccf-artifact', required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--ccf-artifact', help='Also fit a paired decoder with these coordinates')
+    mode.add_argument('--no-ccf', action='store_true', help='Fit only the regular ZEN decoder')
     args = parser.parse_args()
     checkpoints = {int(e): cid for e, cid in args.checkpoint}
     if len(checkpoints) != len(args.checkpoint) or len(set(checkpoints.values())) != len(checkpoints):
@@ -155,7 +157,7 @@ def main():
     verify_source(commit)
     with (root / 'queue.json').open('x') as handle:
         json.dump(dict(commit=commit, run_id=args.run_id, package=str(package.root),
-                       checkpoints=checkpoints, ccf_artifact=args.ccf_artifact,
+                       checkpoints=checkpoints, ccf_artifact=args.ccf_artifact, no_ccf=args.no_ccf,
                        python_include=str(args.python_include) if args.python_include else None), handle, indent=2)
     state = dict(stage='preflight', runs={})
 
@@ -165,7 +167,8 @@ def main():
 
     update()
     try:
-        store.read('analyses', args.ccf_artifact)
+        if not args.no_ccf:
+            store.read('analyses', args.ccf_artifact)
         check_inputs(package, args.run_id, checkpoints)
         with store.defer_checkpoint_catalog():
             for cid in checkpoints.values():
@@ -173,7 +176,7 @@ def main():
         for epoch, cid in checkpoints.items():
             verify_source(commit)
             if shutil.disk_usage(store.root).free < 4 * 2**30:
-                raise RuntimeError('Less than 4 GiB free before the next pair')
+                raise RuntimeError('Less than 4 GiB free before the next checkpoint')
             folder = root / f'e{epoch}'
             folder.mkdir()
             record = state['runs'][str(epoch)] = dict(checkpoint_id=cid, step=epoch * 3658)
@@ -181,6 +184,10 @@ def main():
             collection = record['collection_id'] = extract(folder, store, epoch, cid, args.python_include)
             update(stage='baseline')
             record['baseline'] = baseline(folder, store, epoch, collection)
+            if args.no_ccf:
+                update(stage='baseline_complete')
+                print(f'E{epoch}: regular ZEN fit complete', flush=True)
+                continue
             update(stage='ccf')
             analysis = read(folder / 'published_results.json')['id']
             pair = run_pair(args, root / f'pair-e{epoch}', folder, commit, epoch, analysis)

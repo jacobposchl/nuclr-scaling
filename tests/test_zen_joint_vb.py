@@ -95,6 +95,44 @@ class JointRewardTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sweep.extract(folder, store, 1, 'parent')
 
+    def test_no_ccf_queues_only_regular_fits_and_skips_coordinates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            argv = ['queue', '--root', tmp, '--artifact-root', str(root / 'store'), '--package', tmp,
+                    '--run-id', 'run', '--checkpoint', '33', 'one', '--checkpoint', '38', 'two',
+                    '--no-ccf', '--local']
+            with (patch.object(sys, 'argv', argv), patch.object(sweep, 'verify_source'),
+                  patch.object(sweep, 'check_inputs'), patch.object(sweep, 'import_checkpoint'),
+                  patch.object(sweep.ArtifactStore, 'read') as read,
+                  patch.object(sweep.shutil, 'disk_usage') as disk,
+                  patch.object(sweep, 'extract', side_effect=['first', 'second']) as extract,
+                  patch.object(sweep, 'baseline', side_effect=[dict(run_id='a'), dict(run_id='b')]) as fit,
+                  patch.object(sweep, 'run_pair') as pair):
+                disk.return_value.free = 10 * 2**30
+                sweep.main()
+                read.assert_not_called()
+                pair.assert_not_called()
+                self.assertEqual([c.args[2:4] for c in extract.call_args_list], [(33, 'one'), (38, 'two')])
+                self.assertEqual([c.args[2:] for c in fit.call_args_list], [(33, 'first'), (38, 'second')])
+            config = sweep.read(root / 'queue.json')
+            self.assertTrue(config['no_ccf'])
+            self.assertIsNone(config['ccf_artifact'])
+            state = sweep.read(root / 'queue-status.json')
+            self.assertEqual(state['stage'], 'complete')
+            self.assertEqual(set(state['runs']), {'33', '38'})
+            for epoch, run in [('33', 'a'), ('38', 'b')]:
+                self.assertEqual(state['runs'][epoch]['baseline']['run_id'], run)
+                self.assertNotIn('ccf', state['runs'][epoch])
+
+    def test_requires_exactly_one_ccf_mode(self):
+        argv = ['queue', '--local', '--root', 'out', '--artifact-root', 'store', '--package', 'pkg',
+                '--run-id', 'run', '--checkpoint', '1', 'one']
+        for flags in ([], ['--no-ccf', '--ccf-artifact', 'coords']):
+            with self.subTest(flags=flags), patch.object(sys, 'argv', argv + flags), patch('sys.stderr'):
+                with self.assertRaises(SystemExit) as caught:
+                    sweep.main()
+                self.assertEqual(caught.exception.code, 2)
+
     def test_queue_retains_first_pair_if_next_extraction_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
