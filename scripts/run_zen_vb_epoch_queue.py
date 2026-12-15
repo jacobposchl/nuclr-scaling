@@ -30,13 +30,19 @@ def publish_selected_checkpoint(folder, artifact_root, label=None):
     if checkpoint["epoch"] + 1 != best["best_epoch_1based"]:
         raise ValueError("Selected model and validation-selected scores disagree")
     config = OmegaConf.to_container(OmegaConf.create(checkpoint["cfg"]), resolve=True)
-    collection = config["unit_encoder"]["collection_id"]
+    collection = config["unit_encoder"].get("collection_id")
+    embedding = checkpoint["embedding_provenance"]
+    parents = []
+    if collection:
+        parents.append(dict(kind="collections", id=collection))
+    elif (embedding.get("kind") != "zen_cache" or not embedding.get("sha256")
+          or not config["unit_encoder"].get("embs_path")):
+        raise ValueError("Selected decoder lacks a collection or verified ZEN cache")
     provenance = dict(run_id=published["run_id"], model="zen", family="ZEN",
         run_directory=str(folder), completed_epochs=checkpoint["epoch"] + 1,
         train_step=checkpoint["train_step"], checkpoint_role="best", config=config,
-        dataset=config["dataset"], embedding=checkpoint["embedding_provenance"],
-        decoder_protocol=checkpoint["decoder_protocol"],
-        parents=[dict(kind="collections", id=collection)])
+        dataset=config["dataset"], embedding=embedding,
+        decoder_protocol=checkpoint["decoder_protocol"], parents=parents)
     ccf = checkpoint.get("ccf_provenance")
     if ccf is not None:
         provenance["ccf"] = ccf

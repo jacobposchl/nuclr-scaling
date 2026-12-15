@@ -16,6 +16,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 
 from src.artifacts.lifecycle import atomic_json
+from src.artifacts.store import ArtifactStore, file_digest
 from scripts.run_zen_vb_epoch_queue import publish_selected_checkpoint
 
 
@@ -40,10 +41,30 @@ def verify_source(commit):
             raise RuntimeError("The pinned decoder checkout changed")
 
 
+def paper_cache(store, analysis, published, config, embedding):
+    """Check the original seed-42 run and frozen cache before either GPU stage."""
+    if (published["id"] != analysis or Path(published["path"]) != store.path("analyses", analysis)):
+        raise ValueError("Unexpected paper reference analysis")
+    recipe = store.read("analyses", analysis)["recipe"]
+    encoder = config["unit_encoder"]
+    if (recipe["operation"] != "zen_decoder_training" or recipe["run_id"] != published["run_id"]
+            or recipe["embedding"] != embedding or embedding.get("kind") != "zen_cache"
+            or encoder.get("collection_id") or not encoder.get("embs_path")
+            or config["seed"] != 42 or config.get("ccf") is not None):
+        raise ValueError("Expected the paired seed-42 ZEN cache baseline")
+    path = store.resolve_path(encoder["embs_path"]).resolve(strict=True)
+    if str(path) != embedding["path"] or file_digest(path) != embedding["sha256"]:
+        raise ValueError("Paper embedding cache differs from the recorded baseline")
+    return str(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True, help="Completed no-CCF run or parent of eN runs")
-    parser.add_argument("--epochs", nargs="+", type=int, help="Pair these encoder epochs in order")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--epochs", nargs="+", type=int, help="Pair these encoder epochs in order")
+    source.add_argument("--paper-reference", metavar="ANALYSIS_ID",
+                        help="Use the imported cache of this completed no-CCF reference analysis")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--ccf-artifact", required=True)
     parser.add_argument("--local", action="store_true", help="Use an explicitly authorized local GPU")
@@ -81,6 +102,7 @@ def main():
 
 
 def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysis=None):
+    paper = getattr(args, "paper_reference", None)
     root.mkdir(parents=True, exist_ok=True)
     with (root / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -96,6 +118,8 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
         def run_stage(stage, command):
             state.update(state=stage, command=command)
             with stage_environment() as env, (root / f"{stage}.log").open("x") as log:
+                if paper:
+                    env["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
                 child = subprocess.Popen(command, cwd=PROJECT, stdout=log, stderr=subprocess.STDOUT,
                                          env=env)
                 state["child_pid"] = child.pid
@@ -117,37 +141,49 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 raise ValueError("Paired baseline changed since the queue started")
             from hydra import compose, initialize_config_dir
             from omegaconf import OmegaConf
-            from src.artifacts.store import ArtifactStore
             from src.decoding.ccf import verify_ccf_baseline
 
             previous = OmegaConf.to_container(OmegaConf.load(results / "config.yaml"), resolve=True)
             artifact_root, data_root = previous["artifact_root"], previous["data_root"]
-            collection = previous["unit_encoder"]["collection_id"]
             embedding = json.loads((results / "embeddings.json").read_text())
-            encoder = ArtifactStore(artifact_root).read("checkpoints", embedding["recipe"]["checkpoint_id"])
-            encoder_epoch = encoder["recipe"]["training"]["completed_epochs"]
-            if expected_epoch is not None and encoder_epoch != expected_epoch:
-                raise ValueError(f"Expected encoder E{expected_epoch}, found E{encoder_epoch}")
-            output = root / f"e{encoder_epoch}"
+            store = ArtifactStore(artifact_root)
+            if paper:
+                cache = paper_cache(store, paper, published, previous, embedding)
+                name = "paper42"
+                encoder_args = ["unit_encoder=zen_vb_paper", f"unit_encoder.embs_path={cache}"]
+                validation_args = ["--embeddings", "zen_vb_paper", "--embedding-cache", cache]
+                state.update(baseline_analysis=paper, baseline_run_id=published["run_id"],
+                             embedding_cache=cache, embedding_sha256=embedding["sha256"])
+            else:
+                collection = previous["unit_encoder"]["collection_id"]
+                encoder = store.read("checkpoints", embedding["recipe"]["checkpoint_id"])
+                encoder_epoch = encoder["recipe"]["training"]["completed_epochs"]
+                if expected_epoch is not None and encoder_epoch != expected_epoch:
+                    raise ValueError(f"Expected encoder E{expected_epoch}, found E{encoder_epoch}")
+                name = f"e{encoder_epoch}"
+                encoder_args = ["unit_encoder=zen_vb_collection", f"unit_encoder.collection_id={collection}"]
+                validation_args = ["--collection-id", collection]
+                state.update(collection_id=collection, encoder_epoch=encoder_epoch)
+            output = root / name
             if output.exists():
                 raise ValueError(f"Refusing to overwrite {output}")
-            overrides = ["unit_encoder=zen_vb_collection", f"unit_encoder.collection_id={collection}",
+            overrides = [*encoder_args,
                 f"data_root={data_root}", f"artifact_root={artifact_root}", f"output_dir={output}",
                 f"ccf.artifact_id={args.ccf_artifact}", "seed=42", "batch_size=128", "micro_batch_size=null",
                 "num_workers=25", "persistent_workers=true", "zen_reference_behavior=true",
                 "dataset.reward_protocol=change_aligned", "dataset.context_window=0.8", "disable_pbar=true",
                 "progress_every_n_batches=10",
-                f"wandb.name=zen-vb-reward-e{encoder_epoch}-ccf-seed42-reference",
+                f"wandb.name=zen-vb-reward-{name}-ccf-seed42-reference",
                 "ckpt.every_n_epochs=null", "ckpt.publish_best=false"]
             with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):
                 cfg = compose(config_name="train_zen_vb_ccf", overrides=overrides)
             verify_ccf_baseline(previous, OmegaConf.to_container(cfg, resolve=True))
             if shutil.disk_usage(artifact_root).free < 2 * 2**30:
                 raise RuntimeError("Less than 2 GiB free for decoder outputs")
-            state.update(output=str(output), baseline_results=str(results), collection_id=collection,
-                         encoder_epoch=encoder_epoch, seed=42, batch_size=128, num_workers=25)
+            state.update(output=str(output), baseline_results=str(results),
+                         seed=42, batch_size=128, num_workers=25)
             run_stage("validation", [sys.executable, "-u", "scripts/validate_zen_decoder.py",
-                "--dataset", "vb", "--task", "reward", "--collection-id", collection,
+                "--dataset", "vb", "--task", "reward", *validation_args,
                 "--ccf-artifact", args.ccf_artifact, "--data-root", data_root, "--artifact-root", artifact_root,
                 "--batch-size", "128", "--num-workers", "25", "--output", str(root / "validation"),
                 *(["--local"] if args.local else [])])
@@ -161,14 +197,18 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 raise ValueError("Validation does not match the paired baseline and CCF source")
             state["ccf_coverage"] = validation["ccf"]["coverage"]
             run_stage("training", [sys.executable, "-u", "train.py", "--config-name", "train_zen_vb_ccf", *overrides])
-            (output / "exit_code").write_text("0\n")
             state.update(state="retaining_selected_checkpoint")
             update()
-            state.update(publish_selected_checkpoint(output, artifact_root))
-            current_results = Path(state["results"])
+            current_results = Path(json.loads((output / "published_results.json").read_text())["path"])
+            if (json.loads((current_results / "embeddings.json").read_text()) != embedding
+                    or json.loads((current_results / "ccf.json").read_text()) != validation["ccf"]):
+                raise ValueError("Completed run differs from the validated embeddings or CCF source")
             if json.loads((current_results / "protocol.json").read_text()) != json.loads((results / "protocol.json").read_text()):
                 raise ValueError("Completed run protocol differs from baseline")
             verify_source(commit)
+            label = "ZEN VB paper seed-42 + CCF selected decoder" if paper else None
+            state.update(publish_selected_checkpoint(output, artifact_root, label=label))
+            (output / "exit_code").write_text("0\n")
             state.update(state="complete")
             (root / "exit_code").write_text("0\n")
             print(json.dumps(state, indent=2), flush=True)
