@@ -1,0 +1,46 @@
+{
+  "sessions": [
+    "715093703",
+    "750332458",
+    "799864342"
+  ],
+  "dataset": "allen_visual_coding",
+  "areas": [
+    "VISp",
+    "VISal",
+    "VISam",
+    "VISl",
+    "VISpm",
+    "VISrl"
+  ],
+  "hz": [
+    1,
+    2,
+    4,
+    8,
+    15
+  ],
+  "bin_s": 0.02,
+  "bins": 98,
+  "seed": 42,
+  "warmup": 32,
+  "cycles": 8,
+  "lr": 0.03,
+  "grad_clip": 5,
+  "base": 0.99,
+  "fixed_grid": [
+    0.9,
+    0.95,
+    0.98,
+    0.99,
+    0.995,
+    0.9975,
+    0.999
+  ],
+  "fork_grid": [
+    0.99,
+    0.995,
+    0.9975,
+    0.99875
+  ]
+}
