@@ -1,0 +1,38 @@
+{
+  "source_run": "8zqz0ko7",
+  "collections": {
+    "E5": {
+      "id": "fb5709799a1d1f992e9bc576ba69a49622dbb36683a818ba8c36e4359659346b",
+      "checkpoint_id": "0b5c661fb67342f828179238e3d2475228e9cbd050f2655467a767311accb680"
+    },
+    "E112": {
+      "id": "16d43779f08d1f3ac849fb744f26a7d2cdd9d9f2c97eb6b9eeda6b6ad38856a5",
+      "checkpoint_id": "5e5b2af6b55e73dc12f940c7f30ac5390021121e75e9eb770bcb8e15b0377181"
+    }
+  },
+  "regions": [
+    "VISal",
+    "VISam",
+    "VISl",
+    "VISp",
+    "VISpm",
+    "VISrl"
+  ],
+  "seed": 42,
+  "epochs": 30,
+  "rounds_per_epoch": 4,
+  "learning_rate": 0.03,
+  "fixed_grid": [
+    0.9,
+    0.95,
+    0.98,
+    0.99,
+    0.995,
+    0.9975,
+    0.999
+  ],
+  "min_decay": 0.99,
+  "max_decay": 0.9975,
+  "evidence_decay": 0.9,
+  "reference_decay": 0.995
+}
