@@ -1,4 +1,4 @@
-"""Validate and train one seed-42 ZEN VB running-speed decoder from the paper cache."""
+"""Validate and train seed-42 ZEN VB running-speed decoders with frozen embeddings."""
 
 import argparse
 import json
@@ -33,7 +33,7 @@ def reference_inputs(store, reference):
     return cache, embedding["sha256"], config["data_root"]
 
 
-def check_validation(report, digest):
+def check_validation(report, digest=None, *, embedding=None):
     expected = dict(status="passed", task="running_speed", dataset="vb", ccf=None,
                     zen_reference_behavior=True, context_window=.8, batch_size=128,
                     num_workers=25, persistent_workers=True,
@@ -41,8 +41,13 @@ def check_validation(report, digest):
     if any(report[k] != value for k, value in expected.items()):
         raise ValueError("Invalid running-speed decoder settings")
     source = report["embedding_source"]
-    if source["sha256"] != digest or source["dimension"] != 256:
-        raise ValueError("Unexpected reference cache")
+    if source["dimension"] != 256 or (digest is None) == (embedding is None):
+        raise ValueError("Expected one 256-D embedding source")
+    if embedding is None:
+        if source["sha256"] != digest:
+            raise ValueError("Unexpected reference cache")
+    elif source != embedding or report["reward_protocol"] != "change_aligned":
+        raise ValueError("Validation does not match the reward embedding and window")
     for split, windows in (("train", 19974), ("val", 4520), ("test", 1596)):
         audit = report["running_speed_audit"][split]
         batch = report["batches"][split]
@@ -61,19 +66,35 @@ def main():
     args = parser.parse_args()
     store = ArtifactStore(args.artifact_root)
     root = working_path(args.root, store.root)
+    cache, digest, data = reference_inputs(store, args.paper_reference)
+    run_speed(root, store, data, args.paper_reference, cache=cache, digest=digest)
+
+
+def run_speed(root, store, data, reference, *, cache=None, digest=None, embedding=None, name="paper42"):
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free < 2 * 2**30:
         raise RuntimeError("Less than 2 GiB free for decoder outputs")
-    cache, digest, data = reference_inputs(store, args.paper_reference)
-    state = dict(paper_reference=args.paper_reference, cache_sha256=digest, task="running_speed",
-                 seed=42, ccf=False, selection="mean validation R2")
+    state = dict(task="running_speed", seed=42, ccf=False, selection="mean validation R2")
+    if embedding is None:
+        if not cache or not digest:
+            raise ValueError("Expected the verified reference cache")
+        state.update(paper_reference=reference, cache_sha256=digest)
+        validation_args = ["--embeddings", "zen_vb_paper", "--embedding-cache", cache]
+        encoder_args = ["unit_encoder=zen_vb_paper", f"unit_encoder.embs_path={cache}"]
+        label = "seed-42 reference"
+    else:
+        collection = embedding["collection_id"]
+        state.update(reward_analysis=reference, collection_id=collection)
+        validation_args = ["--embeddings", "zen_vb_collection", "--collection-id", collection]
+        encoder_args = ["unit_encoder=zen_vb_collection", f"unit_encoder.collection_id={collection}"]
+        label = name
 
     def stage(name, *command):
         with (root / f"{name}.log").open("x") as log, stage_environment() as env:
             env["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
             env["WANDB_MODE"] = "disabled"
             atomic_json(root / "run-status.json", dict(state, state=name))
-            print(f"Starting {name}", flush=True)
+            print(f"Starting {label} {name}", flush=True)
             subprocess.run([sys.executable, "-u", *command], cwd=PROJECT, env=env,
                            stdout=log, stderr=subprocess.STDOUT, check=True)
 
@@ -81,21 +102,28 @@ def main():
         json.dump(state, handle, indent=2)
     try:
         stage("validation", "scripts/validate_zen_decoder.py", "--local", "--dataset", "vb",
-              "--task", "running_speed", "--embeddings", "zen_vb_paper", "--embedding-cache", cache,
+              "--task", "running_speed", *validation_args,
               "--data-root", data, "--artifact-root", str(store.root), "--batch-size", "128",
               "--num-workers", "25", "--output", str(root / "validation"))
-        check_validation(json.loads((root / "validation/validation.json").read_text()), digest)
+        check_validation(json.loads((root / "validation/validation.json").read_text()), digest,
+                         embedding=embedding)
         stage("training", "train.py", "--config-name", "train_zen_vb", "task=running_speed",
-              "unit_encoder=zen_vb_paper", f"unit_encoder.embs_path={cache}", f"data_root={data}",
+              *encoder_args, f"data_root={data}",
               f"artifact_root={store.root}", f"output_dir={root}", "seed=42", "batch_size=128",
               "num_workers=25", "persistent_workers=true", "zen_reference_behavior=true",
               "disable_pbar=true", "ckpt.every_n_epochs=null", "ckpt.publish_best=false",
-              "wandb.tags=[zen,decoding,vb,running_speed]", "wandb.name=zen-vb-running-speed-paper42")
+              "wandb.tags=[zen,decoding,vb,running_speed]", f"wandb.name=zen-vb-running-speed-{name}")
+        if embedding is not None:
+            published = json.loads((root / "published_results.json").read_text())
+            recipe = store.read("analyses", published["id"])["recipe"]
+            if recipe["embedding"] != embedding or recipe["task"] != "running_speed":
+                raise ValueError("Completed decoder differs from the validated source or task")
         state.update(publish_selected_checkpoint(root, str(store.root),
-                     label="ZEN VB running speed, seed-42 reference, selected by validation R2"))
+                     label=f"ZEN VB running speed, {label}, selected by validation R2"))
         state["state"] = "complete"
         (root / "exit_code").write_text("0\n")
         print(json.dumps(state, indent=2), flush=True)
+        return state
     except BaseException as error:
         state.update(state="failed", error=str(error))
         raise

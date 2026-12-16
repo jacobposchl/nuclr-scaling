@@ -95,9 +95,10 @@ def main():
         epoch = pair["epoch"]
         print(f"Validating and training CCF for encoder E{epoch}", flush=True)
         result = run_pair(args, root / f"pair-e{epoch}", Path(pair["baseline"]), commit, epoch, pair["analysis"])
+        metric = "r2" if result.get("task") == "running_speed" else "balanced_accuracy"
         completed.append({key: result[key] for key in (
             "encoder_epoch", "collection_id", "run_id", "results", "selected_checkpoint",
-            "selected_decoder_epoch", "validation_balanced_accuracy", "test_balanced_accuracy")})
+            "selected_decoder_epoch", f"validation_{metric}", f"test_{metric}")})
         atomic_json(root / "completed.json", completed)
 
 
@@ -118,8 +119,10 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
         def run_stage(stage, command):
             state.update(state=stage, command=command)
             with stage_environment() as env, (root / f"{stage}.log").open("x") as log:
-                if paper:
+                if paper or task == "running_speed":
                     env["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
+                if task == "running_speed":
+                    env["WANDB_MODE"] = "disabled"
                 child = subprocess.Popen(command, cwd=PROJECT, stdout=log, stderr=subprocess.STDOUT,
                                          env=env)
                 state["child_pid"] = child.pid
@@ -145,9 +148,8 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
 
             previous = OmegaConf.to_container(OmegaConf.load(results / "config.yaml"), resolve=True)
             task = previous["task"]
-            if (task not in {"reward", "running_speed"} or previous["dataset"]["task"] != task
-                    or (task == "running_speed" and not paper)):
-                raise ValueError("Expected a VB reward baseline or a paper-cache running-speed baseline")
+            if task not in {"reward", "running_speed"} or previous["dataset"]["task"] != task:
+                raise ValueError("Expected a VB reward or running-speed baseline")
             artifact_root, data_root = previous["artifact_root"], previous["data_root"]
             embedding = json.loads((results / "embeddings.json").read_text())
             store = ArtifactStore(artifact_root)
@@ -217,6 +219,8 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 raise ValueError("Completed run protocol differs from baseline")
             verify_source(commit)
             label = f"ZEN VB {task} paper seed-42 + CCF selected decoder" if paper else None
+            if not paper and task == "running_speed":
+                label = f"ZEN VB running speed E{encoder_epoch} + CCF selected decoder"
             state.update(publish_selected_checkpoint(output, artifact_root, label=label))
             (output / "exit_code").write_text("0\n")
             state.update(state="complete")
