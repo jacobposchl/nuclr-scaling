@@ -1,0 +1,16 @@
+{
+  "sessions": ["715093703", "750332458", "799864342"],
+  "dataset": "allen_visual_coding",
+  "areas": ["VISp", "VISal", "VISam", "VISl", "VISpm", "VISrl"],
+  "hz": [1, 2, 4, 8, 15],
+  "bin_s": 0.02,
+  "bins": 98,
+  "seed": 42,
+  "lr": 0.03,
+  "grad_clip": 5,
+  "warmup": 32,
+  "anchor_interval": 112,
+  "num_anchors": 17,
+  "reference_m": 0.995,
+  "probe_grid": [0.999, 0.995, 0.99, 0.95, 0.9]
+}

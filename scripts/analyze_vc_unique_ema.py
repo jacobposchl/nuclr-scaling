@@ -21,7 +21,7 @@ def table(path, rows):
         writer.writerows(rows)
 
 
-def bin_session(path, cfg):
+def bin_session(path, cfg, *, include_test=True):
     """Use complete, non-overlapping presentation windows in the recording domain."""
     with h5py.File(path, "r") as f:
         if str(f["session"].attrs["id"]) != path.stem:
@@ -37,6 +37,8 @@ def bin_session(path, cfg):
         masks = np.stack([stim[k + "_mask"][:] for k in ("train", "valid", "test")])
         if masks.sum(0).max() > 1:
             raise ValueError("Trial split overlap")
+        if not include_test:
+            masks = masks[:2]
         kept = np.flatnonzero(domain & (times + duration <= end) & np.isin(freq, cfg["hz"]) & masks.any(0))
         t = times[kept]
         if not len(t) or np.any(np.diff(t) < duration):
