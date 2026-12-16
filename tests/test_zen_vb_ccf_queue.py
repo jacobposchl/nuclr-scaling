@@ -45,12 +45,18 @@ class PaperCCFTests(unittest.TestCase):
             ccf.paper_cache(*args)
 
     def test_paper_pair_validates_trains_and_publishes_without_collection(self):
+        self.check_paper_pair("reward")
+
+    def test_running_speed_pair_inherits_task_and_reports_r2(self):
+        self.check_paper_pair("running_speed")
+
+    def check_paper_pair(self, task):
         from hydra import compose, initialize_config_dir
         from omegaconf import OmegaConf
         import torch
 
         with initialize_config_dir(version_base="1.2", config_dir=str(ccf.PROJECT / "configs")):
-            cfg = compose(config_name="train_zen_vb", overrides=["unit_encoder=zen_vb_paper",
+            cfg = compose(config_name="train_zen_vb", overrides=[f"task={task}", "unit_encoder=zen_vb_paper",
                 f"unit_encoder.embs_path={self.cache}", f"artifact_root={self.store.root}",
                 f"data_root={self.root}", f"output_dir={self.root}"])
         self.previous = OmegaConf.to_container(cfg, resolve=True)
@@ -66,16 +72,19 @@ class PaperCCFTests(unittest.TestCase):
         def start(command, **kwargs):
             calls.append(command)
             if "scripts/validate_zen_decoder.py" in command:
+                self.assertEqual(command[command.index("--task")+1], task)
                 self.assertEqual(command[command.index("--embeddings")+1], "zen_vb_paper")
                 self.assertEqual(command[command.index("--embedding-cache")+1], str(self.cache))
                 self.assertNotIn("--collection-id", command)
                 self.assertEqual(command[command.index("--ccf-artifact")+1], args.ccf_artifact)
                 folder = Path(command[command.index("--output")+1])
-                ccf.atomic_json(folder / "validation.json", dict(status="passed", embedding_source=self.embedding,
+                ccf.atomic_json(folder / "validation.json", dict(status="passed", task=task, embedding_source=self.embedding,
+                    batches={s: dict(queries=96, samples=2) for s in ("train", "val", "test")},
                     ccf=coords, zen_reference_behavior=True, reward_protocol="change_aligned", context_window=.8,
                     batch_size=128, num_workers=25, persistent_workers=True, split_counts=protocol["recording_counts"]))
             else:
                 self.assertIn("train_zen_vb_ccf", command)
+                self.assertIn(f"task={task}", command)
                 self.assertIn("unit_encoder=zen_vb_paper", command)
                 self.assertIn(f"unit_encoder.embs_path={self.cache}", command)
                 self.assertIn(f"ccf.artifact_id={args.ccf_artifact}", command)
@@ -99,6 +108,12 @@ class PaperCCFTests(unittest.TestCase):
             result = ccf.run_pair(args, self.root / "out", baseline, None)
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["task"], task)
+        metric = "r2" if task == "running_speed" else "balanced_accuracy"
+        self.assertEqual(result[f"validation_{metric}"], .8)
+        self.assertEqual(result[f"test_{metric}"], .7)
+        if task == "running_speed":
+            self.assertNotIn("test_balanced_accuracy", result)
         self.assertEqual(result["embedding_sha256"], self.embedding["sha256"])
         manifest = self.store.read("checkpoints", result["selected_checkpoint"])
         self.assertEqual(manifest["parents"], [dict(kind="analyses", id=args.ccf_artifact)])

@@ -144,6 +144,10 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
             from src.decoding.ccf import verify_ccf_baseline
 
             previous = OmegaConf.to_container(OmegaConf.load(results / "config.yaml"), resolve=True)
+            task = previous["task"]
+            if (task not in {"reward", "running_speed"} or previous["dataset"]["task"] != task
+                    or (task == "running_speed" and not paper)):
+                raise ValueError("Expected a VB reward baseline or a paper-cache running-speed baseline")
             artifact_root, data_root = previous["artifact_root"], previous["data_root"]
             embedding = json.loads((results / "embeddings.json").read_text())
             store = ArtifactStore(artifact_root)
@@ -167,34 +171,40 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
             output = root / name
             if output.exists():
                 raise ValueError(f"Refusing to overwrite {output}")
-            overrides = [*encoder_args,
+            overrides = [*encoder_args, f"task={task}",
                 f"data_root={data_root}", f"artifact_root={artifact_root}", f"output_dir={output}",
                 f"ccf.artifact_id={args.ccf_artifact}", "seed=42", "batch_size=128", "micro_batch_size=null",
                 "num_workers=25", "persistent_workers=true", "zen_reference_behavior=true",
                 "dataset.reward_protocol=change_aligned", "dataset.context_window=0.8", "disable_pbar=true",
                 "progress_every_n_batches=10",
-                f"wandb.name=zen-vb-reward-{name}-ccf-seed42-reference",
+                f"wandb.name=zen-vb-{task}-{name}-ccf-seed42-reference",
+                f"wandb.tags=[zen,decoding,vb,{task},ccf]",
                 "ckpt.every_n_epochs=null", "ckpt.publish_best=false"]
             with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):
                 cfg = compose(config_name="train_zen_vb_ccf", overrides=overrides)
             verify_ccf_baseline(previous, OmegaConf.to_container(cfg, resolve=True))
             if shutil.disk_usage(artifact_root).free < 2 * 2**30:
                 raise RuntimeError("Less than 2 GiB free for decoder outputs")
-            state.update(output=str(output), baseline_results=str(results),
+            state.update(output=str(output), baseline_results=str(results), task=task,
                          seed=42, batch_size=128, num_workers=25)
             run_stage("validation", [sys.executable, "-u", "scripts/validate_zen_decoder.py",
-                "--dataset", "vb", "--task", "reward", *validation_args,
+                "--dataset", "vb", "--task", task, *validation_args,
                 "--ccf-artifact", args.ccf_artifact, "--data-root", data_root, "--artifact-root", artifact_root,
                 "--batch-size", "128", "--num-workers", "25", "--output", str(root / "validation"),
                 *(["--local"] if args.local else [])])
             validation = json.loads((root / "validation/validation.json").read_text())
-            expected = dict(zen_reference_behavior=True, reward_protocol="change_aligned",
+            expected = dict(task=task, zen_reference_behavior=True, reward_protocol="change_aligned",
                             context_window=.8, batch_size=128, num_workers=25, persistent_workers=True)
             if (validation["status"] != "passed" or validation["embedding_source"] != embedding
                     or validation["ccf"]["artifact_id"] != args.ccf_artifact
                     or any(validation.get(key) != value for key, value in expected.items())
                     or validation["split_counts"] != json.loads((results / "protocol.json").read_text())["recording_counts"]):
                 raise ValueError("Validation does not match the paired baseline and CCF source")
+            if task == "running_speed":
+                for phase in ("train", "val", "test"):
+                    info = validation["batches"][phase]
+                    if info["queries"] <= info["samples"]:
+                        raise ValueError(f"Missing continuous running-speed targets for {phase}")
             state["ccf_coverage"] = validation["ccf"]["coverage"]
             run_stage("training", [sys.executable, "-u", "train.py", "--config-name", "train_zen_vb_ccf", *overrides])
             state.update(state="retaining_selected_checkpoint")
@@ -206,7 +216,7 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
             if json.loads((current_results / "protocol.json").read_text()) != json.loads((results / "protocol.json").read_text()):
                 raise ValueError("Completed run protocol differs from baseline")
             verify_source(commit)
-            label = "ZEN VB paper seed-42 + CCF selected decoder" if paper else None
+            label = f"ZEN VB {task} paper seed-42 + CCF selected decoder" if paper else None
             state.update(publish_selected_checkpoint(output, artifact_root, label=label))
             (output / "exit_code").write_text("0\n")
             state.update(state="complete")
