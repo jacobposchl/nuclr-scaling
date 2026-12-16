@@ -51,10 +51,10 @@ def publish_selected_checkpoint(folder, artifact_root, label=None):
         source, provenance, label=label or f"ZEN VB E{folder.name[1:]}{' + CCF' if ccf else ''} selected decoder", remove_source=False,
         provenance_files=[source.parent / name for name in ("commit_id.txt", "diff.patch")
                           if (source.parent / name).exists()])
-    return dict(results=str(results), run_id=published["run_id"],
-                selected_checkpoint=artifact_id, selected_decoder_epoch=best["best_epoch_1based"],
-                validation_balanced_accuracy=best["best_val_metric"],
-                test_balanced_accuracy=best["best_test_metric"])
+    metric = "r2" if config.get("task") == "running_speed" else "balanced_accuracy"
+    return {"results": str(results), "run_id": published["run_id"],
+            "selected_checkpoint": artifact_id, "selected_decoder_epoch": best["best_epoch_1based"],
+            f"validation_{metric}": best["best_val_metric"], f"test_{metric}": best["best_test_metric"]}
 
 
 def main():

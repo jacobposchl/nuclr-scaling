@@ -27,7 +27,7 @@ def require_completed_extraction(path, artifact_root=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=["ibl", "vb"], default="ibl")
-    parser.add_argument("--task", choices=["whisker", "wheel_speed", "reward"])
+    parser.add_argument("--task", choices=["whisker", "wheel_speed", "reward", "running_speed"])
     parser.add_argument("--embeddings", choices=["zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10",
                                                "zen_nuclr_42m_deep_e5", "zen_nuclr_42m_deep_e10", "zen_reference",
                                                "zen_vb_collection", "zen_vb_paper"])
@@ -51,9 +51,11 @@ def main():
     if args.dataset == "vb":
         collection = args.embeddings == "zen_vb_collection" and args.collection_id and not args.embedding_cache
         paper = args.embeddings == "zen_vb_paper" and args.embedding_cache and not args.collection_id
-        if args.task != "reward" or not (collection or paper):
-            parser.error("VB requires reward and either zen_vb_collection/--collection-id "
+        if args.task not in {"reward", "running_speed"} or not (collection or paper):
+            parser.error("VB requires reward or running_speed and either zen_vb_collection/--collection-id "
                          "or zen_vb_paper/--embedding-cache")
+    elif args.task == "running_speed":
+        parser.error("running_speed requires --dataset vb")
     elif args.embeddings in {"zen_vb_collection", "zen_vb_paper"} or args.embedding_cache:
         parser.error("VB embedding sources require --dataset vb")
     if args.collection_id and args.embeddings == "zen_reference":
@@ -100,10 +102,10 @@ def main():
               "scope": "one optimizer step plus held-out forwards; not a performance estimate"}
     try:
         if args.dataset == "vb":
-            from src.decoding.vb_protocol import audit_dataset_targets
-            report["reward_audit"] = {
-                phase: audit_dataset_targets(getattr(trainer, f"{phase}_dataset"),
-                                             cfg.data_root, cfg.dataset.dirname)
+            from src.decoding.vb_protocol import audit_dataset_targets, audit_speed_targets
+            audit = audit_speed_targets if args.task == "running_speed" else audit_dataset_targets
+            report[f"{args.task}_audit"] = {
+                phase: audit(getattr(trainer, f"{phase}_dataset"), cfg.data_root, cfg.dataset.dirname)
                 for phase in ("train", "val", "test")}
         for phase in ("train", "val", "test"):
             trainer.set_model_mode("train" if phase == "train" else "eval")
@@ -176,9 +178,11 @@ def main():
         # Both classes are present, unlike a potentially one-class small reward batch.
         logits = torch.tensor([[-2.], [-1.], [1.], [2.]], device=trainer.device)
         labels = torch.tensor([[0.], [0.], [1.], [1.]], device=trainer.device)
-        for name in ("binary_bacc", "binary_macro_aurpc", "auroc", "binary_macrof1"):
+        checks = (("r2", "pearson", "pearson_sq") if args.task == "running_speed"
+                  else ("binary_bacc", "binary_macro_aurpc", "auroc", "binary_macrof1"))
+        for name in checks:
             if not torch.isfinite(METRIC_DICT[name](logits, labels)):
-                raise RuntimeError(f"Invalid reward metric: {name}")
+                raise RuntimeError(f"Invalid decoder metric: {name}")
         report["status"] = "passed"
         report["peak_gpu_bytes"] = torch.cuda.max_memory_allocated()
         output = Path(args.output).expanduser().resolve()

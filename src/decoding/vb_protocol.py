@@ -1,4 +1,4 @@
-"""Reference ZEN VB reward splits and metadata checks; no spike reads here.
+"""Reference ZEN VB behavior splits and metadata checks; no spike reads here.
 
 Recording/target audits run inside the decoder's compute step. This module does
 not allocate resources, select embeddings, or start training.
@@ -184,6 +184,68 @@ def split_manifest(data_root, dirname, reward_protocol="change_aligned"):
         "decoder_selection": "mean validation recording metric; never test-selected",
         "encoder_exposure": "record separately for each embedding source",
     }
+
+
+def running_speed_manifest(data_root, dirname):
+    """Reuse the exact VB change windows, with continuous targets at native timestamps."""
+    manifest = split_manifest(data_root, dirname, reward_protocol="change_aligned")
+    del manifest["reward_label"], manifest["query_offset_seconds"]
+    for counts in manifest["counts_before_context_and_inactive_unit_rejection"].values():
+        del counts["rewarded"], counts["unrewarded"]
+    for group in manifest["recordings"].values():
+        for record in group.values():
+            del record["rewarded"]
+    manifest.update(
+        task="running_speed", target="behavior.running_speed.speed",
+        query_timestamps="behavior.running_speed.timestamps", loss="mse",
+        normalization="per recording z-score over all pretrain windows or first floor(40%) of eval windows",
+        decoder_selection="mean validation recording R2; never test-selected",
+    )
+    return manifest
+
+
+def audit_speed_targets(dataset, data_root, dirname):
+    """Check trial membership, evaluation calibration and sliced continuous queries."""
+    import numpy as np
+    from torch_brain.batching import collate
+
+    if dataset.task != "running_speed" or dataset.loss_name != "mse" or dataset.metric_names[0] != "r2":
+        raise ValueError("Expected running-speed regression selected by R2")
+    report = dict(recordings=0, windows=0, target_checks=0)
+    intervals = dataset.get_sampling_intervals()
+    for rid in dataset.recording_ids:
+        path = Path(data_root) / dirname / f"{rid}.h5"
+        starts = reward_metadata(path, "train")["starts"]
+        n = int(.4 * len(starts))
+        if dataset.split == "test" and not n:
+            raise ValueError(f"No held-out trials for {rid}")
+        expected = starts[-n:] if dataset.split == "test" else starts
+        actual = intervals[rid]
+        np.testing.assert_allclose(actual.start, expected, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(actual.end, expected + .8, rtol=0, atol=1e-8)
+        rec = dataset.get_recording(rid)
+        mean, std = dataset.normalization_coeffs[rid]
+        if not np.isfinite(mean) or not np.isfinite(std) or std <= 0:
+            raise ValueError(f"Invalid running-speed normalization in {rid}")
+        if dataset.split == "test":
+            calibration = np.concatenate([rec.slice(s, s + .8).behavior.running_speed.speed
+                                          for s in starts[:n]])
+            np.testing.assert_allclose([mean, std], [calibration.mean(), calibration.std()], rtol=1e-5)
+        for index in (0, len(expected) - 1):
+            window = rec.slice(actual.start[index], actual.end[index])
+            speed = window.behavior.running_speed
+            target = collate([dataset.get_target(window)])
+            values, times = np.asarray(target["values"]), np.asarray(target["ts"])
+            if (times.ndim != 1 or not len(times) or values.shape != (len(times), 1)
+                    or not np.isfinite(values).all() or not np.isfinite(times).all()
+                    or times.min() < -1e-6 or times.max() > .8 + 1e-6):
+                raise ValueError(f"Invalid running-speed queries for {rid} window {index}")
+            np.testing.assert_allclose(times, speed.timestamps, atol=1e-6)
+            np.testing.assert_allclose(values[:, 0], (speed.speed - mean) / std, atol=1e-6)
+            report["target_checks"] += 1
+        report["recordings"] += 1
+        report["windows"] += len(actual)
+    return report
 
 
 def audit_dataset_targets(dataset, data_root, dirname):

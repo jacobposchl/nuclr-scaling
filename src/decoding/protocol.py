@@ -65,19 +65,26 @@ def decoder_protocol(cfg):
         return protocol
     if target == "src.datasets.allen_vb_benchmark.AllenVisualBehaviorBenchmark":
         from src.decoding.vb_protocol import split_manifest as vb_split_manifest
-        if cfg.dataset.get("task") != "reward":
-            raise ValueError("The ZEN VB port currently supports reward only")
+        task = cfg.dataset.get("task")
+        if task not in {"reward", "running_speed"} or task != cfg.get("task", task):
+            raise ValueError("Expected matching ZEN VB reward or running_speed tasks")
         if cfg.dataset.get("split_pretrain_across_trials", False):
             raise ValueError("ZEN VB requires the reference recording splits")
         mode = cfg.dataset.get("reward_protocol", "change_aligned")
+        if task == "running_speed" and mode != "change_aligned":
+            raise ValueError("VB running_speed requires the change-aligned domain")
         duration = .7 if mode == "filtered_0.7s" else .8
         if float(cfg.dataset.get("context_window", .8)) != duration:
-            raise ValueError(f"VB {mode} reward window must be {duration} seconds")
+            raise ValueError(f"VB {mode} {task} window must be {duration} seconds")
         if cfg.dataset.get("recording_ids") is not None or cfg.dataset.get("exclude_blocks"):
             raise ValueError("ZEN VB uses all reference recordings and active change windows")
         if cfg.unit_encoder.get("dataset_id") != "allen_visual_behavior":
             raise ValueError("ZEN VB requires VB embedding rows")
-        protocol = vb_split_manifest(cfg.data_root, cfg.dataset.dirname, reward_protocol=mode)
+        if task == "running_speed":
+            from src.decoding.vb_protocol import running_speed_manifest
+            protocol = running_speed_manifest(cfg.data_root, cfg.dataset.dirname)
+        else:
+            protocol = vb_split_manifest(cfg.data_root, cfg.dataset.dirname, reward_protocol=mode)
         if cfg.unit_encoder.get("embs_path") is not None:
             from src.decoding.vb_protocol import audit_paper_embedding_cache
             protocol["embedding_extraction"] = audit_paper_embedding_cache(
