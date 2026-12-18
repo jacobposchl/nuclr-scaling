@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -81,7 +82,8 @@ def run_trial(args):
     ds = Pairs(name, model, args.seed, n)
     loader = torch.utils.data.DataLoader(
         ds, batch_size=None, collate_fn=partial(collate_update, micro=micro, policy=policy),
-        num_workers=args.workers, multiprocessing_context="fork", prefetch_factor=1, pin_memory=True)
+        num_workers=args.workers, multiprocessing_context="fork", prefetch_factor=1, pin_memory=True,
+        timeout=120)
     opt = optimizer(model, loss_fn, settings)
     acc = GradientAccumulator(opt, weighted=True)
     result = dict(name=name, settings=settings, status="running", blocks=[], updates=[])
@@ -139,7 +141,12 @@ def suite(args):
             print("START", key, flush=True)
             cmd = [sys.executable, "-u", "-m", "scripts.benchmark_neuron_balance",
                    *sys.argv[1:], "--trial", name, policy, allocator]
-            subprocess.run(cmd, env=env, check=True)
+            # The nested run directory exceeds Linux's AF_UNIX path limit
+            # for the file-descriptor sharing sockets used by DataLoader.
+            # Only ephemeral IPC and temporary files use this private path.
+            with tempfile.TemporaryDirectory(prefix="nuclr-", dir="/tmp") as scratch:
+                env["TMPDIR"] = scratch
+                subprocess.run(cmd, env=env, check=True)
             result = json.loads((args.output / f"{key}.json").read_text())
             if result["status"] == "completed":
                 matched = [(r["crc"], r["matches"], r["units"], r["usable"]) for r in result["updates"]]
