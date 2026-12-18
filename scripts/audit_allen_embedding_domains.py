@@ -37,6 +37,7 @@ def summarize(row, name, blocks, valid):
         raise ValueError(f"Overlapping periods for {name}")
     n = sum(1 for _ in windows(intervals, 20., 10., cover_end=True))
     return dict(row, domain=name, blocks=len(blocks), intervals=len(intervals),
+                valid_bounds=json.dumps(intervals),
                 scheduled_s=round(sum(b-a for a, b in blocks), 4),
                 valid_s=round(sum(b-a for a, b in intervals), 4),
                 eligible_s=round(sum(b-a for a, b in intervals if b-a >= 20), 4),
@@ -94,7 +95,20 @@ def main():
                        animal=desc["subject_id"], original_session_windows=len(old))
             records.append(summarize(row, "full_non_opto", valid, valid))
             for name, spans in blocks.items():
+                if name == "domain":
+                    continue  # This group describes the union, not a stimulus.
                 records.append(summarize(row, name, spans, valid))
+            # A nominal spontaneous block may include scheduled mapping stimuli.
+            remaining = list(blocks["spontaneous"])
+            for name, spans in blocks.items():
+                if name in ("domain", "spontaneous"):
+                    continue
+                for start, end in spans:
+                    remaining = [(x, y) for a, b in remaining
+                                 for x, y in ((a, min(b, start)), (max(a, end), b)) if x < y]
+            records.append(summarize(row, "spontaneous_exclusive", remaining, valid))
+            if dataset == "VB" and i == 0:
+                print("Nominal VB block bounds", blocks, flush=True)
     write_table(args.output/"sessions.csv", records)
     totals = []
     for dataset, name in sorted({(r["dataset"], r["domain"]) for r in records}):
