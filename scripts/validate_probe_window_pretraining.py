@@ -57,6 +57,9 @@ def check_sampler():
 
 
 def main():
+    from src.nuclr_runtime import configure_nuclr_allocator
+    configure_nuclr_allocator()
+
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--output", required=True)
     parser.add_argument("--artifact-root", required=True)

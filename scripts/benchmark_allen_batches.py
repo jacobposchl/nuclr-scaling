@@ -14,6 +14,11 @@ import subprocess
 import sys
 import time
 
+from src.nuclr_runtime import configure_nuclr_allocator
+
+if __name__ == "__main__":
+    configure_nuclr_allocator()
+
 import numpy as np
 import torch
 from hydra import compose, initialize_config_dir

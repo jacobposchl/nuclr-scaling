@@ -71,8 +71,12 @@ class NuCLRTrainLoader:
         return len(self.batch_sampler)
 
     def __iter__(self):
-        for update in self._loader:
-            yield from update
+        return chain.from_iterable(iter(self._loader))
+
+    def worker_pids(self):
+        """Expose active persistent workers for CPU profiling."""
+        iterator = self._loader._iterator
+        return [worker.pid for worker in iterator._workers] if iterator is not None else []
 
     def shutdown_workers(self):
         iterator = self._loader._iterator

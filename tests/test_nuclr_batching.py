@@ -1,6 +1,7 @@
 """NuCLR update boundaries, worker collation and allocator defaults."""
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -51,6 +52,7 @@ class BatchingTests(unittest.TestCase):
                 self.assertEqual(len(loader), 5)
                 for _ in range(2):
                     batches = [x.tolist() for x in loader]
+                    self.assertEqual(len(loader.worker_pids()), workers)
                     self.assertEqual(batches[:2], [[0, 0, 3, 3], [1, 1, 2, 2]])
                     self.assertEqual(sorted(batches[2] + batches[3]), [4, 4, 6, 6, 7, 7])
                     self.assertEqual(batches[4], [8, 8])
@@ -61,6 +63,30 @@ class BatchingTests(unittest.TestCase):
         loader = self.loader(7, True)
         self.assertEqual(len(loader), 3)
         self.assertEqual([x.tolist() for x in loader][-1], [4, 4])
+
+    def test_empty_group_keeps_ddp_pass_count(self):
+        cfg = SimpleNamespace(num_workers=0, pin_memory=False)
+        loader = NuCLRTrainLoader(Pairs(), [5] * 5, 2, 2, cfg, drop_last=False)
+        self.assertEqual(list(loader), [None, None, None])
+
+    def test_capacity_search_brackets_the_largest_divisor(self):
+        from scripts import benchmark_workstation_microbatches as bench
+
+        def fake_trial(name, kind, micro, args):
+            return dict(micro=micro, status="passed" if micro <= args.limit else "oom")
+
+        with patch.object(bench, "trial", side_effect=fake_trial), patch.object(bench, "atomic_json"), \
+                patch.object(bench, "gc"), patch.object(bench.torch.cuda, "empty_cache"), patch("builtins.print"):
+            for name, mode in [("vc", "sampled"), ("ibl", "sampled"), ("vb", "stress"), ("ibl", "stress")]:
+                for limit in [0, *bench.SIZES]:
+                    report = {"trials": []}
+                    args = SimpleNamespace(limit=limit, output=Path("."))
+                    self.assertEqual(bench.search(name, mode, args, report), limit or None)
+                    tested = {row["micro"] for row in report["trials"]}
+                    if mode == "sampled":
+                        self.assertIn(21, tested)
+                    if limit < 84:
+                        self.assertIn(next(m for m in bench.SIZES if m > limit), tested)
 
     def test_expansion_preserves_other_options_and_is_idempotent(self):
         for key in ["PYTORCH_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF"]:

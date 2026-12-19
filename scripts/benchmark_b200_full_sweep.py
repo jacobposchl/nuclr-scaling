@@ -5,7 +5,6 @@ checkpoint. The unfinished epoch is repeated on resume. No allocation is created
 """
 import argparse
 from collections import Counter
-from functools import partial
 import gc
 import itertools
 import json
@@ -54,6 +53,7 @@ def benchmark(args, output):
     from hydra import compose, initialize_config_dir
     from omegaconf import OmegaConf
     from scripts.benchmark_pretraining_batches import FixedPairs, FixedSampler, check_gradients
+    from src.trainers.nuclr_batching import NuCLRTrainLoader
     from src.datasets.constrastive_wrapper import ContrastiveDatasetWrapper
     from src.utils import instantiate, move_to_device
 
@@ -143,9 +143,9 @@ def benchmark(args, output):
 
     def timing(micro, samples, repeats, label):
         fixed = FixedPairs(trainer.train_dataset, indices[:samples + args.steady_warmup], cfg.seed)
-        loader = torch.utils.data.DataLoader(fixed, sampler=FixedSampler(len(fixed)), batch_size=micro,
-            collate_fn=partial(ContrastiveDatasetWrapper.collate, two_view=True), num_workers=28,
-            pin_memory=True, persistent_workers=True, multiprocessing_context='fork')
+        loader = NuCLRTrainLoader(
+            fixed, FixedSampler(len(fixed)), micro, trainer.accumulation_steps, cfg, drop_last=False,
+        )
         trainer.train_loader = loader
         rows = []
         try:
@@ -190,8 +190,7 @@ def benchmark(args, output):
                     rows.append(row)
             return dict(timings=rows, median_pairs_per_second=float(np.median([r['pairs_per_second'] for r in rows])))
         finally:
-            if loader._iterator is not None:
-                loader._iterator._shutdown_workers()
+            loader.shutdown_workers()
             trainer.train_loader = None
 
     original_forwards = {module: module.forward for module in trainer.model.modules()
@@ -278,6 +277,9 @@ def benchmark(args, output):
 
 
 def main():
+    from src.nuclr_runtime import configure_nuclr_allocator
+    configure_nuclr_allocator()
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', required=True)
     parser.add_argument('--output', required=True)

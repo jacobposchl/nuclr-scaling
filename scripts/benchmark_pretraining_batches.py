@@ -126,6 +126,48 @@ def prepare(args, output):
     trainer.logger.finish()
 
 
+def full_population_stress(trainer, largest, micro):
+    """Repeat the largest eligible population with both views at full retention."""
+    cfg = trainer.cfg
+    base = trainer.train_dataset.dataset
+    dataset, session, desc = base._recordings[largest["recording_id"]]
+    begin = next(a for a, b in desc["intervals"] if b-a >= cfg.views.duration)
+    data = base.registry.window(dataset, session, begin, begin+cfg.views.duration, desc)
+    if hasattr(base, "probe_sources"):
+        # Equal-probe training presents one insertion per pair. Stress the
+        # largest eligible insertion without dropout, rather than a session
+        # containing several probes (which would violate the objective).
+        counts = Counter(row["probe_uid"] for _, _, info in base._recordings.values()
+                         for row in info["rows"] if row["probe_uid"] in base.probe_sources)
+        probe = max(counts, key=counts.get)
+        rid = base.probe_sources[probe]
+        dataset, session, desc = base._recordings[rid]
+        begin = next(a for a, b in desc["intervals"] if b-a >= cfg.views.duration)
+        data = base.get_raw_window(DatasetIndex(probe, begin, begin+cfg.views.duration))
+        largest = dict(dataset_id=dataset, session_id=session, units=len(data.units), probe_uid=probe)
+    item = dict(model_inputs=trainer.model.tokenize(data), unit_seqlen=len(data.units),
+                unit_ids=data.units.id.tolist(), probe_ids=data.units.probe_id.tolist())
+    cpu_stress = ContrastiveDatasetWrapper.collate([(item, item)] * micro, two_view=True)
+    torch.cuda.reset_peak_memory_stats()
+    stress = move_to_device(cpu_stress, trainer.device)
+    # Three passes cover Adam states and already-resident accumulated grads.
+    for index in range(3):
+        with torch.autocast("cuda", dtype=trainer.precision.dtype):
+            z = trainer.model(**stress["model_inputs"])
+            loss, _ = trainer.ssl_loss(z, stress["unit_seqlen"], stress["unit_ids"], stress["probe_ids"])
+        if not torch.isfinite(loss):
+            raise RuntimeError("Nonfinite stress loss")
+        loss.backward()
+        if index == 0:
+            trainer.optimizer.step()
+            trainer.optimizer.zero_grad(set_to_none=True)
+        del z, loss
+    check_gradients(trainer.optimizer)
+    trainer.optimizer.zero_grad(set_to_none=True)
+    torch.cuda.synchronize()
+    return largest
+
+
 def candidate(args, output):
     result = dict(micro_batch_size=args.micro, batch_size=args.batch, status="running")
     path = output / f"micro{args.micro}_batch{args.batch}.json"
@@ -138,54 +180,17 @@ def candidate(args, output):
         trainer.optimizer.register_step_pre_hook(check_gradients)
         inventory = json.loads((output / "inventory.json").read_text())
         largest = max(inventory, key=lambda x: x["units"])
-        base = trainer.train_dataset.dataset
-        dataset, session, desc = base._recordings[largest["recording_id"]]
-        begin = next(a for a, b in desc["intervals"] if b-a >= cfg.views.duration)
-        data = base.registry.window(dataset, session, begin, begin+cfg.views.duration, desc)
-        if hasattr(base, "probe_sources"):
-            # Equal-probe training presents one insertion per pair. Stress the
-            # largest eligible insertion without dropout, rather than a session
-            # containing several probes (which would violate the objective).
-            counts = Counter(row["probe_uid"] for _, _, info in base._recordings.values()
-                             for row in info["rows"] if row["probe_uid"] in base.probe_sources)
-            probe = max(counts, key=counts.get)
-            rid = base.probe_sources[probe]
-            dataset, session, desc = base._recordings[rid]
-            begin = next(a for a, b in desc["intervals"] if b-a >= cfg.views.duration)
-            data = base.get_raw_window(DatasetIndex(probe, begin, begin+cfg.views.duration))
-            largest = dict(dataset_id=dataset, session_id=session, units=len(data.units), probe_uid=probe)
-        item = dict(model_inputs=trainer.model.tokenize(data), unit_seqlen=len(data.units),
-                    unit_ids=data.units.id.tolist(), probe_ids=data.units.probe_id.tolist())
-        cpu_stress = ContrastiveDatasetWrapper.collate([(item, item)] * args.micro, two_view=True)
         stage = "full_population_stress"
-        torch.cuda.reset_peak_memory_stats()
-        stress = move_to_device(cpu_stress, trainer.device)
-        # Three passes cover Adam states and already-resident accumulated grads.
-        for index in range(3):
-            with torch.autocast("cuda", dtype=trainer.precision.dtype):
-                z = trainer.model(**stress["model_inputs"])
-                loss, _ = trainer.ssl_loss(z, stress["unit_seqlen"], stress["unit_ids"], stress["probe_ids"])
-            if not torch.isfinite(loss):
-                raise RuntimeError("Nonfinite stress loss")
-            loss.backward()
-            if index == 0:
-                trainer.optimizer.step()
-                trainer.optimizer.zero_grad(set_to_none=True)
-            del z, loss
-        check_gradients(trainer.optimizer)
-        trainer.optimizer.zero_grad(set_to_none=True)
-        torch.cuda.synchronize()
+        largest = full_population_stress(trainer, largest, args.micro)
         total = torch.cuda.get_device_properties(0).total_memory / 2**30
         peak = torch.cuda.max_memory_allocated() / 2**30
         result.update(stress_peak_gib=peak, total_gpu_gib=total,
                       stress_reserved_gib=torch.cuda.max_memory_reserved()/2**30,
                       stress_population={k: largest[k] for k in ("dataset_id", "session_id", "units", "probe_uid") if k in largest},
                       headroom_fraction=1-peak/total, eligible=peak <= total*0.85)
-        del stress, cpu_stress, data, item
-        torch.cuda.empty_cache()
         # Reinitialize after stress so every timing candidate starts identically.
         trainer.logger.finish()
-        del trainer, base
+        del trainer
         import gc
         gc.collect()
         torch.cuda.empty_cache()

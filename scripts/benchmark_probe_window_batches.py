@@ -14,6 +14,9 @@ import time
 
 
 def main():
+    from src.nuclr_runtime import configure_nuclr_allocator
+    configure_nuclr_allocator()
+
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--output", required=True)
     parser.add_argument("--artifact-root", required=True)
@@ -180,7 +183,7 @@ def main():
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         start_cpu = cpu_snapshot()
-        worker_pids = [worker.pid for worker in iterator._workers]
+        worker_pids = trainer.train_loader.worker_pids()
         result["loader_worker_processes"] = len(worker_pids)
         result["worker_cpu_affinity"] = sorted(os.sched_getaffinity(worker_pids[0])) if worker_pids else []
         print(f"TIMING_START batch={cfg.batch_size} micro={cfg.micro_batch_size} workers={len(worker_pids)}", flush=True)

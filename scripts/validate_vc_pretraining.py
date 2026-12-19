@@ -222,6 +222,9 @@ def benchmark(cfg, output, report):
 
 
 def main():
+    from src.nuclr_runtime import configure_nuclr_allocator
+    configure_nuclr_allocator()
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--audit-only', action='store_true')
