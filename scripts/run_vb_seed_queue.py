@@ -102,8 +102,10 @@ def run_queue(allocation, seeds, root, output, release):
     store = ArtifactStore(root)
     work = root / ".working" / "pretraining" / ("vb-50k-" + os.environ["EDEN_JOB_ID"])
     work.mkdir(parents=True, exist_ok=False)
+    atomic_json(output / "eden-result.json", {"wandbSync": "offline"})
     state = {
         "allocation": allocation,
+        "wandb_mode": "offline",
         "temporal_attention": KERNEL,
         "work": str(work),
         "queued": seeds.copy(),
@@ -143,12 +145,15 @@ def run_queue(allocation, seeds, root, output, release):
                 "--override",
                 f"dataset.split_manifest={CONFIGS}/splits/vb_pretrain_only.json",
                 "--override",
+                "wandb.mode=offline",
+                "--override",
                 f"wandb.name=nuclr-vb-pretrain88-inductive-50k-batch84-seed{seed}",
             ]
             # Use a short private temp path for the W&B and loader Unix sockets.
             with tempfile.TemporaryDirectory(prefix=f"vb-{seed}-", dir="/tmp") as tmp:
                 env = dict(
                     os.environ,
+                    WANDB_MODE="offline",
                     TMPDIR=tmp,
                     OMP_NUM_THREADS="1",
                     MKL_NUM_THREADS="1",

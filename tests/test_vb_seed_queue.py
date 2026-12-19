@@ -48,6 +48,8 @@ class TestVBSeeds(unittest.TestCase):
             return
         self.assertIn("--retain-final", args)
         self.assertIn("+temporal_attention=vb_fused_recompute", args)
+        self.assertIn("wandb.mode=offline", args)
+        self.assertEqual(kwargs["env"]["WANDB_MODE"], "offline")
         self.assertIn("train_nuclr_vb_pretrain_parcc_50k", args)
         self.assertIn(
             f"dataset.registry={queue.CONFIGS}/registries/parcc_vb_pretrain.json", args
@@ -111,7 +113,11 @@ class TestVBSeeds(unittest.TestCase):
         queue.run_queue("123", [43, 44], self.root, self.root, release)
 
     def test_order_and_release(self):
-        self.execute()
+        with patch.dict(os.environ, WANDB_MODE="online"):
+            self.execute()
+        self.assertEqual(self.state()["wandb_mode"], "offline")
+        result = json.loads((self.root / "eden-result.json").read_text())
+        self.assertEqual(result["wandbSync"], "offline")
         self.assertEqual(self.events, [43, 44, "release"])
         self.assertEqual(self.state()["release"], "requested")
         self.assertEqual(len(self.state()["completed"]), 2)
