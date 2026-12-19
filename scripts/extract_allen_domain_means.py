@@ -114,10 +114,9 @@ def main():
     args = parser.parse_args()
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[name] = "1"
-    os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "2"
     import torch
     from scripts.audit_allen_embedding_domains import PARENT, REGISTRY
-    from src.artifacts.inference import forward_windows, inference_policy, prepare_inference
+    from src.artifacts.inference import forward_windows
     from src.artifacts.multi_extract import atomic_json, bounded_batches, initialize_inputs
     from src.artifacts.store import ArtifactStore, file_digest, implementation_stamp, write_json
     from src.datasets.allen_sessions import AllenRegistry, windows
@@ -180,13 +179,14 @@ def main():
         require(model.emb_dim == 256 and model.ctx_duration == 20
                 and spec in (None, tokenizer), "Incompatible encoder")
         spec = tokenizer
-        models[key] = prepare_inference(model.to("cuda"), "cuda")
+        # Eager CUDA uses the same BF16 autocast without a local Triton build.
+        models[key] = model.to("cuda")
     recipe = dict(operation="allen_inductive_domain_means", entries=entries, sources=sources,
                   audit_sha256=AUDIT_SHA, parent=PARENT, totals=totals, registry=audit["registry"],
                   windows=dict(seconds=20, stride=10, cover_interval_end=True,
                                domain_rule="full containment within one audited block"),
                   representation="raw encoder", accumulator="float64", saved="float16",
-                  inference=inference_policy("cuda"), implementation=implementation_stamp(),
+                  inference="eager_cuda_bfloat16", implementation=implementation_stamp(),
                   script=file_digest(__file__), batch_windows=16, max_batch_units=10000)
     write_json(args.output/"resolved.json", recipe)
     parents = [dict(kind="checkpoints", id=e["checkpoint_id"]) for e in entries.values()]
