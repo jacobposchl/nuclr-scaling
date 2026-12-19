@@ -18,6 +18,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 
 from src.losses.nuclr_loss import NuCLRLoss
 from src.trainers.gradient_accumulation import pretraining_batch_settings
+from src.trainers.nuclr_batching import balanced_groups
 from src.trainers.nuclr_pretrainer import NuCLRPreTrainer
 from src.utils.checkpoint import save_ckpt
 
@@ -137,6 +138,20 @@ class AccumulationTests(unittest.TestCase):
         for direct, micro in zip(full.optimizer.state.values(), accumulated.optimizer.state.values()):
             for key in direct:
                 torch.testing.assert_close(direct[key], micro[key], rtol=1e-6, atol=1e-9)
+
+    def test_balanced_pairs_match_the_combined_update_and_partial_tail(self):
+        pairs = example_pairs()
+        pairs[1], pairs[2] = pairs[2], pairs[1]
+        plan = balanced_groups([int(p["unit_seqlen"].sum()) for p in pairs[:4]], 2)
+        self.assertNotEqual(plan, [[0, 1], [2, 3]])
+        batches = [combine([pairs[i] for i in group]) for group in plan]
+        full = make_trainer([combine(pairs[:4]), combine(pairs[4:])])
+        balanced = make_trainer([*batches, combine(pairs[4:])], micro_batch_size=2)
+        run_epoch(full)
+        run_epoch(balanced)
+        self.assert_same_parameters(full, balanced)
+        self.assertEqual(balanced.train_step, 2)
+        self.assertEqual(balanced.lr_scheduler.last_epoch, 2)
 
     def test_missing_micro_batches_do_not_discard_pending_gradients(self):
         a, b = example_pairs()[1:3]

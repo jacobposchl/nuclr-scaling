@@ -11,6 +11,11 @@ import time
 from types import MethodType
 from uuid import uuid4
 
+from src.nuclr_runtime import configure_nuclr_allocator
+
+if __name__ == "__main__":
+    configure_nuclr_allocator()
+
 import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
@@ -171,6 +176,7 @@ def main():
               "execution": "local" if args.local else "slurm", "gpu": torch.cuda.get_device_name(0),
               "target_epochs": cfg.num_epochs, "batch_size": cfg.batch_size,
               "micro_batch_size": cfg.get("micro_batch_size"),
+              "pytorch_allocator": os.environ.get("PYTORCH_ALLOC_CONF"),
               "samples_per_recording": cfg.get("samples_per_recording"),
               "resource_checks": {"minimum_free_gib": args.min_free_gib, "initial_free_gib": free_gib,
                                   "idle_gpu_check": gpu_check},

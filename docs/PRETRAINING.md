@@ -7,6 +7,23 @@ behavioral decoder using its selected input representation. The W&B project
 Use PARCC for NuCLR training under the restrictions in [AGENTS.md](../AGENTS.md).
 This document does not authorize allocating or entering compute resources.
 
+## How an optimizer update is assembled
+
+Each rank draws its usual windows, creates both views and applies the configured
+unit dropout once per view. A worker collects one update on CPU. It puts the
+heaviest pairs first into the lightest micro-batches with room, using the sum
+of retained neurons across both views as the weight. Both views stay together.
+Only one micro-batch moves to the GPU at a time. The sampler, micro-batch
+capacities, loss weighting, final partial update and scheduler cadence are
+unchanged. Worker assignment and floating-point order can change, so the same
+seed need not reproduce an older trajectory bit for bit.
+
+The NuCLR training entry points enable PyTorch expandable CUDA segments before
+loading torch. This helps reuse reserved memory as activation sizes vary.
+It cannot make live tensors fit a device with insufficient memory. Each worker
+prefetches one update, so account for CPU and shared memory when choosing
+the worker count. GPU capacity checks should use the actual training split.
+
 ## Choose the scientific configuration
 
 The following presets describe the current held-out/QC experiment family:

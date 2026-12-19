@@ -7,7 +7,6 @@ tests. No checkpoint is saved. Timing does not determine convergence quality.
 
 import argparse
 from collections import Counter
-from functools import partial
 import itertools
 import json
 import os
@@ -17,6 +16,11 @@ import subprocess
 import sys
 import time
 
+from src.nuclr_runtime import configure_nuclr_allocator
+
+if __name__ == "__main__":
+    configure_nuclr_allocator()
+
 import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
@@ -25,6 +29,7 @@ from torch_brain.datasets import DatasetIndex
 
 from src.artifacts.store import implementation_stamp, write_json
 from src.datasets.constrastive_wrapper import ContrastiveDatasetWrapper
+from src.trainers.nuclr_batching import NuCLRTrainLoader
 from src.utils import instantiate, move_to_device
 
 
@@ -49,6 +54,8 @@ class FixedSampler(torch.utils.data.Sampler):
 
 
 class FixedPairs(torch.utils.data.Dataset):
+    collate = staticmethod(ContrastiveDatasetWrapper.collate)
+
     def __init__(self, dataset, indices, seed):
         self.dataset, self.indices, self.seed = dataset, indices, seed
 
@@ -186,11 +193,10 @@ def candidate(args, output):
         trainer.optimizer.register_step_pre_hook(check_gradients)
         indices = json.loads((output / "windows.json").read_text())
         fixed = FixedPairs(trainer.train_dataset, indices, cfg.seed)
-        trainer.train_loader = torch.utils.data.DataLoader(
-            fixed, sampler=FixedSampler(len(fixed)), batch_size=args.micro,
-            collate_fn=partial(ContrastiveDatasetWrapper.collate, two_view=True),
-            num_workers=cfg.num_workers, pin_memory=cfg.pin_memory,
-            persistent_workers=True, multiprocessing_context="fork")
+        trainer.train_loader = NuCLRTrainLoader(
+            fixed, FixedSampler(len(fixed)), args.micro, trainer.accumulation_steps, cfg,
+            drop_last=False,
+        )
         counts = Counter()
         losses = []
         def record(module, positional, kwargs, output_tuple):

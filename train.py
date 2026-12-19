@@ -1,16 +1,13 @@
-import os, sys, signal
 import hydra
 import omegaconf
-import torch
-import torch.distributed as dist
-import torch.multiprocessing as mp
-
-from src.utils import instantiate
-from src.utils.logger import get_cli_logger
-from src.utils.distributed import get_open_port, cleanup_ddp, setup_ddp
+from src.nuclr_runtime import configure_nuclr_allocator
 
 
 def run(cfg: omegaconf.DictConfig, rank: int, world_size: int):
+    import torch
+    from src.utils import instantiate
+    from src.utils.distributed import cleanup_ddp, setup_ddp
+
     try:
         torch.cuda.set_device(rank)  # avoid putting things on GPU0 by default
         setup_ddp(rank, world_size, cfg.ddp)
@@ -23,6 +20,14 @@ def run(cfg: omegaconf.DictConfig, rank: int, world_size: int):
 
 @hydra.main(version_base="1.2", config_path="./configs", config_name="train_nuclr")
 def main(cfg: omegaconf.DictConfig):
+    # Spawned DDP ranks inherit this before importing torch as well.
+    if cfg.trainer._target_.endswith("PreTrainer"):
+        configure_nuclr_allocator()
+    import torch
+    import torch.multiprocessing as mp
+    from src.utils.logger import get_cli_logger
+    from src.utils.distributed import get_open_port
+
     world_size = torch.cuda.device_count()
     if world_size == 0:
         raise RuntimeError("NuCLR pretraining requires a CUDA GPU (Zen attention backend).")

@@ -18,6 +18,7 @@ from torch_brain.samplers import (
 
 from .base import Trainer
 from .gradient_accumulation import GradientAccumulator, pretraining_batch_settings
+from .nuclr_batching import NuCLRTrainLoader
 from src.utils import (
     move_to_device,
     get_num_params,
@@ -471,17 +472,9 @@ class NuCLRPreTrainer(Trainer):
             drop_last=quota is None,
         )
 
-        has_workers = self.cfg.num_workers > 0
-        loader = torch.utils.data.DataLoader(
-            dataset=ds,
-            sampler=sampler,
-            collate_fn=partial(ds.collate, two_view=True),
-            batch_size=self.micro_batch_size,
-            num_workers=self.cfg.num_workers,
+        loader = NuCLRTrainLoader(
+            ds, sampler, self.micro_batch_size, self.accumulation_steps, self.cfg,
             drop_last=quota is None,
-            pin_memory=self.cfg.pin_memory,
-            persistent_workers=self.cfg.persistent_workers if has_workers else False,
-            multiprocessing_context=mp.get_context("fork") if has_workers else None,
         )
         self.logger.info(
             f"Pretrain dataset: {len(ds.recording_ids)} sessions"

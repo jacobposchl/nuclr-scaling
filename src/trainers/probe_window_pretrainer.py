@@ -1,13 +1,10 @@
 """Joint pretraining with duration-proportional, single-probe view pairs."""
 
 from collections import Counter
-from functools import partial
-import multiprocessing as mp
-
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
-import torch
 
+from .nuclr_batching import NuCLRTrainLoader
 from .nuclr_pretrainer import NuCLRPreTrainer
 from .gradient_accumulation import pretraining_batch_settings
 from src.datasets.probe_balanced import ProbeContrastiveDatasetWrapper
@@ -42,13 +39,8 @@ class ProbeWindowPreTrainer(NuCLRPreTrainer):
         )
         OmegaConf.update(self.cfg, "data_provenance", base.provenance, force_add=True)
         sampler = DistributedSamplerWrapper(windows, drop_last=False)
-        has_workers = self.cfg.num_workers > 0
-        self.train_loader = torch.utils.data.DataLoader(
-            ds, sampler=sampler, collate_fn=partial(ds.collate, two_view=True),
-            batch_size=self.micro_batch_size, num_workers=self.cfg.num_workers, drop_last=False,
-            pin_memory=self.cfg.pin_memory,
-            persistent_workers=self.cfg.persistent_workers if has_workers else False,
-            multiprocessing_context=mp.get_context("fork") if has_workers else None,
+        self.train_loader = NuCLRTrainLoader(
+            ds, sampler, self.micro_batch_size, self.accumulation_steps, self.cfg, drop_last=False,
         )
         self.train_dataset = ds
         self.logger.info(

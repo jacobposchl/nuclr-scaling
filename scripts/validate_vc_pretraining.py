@@ -165,8 +165,7 @@ def benchmark(cfg, output, report):
                 resumed_cfg.ckpt.resume = True
                 expected_lr = trainer.lr_scheduler.state_dict()
                 # Shut down persistent workers before replacing the trainer.
-                if trainer.train_loader._iterator is not None:
-                    trainer.train_loader._iterator._shutdown_workers()
+                trainer.train_loader.shutdown_workers()
                 del trainer
                 import gc
                 gc.collect()
