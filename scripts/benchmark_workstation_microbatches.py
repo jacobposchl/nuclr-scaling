@@ -164,9 +164,13 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--datasets", choices=PRESETS, nargs="+", default=list(PRESETS))
+    parser.add_argument("--time-micros", nargs="+", type=int, choices=SIZES,
+                        help="Time one explicit micro-batch per selected dataset, skipping the search")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--updates", type=int, default=12)
     args = parser.parse_args()
+    if args.time_micros and len(args.time_micros) != len(args.datasets):
+        parser.error("Supply one size per dataset")
     if not 1 <= args.updates <= 100 or not 1 <= args.workers <= 8:
         parser.error("Expected 1–100 timed updates and 1–8 workers")
     idle = require_idle_gpu(os.environ.get("CUDA_VISIBLE_DEVICES", "0"))
@@ -178,7 +182,15 @@ def main():
     report = dict(gpu=torch.cuda.get_device_name(), capacity_gib=torch.cuda.get_device_properties(0).total_memory/2**30,
                   idle=idle, torch=str(torch.__version__), allocator=os.environ["PYTORCH_ALLOC_CONF"],
                   trials=[], limits={})
-    for name in args.datasets:
+    for index, name in enumerate(args.datasets):
+        if args.time_micros:
+            gc.collect()
+            torch.cuda.empty_cache()
+            row = trial(name, "sampled", args.time_micros[index], args)
+            report["trials"].append(row)
+            print("RESULT", json.dumps(row), flush=True)
+            atomic_json(args.output / "summary.json", report)
+            continue
         report["limits"][name] = {}
         for mode in ("sampled", "stress"):
             report["limits"][name][mode] = search(name, mode, args, report)
