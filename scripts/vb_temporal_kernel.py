@@ -1,8 +1,10 @@
-"""Benchmark only. One program per 20-step, 64-channel temporal head.
+"""VB attention. One program per 20-step, 64-channel temporal head.
 
 The attention mask is dense within a neuron. Zero-padded rows are private
 register tiles, never valid keys. All three policies keep the same BF16 math.
 """
+
+from types import MethodType
 
 import torch
 import triton
@@ -145,3 +147,28 @@ class ShortAttention(torch.autograd.Function):
             num_warps=2,
         )
         return dx, None, None
+
+
+def _temporal_forward(self, x, rotary):
+    packed = self.to_qkv(self.norm(x))
+    context = ShortAttention.apply(packed, rotary, "recompute")
+    self.vb_fused_calls += 1
+    return self.to_out(context)
+
+
+def install_recompute(model):
+    """Change only the six temporal forwards, keeping parameters and state keys intact."""
+    layers = [b[0] for b in model.t_blocks] + [b[2] for b in model.st_blocks]
+    if (
+        len({id(layer) for layer in layers}) != 6
+        or len(layers) != 6
+        or any(
+            (layer.heads, layer.dim_head, layer.rotate_value) != (4, 64, True)
+            for layer in layers
+        )
+    ):
+        raise ValueError("Expected the six 4-head VB temporal attention layers")
+    for layer in layers:
+        layer.vb_fused_calls = 0
+        layer.forward = MethodType(_temporal_forward, layer)
+    return layers

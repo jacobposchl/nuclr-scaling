@@ -101,6 +101,8 @@ def main():
     parser.add_argument("--output", help="Working directory; defaults to a unique artifacts/.working/pretraining execution")
     parser.add_argument("--artifact-root", default="artifacts", help="Durable artifact store shared by executions")
     parser.add_argument("--config", default="train_nuclr_allen_full")
+    parser.add_argument("--retain-final", action="store_true",
+                        help="Also publish the last completed epoch if it falls outside the save cadence")
     parser.add_argument("--resume", help="Path to last.pt; uses the run's saved configuration")
     parser.add_argument("--override", action="append", default=[], help="Hydra config override for a new run; repeat as needed")
     parser.add_argument("--local", action="store_true", help="Use an explicitly authorized local GPU without Slurm")
@@ -195,7 +197,16 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     publish()
     try:
+        fused_layers = []
+        if cfg.get("temporal_attention") == "vb_fused_recompute":
+            if (cfg.views.duration, cfg.precision, cfg.micro_batch_size, cfg.batch_size,
+                    cfg.num_epochs, cfg.num_workers) != (20, "bf16", 21, 84, 112, 28):
+                raise ValueError("Unexpected fused VB training settings")
+            from scripts.vb_temporal_kernel import install_recompute
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        if cfg.get("temporal_attention") == "vb_fused_recompute":
+            fused_layers = install_recompute(trainer.model)
+            publish(temporal_attention=cfg.temporal_attention, fused_layers=len(fused_layers))
         if args.resume:
             status['inherited_epoch_checkpoints'] = preserve_completed_checkpoints(
                 cfg.ckpt.load_from, trainer.ckpt_dir, trainer.epoch, artifact_root,
@@ -280,6 +291,12 @@ def main():
             epoch_samples.update(str(kwargs["unit_ids"][int(offset)]).split("/")[0]
                                  for offset in offsets)
         def optimizer_record(optimizer, optimizer_args, optimizer_kwargs):
+            if fused_layers and not status.get("fused_verified"):
+                calls = [layer.vb_fused_calls for layer in fused_layers]
+                if calls != [trainer.accumulation_steps] * 6:
+                    raise RuntimeError(f"Unexpected fused attention call counts {calls}")
+                publish(fused_verified=True, first_update_fused_calls=calls)
+                print(f"VB_FUSED recompute first update calls={calls}", flush=True)
             weight = sum(weight for _, weight in pending_losses)
             value = sum(loss * weight for loss, weight in pending_losses) / weight
             pending_losses.clear()
@@ -312,6 +329,13 @@ def main():
         trainer.train()
         hook.remove()
         optimizer_hook.remove()
+        if args.retain_final:
+            if trainer.epoch + 1 != cfg.num_epochs or not cfg.ckpt.enable or not cfg.ckpt.save_last:
+                raise RuntimeError("Missing final training epoch or rolling checkpoint")
+            if getattr(trainer, "last_published_checkpoint", {}).get("epoch") != cfg.num_epochs:
+                trainer._publish_retained_checkpoint(trainer.ckpt_dir / "last.pt", role="epoch",
+                                                     remove_source=False)
+            publish(retained_checkpoint=trainer.last_published_checkpoint)
         publish(state="complete", completed_epochs=cfg.num_epochs,
                 last_completed_checkpoint=str(trainer.last_ckpt_path))
         trainer.logger.finish()
