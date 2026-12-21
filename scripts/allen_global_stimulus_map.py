@@ -103,9 +103,6 @@ def cell(i, j, blocks, within, mice, merge, stage):
 
 
 def analyze(folder, stage, workers):
-    from numba import njit
-    from threadpoolctl import threadpool_limits
-
     sessions = json.loads((folder / "index.json").read_text())["sessions"]
     for p in ("VB", "BO"):
         if {s["split"] for s in sessions if s["protocol"] == p} != {"pretrain", "eval"}:
@@ -118,6 +115,14 @@ def analyze(folder, stage, workers):
     mice = np.r_[np.unique(am, return_inverse=True)[1], 54+np.unique(bm, return_inverse=True)[1]]
     blocks = [np.ascontiguousarray(x[:, i]) for x in (a, b) for i in range(5)]
     del a, b
+    fit_grid(blocks, mice, stage, workers)
+
+
+def fit_grid(blocks, mice, stage, workers):
+    """Fit one global UMAP, normalizing the double-precision blocks in place for kNN."""
+    from numba import njit
+    from threadpoolctl import threadpool_limits
+
     raw = np.concatenate(blocks, dtype=np.float32)
     merge = njit(nogil=True)(merge_tile)
     with threadpool_limits(limits=1, user_api="blas"), ThreadPoolExecutor(workers) as pool:
