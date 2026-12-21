@@ -62,10 +62,10 @@ def replay_inputs(name, batches):
     return batches
 
 
-def timed(t, name, batches, gradients=None):
+def timed(t, name, batches, gradients=None, *, half_update=False):
     batches = replay_inputs(name, batches)
     with implementation(t, name):
-        result = run(t, "stock", batches, gradients=gradients)
+        result = run(t, "stock", batches, gradients=gradients, half_update=half_update)
     if not all(map(math.isfinite, result["losses"])):
         raise RuntimeError("Nonfinite loss")
     result["mode"] = name

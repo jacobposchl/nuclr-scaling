@@ -168,7 +168,7 @@ class Replay:
         return iter(self.batches)
 
 
-def run(trainer, mode, batches, detail=None, gradients=None):
+def run(trainer, mode, batches, detail=None, gradients=None, *, half_update=False):
     import torch
 
     losses = []
@@ -205,13 +205,18 @@ def run(trainer, mode, batches, detail=None, gradients=None):
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
     n = trainer.train_step - start_step
-    if n != len(losses) or n * trainer.accumulation_steps != len(batches):
+    if half_update:
+        # One explicitly requested 42-pair numerical control, never a timing block.
+        complete = n == 1 and 2 * len(batches) == trainer.accumulation_steps
+    else:
+        complete = n * trainer.accumulation_steps == len(batches)
+    if n != len(losses) or not complete:
         raise RuntimeError("Incomplete updates")
     return {
         "mode": mode,
         "updates": n,
         "ms": 1000 * elapsed / n,
-        "pairs_s": n * 84 / elapsed,
+        "pairs_s": n * (42 if half_update else 84) / elapsed,
         "allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
         "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
         "losses": losses,

@@ -128,7 +128,7 @@ def compare_updates(t):
                 lambda m, inp, out: counts.append(int(out[1]["train/loss_weight"]))
             )
             try:
-                loss = timed(t, name, example, gradients)["losses"][0]
+                loss = timed(t, name, example, gradients, half_update=(i == 6))["losses"][0]
             finally:
                 hook.remove()
             grad = gradients[0]
