@@ -77,7 +77,10 @@ def render(folder, baselines=None, output=None):
     if show_null:
         caption = 'Bars show the mean and 95% bootstrap CI across held-out mice'
         if (folder / 'areas.csv').is_file():
-            caption = 'Visual-area neurons · Mean and 95% bootstrap CI across held-out mice'
+            with (folder / 'areas.csv').open(newline='') as stream:
+                ibl = {r['area'] for r in csv.DictReader(stream) if r['dataset'] == 'IBL'}
+            cohort = '6 visual areas in VC and VB, 10 broad regions in IBL' if 'Isocortex' in ibl else 'Visual-area neurons'
+            caption = cohort + '   ·   Mean and 95% bootstrap CI across held-out mice'
     fig.text(.54, .026, caption,
              ha='center', color=EDGE, fontsize=10)
     stem = 'population-coupling-baselines' if show_null else 'population-coupling-transfer'

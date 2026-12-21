@@ -56,22 +56,27 @@ def load_data(root, targets):
     return data
 
 
-def visual_subset(data):
+def regional_subset(data, ibl_cosmos=None):
     """Restrict readout rows only. Preserve coupling to the original same-probe peers."""
     # Exact names and layer suffixes in E41. VISpl, VISli and VISpor are distinct areas.
     ibl = {area + layer: area for area in VISUAL_AREAS for layer in LAYERS}
     allen = {area: area for area in VISUAL_AREAS}
     mappings = {'VC': allen, 'VB': allen, 'IBL': {**allen, **ibl}}
+    if ibl_cosmos is not None:
+        missing = set(data['brain_region'][data['dataset'] == 'IBL']) - ibl_cosmos.keys()
+        if missing:
+            raise ValueError(f'Unknown IBL atlas labels: {sorted(missing)}')
+        mappings['IBL'] = {raw: parent for raw, parent in ibl_cosmos.items() if parent}
     areas = np.array([mappings[d].get(raw, '') for raw, d in zip(data['brain_region'], data['dataset'])])
     keep = areas != ''
     return {**{k: v[keep] for k, v in data.items()}, 'area': areas[keep]}
 
 
-def visual_counts(data):
+def regional_counts(data, ibl_areas=VISUAL_AREAS):
     for dataset in SOURCES:
         for split in ('pretrain', 'eval'):
             pool = (data['dataset'] == dataset) & (data['split'] == split)
-            for area in VISUAL_AREAS:
+            for area in (ibl_areas if dataset == 'IBL' else VISUAL_AREAS):
                 sel = pool & (data['area'] == area) & np.isfinite(data['target'])
                 yield dict(dataset=dataset, split=split, area=area, units=sel.sum(),
                            mice=len(set(data['subject_uid'][sel])),
@@ -184,8 +189,11 @@ def main():
     p.add_argument('--store', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--targets', required=True)
-    p.add_argument('--six-vis', action='store_true',
-                   help='Fit and score only the six shared visual areas, retaining full-probe coupling.')
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument('--six-vis', action='store_true',
+                           help='Fit and score the six visual areas in all three datasets.')
+    selection.add_argument('--allen-vis-ibl-cosmos', type=Path, metavar='ALLEN_TREE',
+                           help='Use six visual areas for Allen and pool the ten Cosmos regions for IBL.')
     args = p.parse_args()
     store = ArtifactStore(args.store)
     recipe = dict(analysis='transfer_joint_population_coupling', run='gy8rikh7', epoch=41, steps=149978,
@@ -197,20 +205,31 @@ def main():
                   secondary='mouse-mean Pearson, MAE, signed bias, pooled R2, same-probe concordance at rate ratio <=1.10',
                   draws=DRAWS, bootstrap_seed=SEED, code=file_digest(__file__),
                   plot=file_digest(plot_joint_coupling.__file__), implementation=implementation_stamp())
-    if args.six_vis:
+    regional = args.six_vis or args.allen_vis_ibl_cosmos is not None
+    ibl_cosmos, ibl_areas = None, VISUAL_AREAS
+    if regional:
         from scripts import coupling_baselines
-        recipe.update(readout_areas=VISUAL_AREAS, ibl_layers=LAYERS,
-                      population='unchanged, all retained other units on the recording probe',
+        recipe.update(population='unchanged, all retained other units on the recording probe',
                       shuffle='exact mean over within-probe permutations of eligible evaluation ranks only',
                       baseline_code=file_digest(coupling_baselines.__file__))
+        if args.six_vis:
+            recipe.update(readout_areas=VISUAL_AREAS, ibl_layers=LAYERS)
+        else:
+            from scripts import decode_pretrain_eval_cosmos as cosmos
+            ibl_cosmos = cosmos.cosmos_mapping(args.allen_vis_ibl_cosmos)
+            ibl_areas = cosmos.CLASSES
+            recipe.update(allen_areas=VISUAL_AREAS, ibl_areas=ibl_areas, ibl_pooling='one pooled readout',
+                          tree_sha256=file_digest(args.allen_vis_ibl_cosmos), mapping_code=file_digest(cosmos.__file__))
     parents = [dict(kind='collections', id=CID), dict(kind='analyses', id=args.targets)]
     with store.build('analyses', recipe, parents=parents) as (stage, aid):
         if stage:
             data = load_data(args.store, args.targets)
-            if args.six_vis:
-                data = visual_subset(data)
-                write_csv(stage / 'areas.csv', list(visual_counts(data)))
+            if regional:
+                data = regional_subset(data, ibl_cosmos)
+                write_csv(stage / 'areas.csv', list(regional_counts(data, ibl_areas)))
                 fit = (data['split'] == 'pretrain') & np.isfinite(data['target'])
+                if set(data['area'][fit & (data['dataset'] == 'IBL')]) != set(ibl_areas):
+                    raise ValueError('Missing expected IBL training region')
                 np.savez_compressed(stage / 'training_units.npz',
                                     **{k: v[fit] for k, v in data.items() if k != 'x'})
             write_csv(stage / 'cohorts.csv', list(counts(data)))
@@ -221,7 +240,7 @@ def main():
             write_csv(stage / 'transfer.csv', summary)
             np.savez_compressed(stage / 'probes.npz', **heads)
             np.savez_compressed(stage / 'predictions.npz', **test, predictions=pred, sources=SOURCES)
-            if args.six_vis:
+            if regional:
                 refs = coupling_baselines.baseline_rows(stage, aid)
                 write_csv(stage / 'baselines.csv', list(refs.values()))
                 plot_joint_coupling.render(stage, baselines=refs)

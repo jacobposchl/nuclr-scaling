@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from scripts.transfer_joint_coupling import (fit_sources, matched_pairs, score, SOURCES,
-                                             visual_subset, visual_counts)
+                                             regional_subset, regional_counts)
 
 
 class TransferTests(unittest.TestCase):
@@ -14,14 +14,24 @@ class TransferTests(unittest.TestCase):
         data = dict(brain_region=np.array(labels), dataset=np.array(['VC']*3 + ['VB']*3 + ['IBL']*8),
                     split=np.array(['pretrain', 'eval'] * 7), subject_uid=np.arange(n),
                     probe_uid=np.arange(n), peers=np.arange(n) + 90, target=np.arange(n) / n)
-        selected = visual_subset(data)
+        selected = regional_subset(data)
         ix = [0, 3, 4, 7, 8, 9, 10]
         np.testing.assert_array_equal(selected['area'], ['VISp', 'VISam', 'VISpm', 'VISp', 'VISrl', 'VISal', 'VISl'])
         for key in data:
             np.testing.assert_array_equal(selected[key], data[key][ix])
-        coverage = list(visual_counts(selected))
+        coverage = list(regional_counts(selected))
         self.assertEqual(len(coverage), 36)
         self.assertEqual(sum(r['units'] for r in coverage), len(ix))
+
+    def test_broad_ibl_preserves_allen_visual_selection(self):
+        data = dict(brain_region=np.array(['CA1', 'VISp', 'VISam', 'CA1', 'CA1', 'VISp5', 'void', 'cc']),
+                    dataset=np.repeat(['VC', 'VB', 'IBL'], [2, 2, 4]), target=np.arange(8))
+        mapping = {'CA1': 'HPF', 'VISp5': 'Isocortex', 'void': None, 'cc': None}
+        kept = regional_subset(data, mapping)
+        np.testing.assert_array_equal(kept['target'], [1, 2, 4, 5])
+        np.testing.assert_array_equal(kept['area'], ['VISp', 'VISam', 'HPF', 'Isocortex'])
+        with self.assertRaisesRegex(ValueError, 'Unknown IBL'):
+            regional_subset(data, {'CA1': 'HPF'})
 
     def test_frozen_training_only(self):
         x = np.arange(15, dtype=float)
