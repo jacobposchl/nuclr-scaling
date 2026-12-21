@@ -90,9 +90,10 @@ def grouped_loss(module, x, seqlen, unit_ids, probe_ids, prefix=""):
 
 
 def native_norm(layer, x):
-    # Mixed BF16 input and FP32 affine parameters, retaining FP32 reductions.
+    # The CUDA native path requires affine tensors matching the activation.
     with torch.autocast(device_type="cuda", enabled=False):
-        return F.layer_norm(x, layer.normalized_shape, layer.weight, layer.bias, layer.eps)
+        return F.layer_norm(x, layer.normalized_shape, layer.weight.to(x.dtype),
+                            layer.bias.to(x.dtype), layer.eps)
 
 
 def cached_segments():
