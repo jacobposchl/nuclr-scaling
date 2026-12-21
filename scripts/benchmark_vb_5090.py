@@ -55,6 +55,10 @@ def implementation(trainer, name):
 
 
 def timed(t, name, batches, gradients=None):
+    if name in ("grouped", "both", "both_saved"):
+        from scripts.vb_fast import prepare
+        # Replay excludes CPU collation. The live loader includes this in workers.
+        batches = [prepare(b) for b in batches]
     with implementation(t, name):
         result = run(t, "stock", batches, gradients=gradients)
     if not all(map(math.isfinite, result["losses"])):
@@ -161,6 +165,22 @@ def compare(t, args, report, save):
             report["profile"][name] = p
             print("PROFILE", name, json.dumps(p), flush=True)
             save()
+    if args.trace:
+        from scripts.profile_vb_b200 import trace_summary
+        from src.utils.util import move_to_device
+        restore()
+        with implementation(t, "recompute"):
+            b = move_to_device(batches[0], t.device)
+            with torch.profiler.profile(activities=[
+                torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA,
+            ]) as trace:
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    z = t.model(**b["model_inputs"])
+                z.sum().backward()
+                torch.cuda.synchronize()
+        report["trace"] = trace_summary(trace)
+        print("TRACE", json.dumps(report["trace"]), flush=True)
+        save()
     if set(eligible) != set(args.modes):
         raise RuntimeError("Some requested candidates did not pass")
 
@@ -189,6 +209,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=4, choices=(2, 4, 6))
     parser.add_argument("--modes", nargs="+", default=["stock", "recompute", "save_p"])
     parser.add_argument("--profile", nargs="*", default=["stock", "recompute"])
+    parser.add_argument("--trace", action="store_true")
     args = parser.parse_args()
     compiler_headers(args.python_include)
     free = check_free_storage(args.output, 2)
