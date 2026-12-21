@@ -112,7 +112,7 @@ def cached_segments():
 @contextmanager
 def optimized(t, name):
     """Install one measured path for a single-device training benchmark only."""
-    gates = {"lean", "fast", "compiled_lean", "compiled_fast"}
+    gates = {"lean", "fast", "compiled_lean", "compiled_fast", "fused_bias", "fused_proj"}
     if name not in {"norm", "grouped", "both", "both_saved"} | gates:
         raise ValueError(name)
     loss = t.ssl_loss
@@ -132,6 +132,13 @@ def optimized(t, name):
             from src.models.unit_encoders.nuclr import FFN
             for layer in t.model.modules():
                 if isinstance(layer, FFN):
-                    call = partial(feed_forward, layer, name.endswith("fast"), name.startswith("compiled"))
+                    if name == "fused_proj":
+                        from scripts.vb_geglu_project import projected_forward
+                        call = partial(projected_forward, layer)
+                    elif name == "fused_bias":
+                        from scripts.vb_geglu_reduce import reduced_forward
+                        call = partial(reduced_forward, layer, "64_32_4")
+                    else:
+                        call = partial(feed_forward, layer, name.endswith("fast"), name.startswith("compiled"))
                     stack.enter_context(patch.object(layer, "forward", call))
         yield

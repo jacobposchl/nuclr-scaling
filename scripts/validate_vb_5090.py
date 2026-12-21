@@ -100,8 +100,9 @@ def parameters(t):
     return torch.cat([p.detach().float().flatten() for g in t.optimizer.param_groups for p in g["params"]])
 
 
-def compare_updates(t):
+def compare_updates(t, ffn_mode=None):
     """Independent comparisons from one warmed state. Include a 42-pair control."""
+    baseline, candidate = ("compiled_lean", ffn_mode) if ffn_mode else ("stock", "compiled_lean")
     acc = t.accumulation_steps
     loader = t.train_loader
     loader.sampler.set_epoch(0)
@@ -112,7 +113,7 @@ def compare_updates(t):
         loader.shutdown_workers()
     if len(data) != 7 * acc or any(b is None for b in data):
         raise ValueError("Incomplete validation inputs")
-    timed(t, "stock", data[:3*acc])
+    timed(t, baseline, data[:3*acc])
     restore = snapshot(t)
     before = parameters(t)
     checks = []
@@ -121,7 +122,7 @@ def compare_updates(t):
         hashes = sorted(h for b in example for h in pair_digest(b))
         if len(hashes) != (84 if i < 6 else 42):
             raise ValueError("Invalid validation batch")
-        for name in ("stock", "compiled_lean"):
+        for name in (baseline, candidate):
             restore()
             gradients, counts = [], []
             hook = t.ssl_loss.register_forward_hook(
@@ -133,7 +134,7 @@ def compare_updates(t):
                 hook.remove()
             grad = gradients[0]
             delta = parameters(t) - before
-            if name == "stock":
+            if name == baseline:
                 base, ref, update, matches = loss, grad, delta, counts
             else:
                 case = dict(pairs=len(hashes), digest=hashlib.sha256("".join(hashes).encode()).hexdigest(),
@@ -144,18 +145,25 @@ def compare_updates(t):
     timings = {}
     # Compare the integrated paths within the same process, including the transfer
     # of CPU-prepared indices. Every block starts from the warmed snapshot.
-    for mode in ("stock", "recompute", "compiled_lean"):
+    modes = (baseline, candidate) if ffn_mode else ("stock", "recompute", "compiled_lean")
+    for mode in modes:
         restore()
         timed(t, mode, data[3*acc:4*acc])
         timings[mode] = []
-    for order in (list(timings), list(reversed(timings))):
+    for order in (modes, modes[::-1]) * (2 if ffn_mode else 1):
         for mode in order:
             restore()
             row = timed(t, mode, data[3*acc:7*acc])
             timings[mode].append(row)
             print("RATE", t.micro_batch_size, mode, row["pairs_s"], flush=True)
-    restore()
-    p = profile(t, "compiled_lean", data[3*acc:7*acc])
+    if ffn_mode:
+        p = {}
+        for mode in modes:
+            restore()
+            p[mode] = profile(t, mode, data[3*acc:7*acc])
+    else:
+        restore()
+        p = profile(t, candidate, data[3*acc:7*acc])
     return checks, timings, p
 
 
@@ -163,6 +171,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--python-include", type=Path)
+    parser.add_argument("--ffn-mode", choices=("fused_bias", "fused_proj"),
+                        help="Compare a feed-forward variant against compiled_lean")
     parser.add_argument("--data-root", default="/home/jposchl/data/processed")
     parser.add_argument("--workers", type=int, default=4, choices=range(1, 7))
     args = parser.parse_args()
@@ -187,7 +197,7 @@ def main():
         args.output.mkdir()
         t = trainer_for(args, micro)
         try:
-            checks, timings, p = compare_updates(t)
+            checks, timings, p = compare_updates(t, args.ffn_mode)
             report["checks"][str(micro)] = checks
             report["timings"][str(micro)] = timings
             report["profiles"][str(micro)] = p

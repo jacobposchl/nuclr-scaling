@@ -14,6 +14,7 @@ import torch
 
 from scripts.profile_vb_ffn import FFN, measure, random, setup
 from scripts.vb_geglu import _gate, feed_forward
+from scripts.vb_geglu_project import projected_forward
 from scripts.vb_geglu_reduce import gate_grad, reduced_forward
 
 
@@ -68,7 +69,9 @@ def blocks(units, rank, candidates):
     rng = torch.cuda.get_rng_state()
     ref = ops["compiled_lean"]()
     for label in candidates:
-        fn = partial(step, partial(reduced_forward, layer, label))
+        impl = (partial(projected_forward, layer) if label == "fused_proj"
+                else partial(reduced_forward, layer, label))
+        fn = partial(step, impl)
         torch.cuda.set_rng_state(rng)
         out = fn()
         diffs = [relative(y, z) for y, z in zip(out, ref, strict=True)]
@@ -91,7 +94,7 @@ def main():
         if not best:
             raise RuntimeError("No tiles matched the control")
         for rank in (3, 2):
-            result = blocks(units, rank, best)
+            result = blocks(units, rank, best + ["fused_proj"])
             row[f"rank{rank}"] = result
             print("BLOCK", units, rank, json.dumps(result), flush=True)
             save()

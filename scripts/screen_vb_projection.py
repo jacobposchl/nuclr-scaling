@@ -12,64 +12,11 @@ from functools import partial
 import json
 import torch
 import triton
-import triton.language as tl
-from triton.language.extra.cuda import libdevice
+from scripts.vb_geglu_project import _project
 from scripts.profile_vb_ffn import measure, random, setup
 from scripts.vb_geglu import _gate
 from scripts.vb_geglu_reduce import gate_grad
 from scripts.screen_vb_ffn import relative
-
-
-@triton.jit
-def _project(X, W, B, SEED, PACKED, Y, DX, DB, ROWS, BACK: tl.constexpr,
-             M: tl.constexpr, N: tl.constexpr, K: tl.constexpr):
-    tile = tl.program_id(0)
-    block = tile // (1024 // N)
-    row = block * M + tl.arange(0, M)
-    col = (tile % (1024 // N)) * N + tl.arange(0, N)
-    src = row[:, None] * 2048 + col[None, :]
-    dst = row[:, None] * 1024 + col[None, :]
-    valid = row[:, None] < ROWS
-    acc = tl.zeros((M, N), dtype=tl.float32)
-    if not BACK:
-        second = tl.zeros((M, N), dtype=tl.float32)
-    for i in range(0, 256 // K):
-        k = i * K + tl.arange(0, K)
-        x = tl.load(X + row[:, None] * 256 + k[None, :], valid, other=0)
-        if BACK:
-            w = tl.load(W + k[:, None] * 1024 + col[None, :])
-        else:
-            off = k[:, None] + col[None, :] * 256
-            w = tl.load(W + off)
-            v = tl.load(W + off + 1024 * 256)
-            second = tl.dot(x, v, second)
-        acc = tl.dot(x, w, acc)
-
-    if BACK:
-        a = tl.load(PACKED + src, valid, other=0).to(tl.float32)
-        g = tl.load(PACKED + src + 1024, valid, other=0).to(tl.float32)
-    else:
-        a16 = (acc + tl.load(B + col)[None, :]).to(tl.bfloat16)
-        g16 = (second + tl.load(B + col + 1024)[None, :]).to(tl.bfloat16)
-        tl.store(PACKED + src, a16, valid)
-        tl.store(PACKED + src + 1024, g16, valid)
-        a = a16.to(tl.float32)
-        g = g16.to(tl.float32)
-    keep = tl.rand(tl.load(SEED), dst.to(tl.uint32)) > 0.3
-    cdf = 0.5 * (1.0 + libdevice.erf(g * 0.7071067811865476))
-    if BACK:
-        dy = acc.to(tl.bfloat16).to(tl.float32)
-        d = tl.where(keep, dy * (1.0 / 0.7), 0.0)
-        deriv = cdf + g * (0.3989422804014327 * libdevice.exp(-0.5 * g * g))
-        da = (d * (g * cdf)).to(tl.bfloat16)
-        dg = ((d * a) * deriv).to(tl.bfloat16)
-        tl.store(DX + src, da, valid)
-        tl.store(DX + src + 1024, dg, valid)
-        start = block * 2048 + col
-        tl.store(DB + start, tl.sum(da.to(tl.float32), 0))
-        tl.store(DB + start + 1024, tl.sum(dg.to(tl.float32), 0))
-    else:
-        tl.store(Y + dst, tl.where(keep, (g * cdf * a) * (1.0 / 0.7), 0.0), valid)
 
 
 CONFIGS = [(32, 64, 64, 4, 3), (32, 128, 64, 4, 3), (64, 32, 64, 4, 3),
