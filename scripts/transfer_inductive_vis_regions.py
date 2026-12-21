@@ -277,7 +277,8 @@ def write_rows(path, rows):
     if not rows:
         raise ValueError(f'No rows for {path}')
     with Path(path).open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        # Some tables combine different evidence sources or evaluation cohorts.
+        writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
         writer.writeheader()
         writer.writerows(rows)
 
