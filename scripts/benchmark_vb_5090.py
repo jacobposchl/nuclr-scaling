@@ -31,9 +31,9 @@ from src.utils import instantiate
 from src.utils.run_resources import check_free_storage, require_idle_gpu
 
 
-def trainer_for(args, micro):
+def trainer_for(args, micro, *, parcc=False):
     args.candidate = micro
-    args.check_inputs = True  # Use the workstation registry and data root.
+    args.check_inputs = not parcc  # PARCC uses the preset registry and data root.
     cfg = configuration(args)
     trainer = instantiate(cfg.trainer, cfg=cfg)
     if (len(trainer.train_dataset.recording_ids), trainer.optimizer_steps_per_epoch,
@@ -101,7 +101,7 @@ def profile(t, name, batches):
     return block
 
 
-def compare(t, args, report, save):
+def compare(t, args, report, save, *, activity=None):
     loader = t.train_loader
     acc = t.accumulation_steps
     loader.sampler.set_epoch(0)
@@ -171,6 +171,12 @@ def compare(t, args, report, save):
             p["control_ms"] = rows[0]["ms"]
             report["profile"][name] = p
             print("PROFILE", name, json.dumps(p), flush=True)
+            save()
+    if activity is not None:
+        for name in eligible:
+            restore()
+            report["activity"][name] = activity(t, name, batches[:2*acc])
+            print("ACTIVITY", name, json.dumps(report["activity"][name]), flush=True)
             save()
     if args.trace:
         from scripts.profile_vb_b200 import trace_summary

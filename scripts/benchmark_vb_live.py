@@ -44,7 +44,7 @@ class EpochBatches:
 class Stream:
     """Time contiguous production updates. Only the final partial update is truncated."""
 
-    def __init__(self, t, row, args):
+    def __init__(self, t, row, args, *, trace_tail=None):
         self.loader = t.train_loader
         self.sampler = self.loader.sampler
         self.acc = t.accumulation_steps
@@ -54,6 +54,9 @@ class Stream:
         self.steps = args.steps
         self.micro = row["micro"]
         self.epoch = args.epoch
+        self.trace_tail = trace_tail
+        if self.epoch and trace_tail is not None:
+            raise ValueError("Additional trace updates require a short benchmark")
         self.losses = []
         if self.epoch and 37590 % self.micro:
             raise ValueError("Require exact 37,590-pair epoch")
@@ -63,7 +66,7 @@ class Stream:
         self.passes = 37590 // self.micro if self.epoch else self.acc * (self.warm + self.steps)
 
     def __len__(self):
-        return self.passes
+        return self.passes + (2 * self.acc if self.trace_tail else 0)
 
     def __iter__(self):
         torch.cuda.synchronize()
@@ -110,13 +113,17 @@ class Stream:
         self.row["rate"] = sum(b["pairs"] for b in block[1:]) / sum(b["seconds"] for b in block[1:])
         self.row["peak"] = max(b["allocated_gib"] for b in block)
         self.row["reserved"] = max(b["reserved_gib"] for b in block)
+        if self.trace_tail:
+            # Continue the same loader, keeping tracing outside the measured rate.
+            with self.trace_tail(self.row):
+                yield from islice(source, 2 * self.acc)
 
 
-def trial(args, mode, micro, row, save):
+def trial(args, mode, micro, row, save, *, trainer_factory=trainer_for, trace_tail=None):
     args.output = args.base / f"{mode}-{micro}"
     args.output.mkdir()
-    t = trainer_for(args, micro)
-    stream = Stream(t, row, args)
+    t = trainer_factory(args, micro)
+    stream = Stream(t, row, args, trace_tail=trace_tail)
     if mode not in ("stock", "recompute", "save_p", "save_both", "norm"):
         loader = t.train_loader._loader
         loader.collate_fn = partial(prepare_update, original=loader.collate_fn)
