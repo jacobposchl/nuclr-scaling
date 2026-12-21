@@ -49,7 +49,12 @@ def measure(trainer, out):
         def call(*a, **kw):
             if detail and (split != "train" or index not in detailed):
                 return original(*a, **kw)
+            # The outer inference call starts before its loader sets split.
             phase, batch = split, index
+            if name == "inference_epoch":
+                phase, batch = (kw["name"] if "name" in kw else a[1]), 0
+            elif name.startswith("_save_"):
+                phase, batch = "checkpoint", 0
             t = perf_counter()
             start = None if wall else event()
             result = original(*a, **kw)
@@ -151,14 +156,15 @@ def measure(trainer, out):
                    timing=json.loads((trainer.result_dir / "timing_epoch_001.json").read_text()),
                    result_dir=str(trainer.result_dir), trace_batches=sorted(profiled))
     for phase, info in batches.items():
-        events = [r for r in rows if r["split"] == phase]
         summary[phase] = dict(count=len(info), first_wait_ms=info[0]["wait_ms"],
                               wait_ms=sum(b["wait_ms"] for b in info),
                               neurons_per_batch=statistics.mean(b["neurons"] for b in info))
-        for name in sorted({r["name"] for r in events}):
-            chosen = [r for r in events if r["name"] == name]
-            summary[phase][name] = [len(chosen), round(sum(r["cpu_ms"] for r in chosen), 3),
-                                    round(sum(r["stream_ms"] or 0 for r in chosen), 3)]
+    for phase, name in sorted({(r["split"], r["name"]) for r in rows}):
+        chosen = [r for r in rows if r["split"] == phase and r["name"] == name]
+        summary.setdefault(phase, {})[name] = [
+            len(chosen), round(sum(r["cpu_ms"] for r in chosen), 3),
+            round(sum(r["stream_ms"] or 0 for r in chosen), 3),
+        ]
     summary["sampled_steps"] = sorted(detailed)
     summary["clock_columns"] = ["calls", "total_host_ms", "total_stream_ms"]
     summary["training_loss_progress"] = json.loads((trainer.result_dir / "progress.json").read_text())
