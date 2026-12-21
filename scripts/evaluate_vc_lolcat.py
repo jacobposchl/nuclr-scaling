@@ -1,4 +1,4 @@
-"""Evaluate VC-only encoder means with the original NuCLR Allen LOLCAT splits.
+"""Evaluate VC-only or joint encoder means with the original NuCLR Allen LOLCAT splits.
 
 Pass the official 16 by 16 inner-fold plan as row-major digits in ascending
 session order. Zero denotes the held-out mouse, 1-4 the validation folds.
@@ -19,7 +19,10 @@ SPLIT_SHA = 'ab71e3441b475daadfe2594c2d851ab8e80cc2327269f5041491925e29cdfaf6'
 PLAN_SHA = 'ba25a661ac3acba5db1fbed91706581cbe25066059494974f0c3fd37ba4d397d'
 COHORT_SHA = 'a8d080e0c118618e6685fc11c7b5ecb0385bb734fe3e0eae0a18ddfc310b74e8'
 CLASSES = ('Pvalb', 'Sst', 'Vip')
-EPOCHS = (*range(5, 211, 5), 214)
+SCHEDULES = {
+    'vc': ((*range(5, 211, 5), 214), 234),
+    'joint': (tuple(range(1, 42)), 3658),
+}
 
 
 def checksum(text):
@@ -86,7 +89,8 @@ def read_labels(store, version):
     return tagged
 
 
-def inventory(store, path, run_id, expected):
+def inventory(store, path, run_id, expected, encoder):
+    epochs, steps_per_epoch = SCHEDULES[encoder]
     keys = {}
     with path.open(newline='') as f:
         for r in csv.DictReader(f, delimiter='\t'):
@@ -94,20 +98,30 @@ def inventory(store, path, run_id, expected):
             if r['run_id'] != run_id or key in keys:
                 raise ValueError('Unexpected run or duplicate inventory entry')
             keys[key] = Path(r['path']).name
-    if set(keys) != {(e, k) for e in EPOCHS for k in ('collections', 'checkpoints')}:
+    if set(keys) != {(e, k) for e in epochs for k in ('collections', 'checkpoints')}:
         raise ValueError('Expected complete checkpoint and collection inventory')
     entries = []
-    for epoch in EPOCHS:
+    for epoch in epochs:
         cid, pid = keys[epoch, 'collections'], keys[epoch, 'checkpoints']
         ck = store.read('checkpoints', pid, verify=False)['recipe']
         c = store.read('collections', cid, verify=False)['recipe']
         if (c['checkpoint_id'] != pid or ck['training']['completed_epochs'] != epoch
                 or (c['representation'], c['output'], c['normalization']) != ('encoder', 'unit_mean', 'none')):
             raise ValueError('Unexpected checkpoint or representation')
-        entries.append(dict(epoch=epoch, steps=epoch*234, collection_id=cid, checkpoint_id=pid))
+        entries.append(dict(epoch=epoch, steps=epoch*steps_per_epoch, collection_id=cid, checkpoint_id=pid))
     if checksum(''.join(e['collection_id'] for e in entries)) != expected:
         raise ValueError('Unexpected collection IDs')
     return entries
+
+
+def vc_evaluation_sessions(records, sessions):
+    vc = [s for s in records if s['dataset_id'] == 'allen_visual_coding']
+    selected = [s for s in vc if s['split'] == 'eval']
+    if (len(vc) != 58 or len({s['session_id'] for s in vc}) != 58
+            or sum(s['split'] == 'pretrain' for s in vc) != 42 or len(sessions) != 16
+            or sorted(s['session_id'] for s in selected) != sessions):
+        raise ValueError('Unexpected VC evaluation cohort')
+    return sorted(selected, key=lambda s: s['session_id'])
 
 
 def read_features(store, cid, tagged):
@@ -126,12 +140,8 @@ def read_features(store, cid, tagged):
     if index['dimension'] != 256:
         raise ValueError('Unexpected encoder width')
     sessions = sorted({r['session_id'] for r in tagged.values()})
-    selected = [s for s in index['sessions'] if s['split'] == 'eval']
-    if (len(index['sessions']) != 58 or len(sessions) != 16
-            or sorted(s['session_id'] for s in selected) != sessions):
-        raise ValueError('Unexpected evaluation cohort')
     vectors, animals, meta = {}, {}, []
-    for s in sorted(selected, key=lambda x: x['session_id']):
+    for s in vc_evaluation_sessions(index['sessions'], sessions):
         sid, shard = s['session_id'], s['shard']
         units = json.loads(checked(shard+'/units.json').read_text())
         windows = json.loads(checked(shard+'/windows.json').read_text())
@@ -234,6 +244,7 @@ def main():
     for key in ('store', 'output', 'inventory', 'run', 'collections-sha', 'labels', 'plan'):
         parser.add_argument('--'+key, required=True)
     parser.add_argument('--workers', type=int, default=4)
+    parser.add_argument('--encoder', choices=tuple(SCHEDULES), default='vc')
     args = parser.parse_args()
     store, out = ArtifactStore(Path(args.store)), Path(args.output)
     out.mkdir(exist_ok=True, parents=True)
@@ -241,8 +252,12 @@ def main():
         raise ValueError('Different fold plan')
     plan = parse_plan(args.plan)
     tagged = read_labels(store, args.labels)
-    entries = inventory(store, store.root / args.inventory, args.run, args.collections_sha)
-    recipe = dict(operation='vc_lolcat_loso_v1', run=args.run, entries=entries, labels=args.labels,
+    path = store.root / args.inventory
+    # The joint transfer package retains its own collections and checkpoint manifests.
+    source = ArtifactStore(path.parent / 'artifacts') if args.encoder == 'joint' else store
+    entries = inventory(source, path, args.run, args.collections_sha, args.encoder)
+    recipe = dict(operation='vc_lolcat_loso_v2', encoder=args.encoder, run=args.run,
+                  entries=entries, labels=args.labels,
                   published_split_sha256=SPLIT_SHA, folds=plan.tolist(), classes=CLASSES,
                   evaluation='Pooled macro F1 per checkpoint and nested four-fold macro F1 '
                              'selection per outer mouse, first checkpoint wins ties',
@@ -252,9 +267,9 @@ def main():
     parents = [dict(kind='analyses', id=args.labels)]
     parents.extend(dict(kind='collections', id=e['collection_id']) for e in entries)
     write_json(out/'resolved.json', recipe)
-    with store.build('analyses', recipe, 'VC-only LOLCAT leave-one-mouse-out curve', parents) as (stage, aid):
+    with store.build('analyses', recipe, 'VC LOLCAT leave-one-mouse-out curve', parents) as (stage, aid):
         if stage is not None:
-            run(store, stage, entries, tagged, plan, args.workers)
+            run(source, stage, entries, tagged, plan, args.workers)
     manifest = store.read('analyses', aid, verify=True)
     for name in manifest['files']:
         (out/name).write_bytes((store.path('analyses', aid)/name).read_bytes())

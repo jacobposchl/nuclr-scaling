@@ -3,7 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts.evaluate_vc_lolcat import evaluate, macro, nested, parse_plan, splits
+from scripts.evaluate_vc_lolcat import (
+    checksum, evaluate, inventory, macro, nested, parse_plan, splits, vc_evaluation_sessions,
+)
 
 
 def make_plan():
@@ -67,3 +69,41 @@ def test_prediction_coverage_and_animal_exclusion():
     assert score == 1. and cv == [1.]*16
     np.testing.assert_array_equal(calls, y)
     np.testing.assert_array_equal(inner == 255, groups == np.arange(16)[:, None])
+
+
+def test_joint_evaluation_only_uses_vc_test_sessions():
+    records = [dict(dataset_id='allen_visual_coding', session_id=f's{i:02}',
+                    split='eval' if i < 16 else 'pretrain') for i in range(58)]
+    expected = [s['session_id'] for s in records[:16]]
+    mixed = [dict(dataset_id='other', session_id='s00', split='eval'), *records[::-1]]
+    for rows in (records, mixed):
+        assert vc_evaluation_sessions(rows, expected) == records[:16]
+    for rows in (mixed[:-1], mixed + [records[0]], records[1:]+[records[-1]]):
+        with pytest.raises(ValueError, match='cohort'):
+            vc_evaluation_sessions(rows, expected)
+
+
+@pytest.mark.parametrize('encoder,epochs,first,last', [
+    ('vc', [*range(5, 211, 5), 214], 1170, 50076),
+    ('joint', list(range(1, 42)), 3658, 149978),
+])
+def test_inventory_step_schedule_and_coverage(tmp_path, encoder, epochs, first, last):
+    manifests = {}
+    lines = ['run_id\tepoch\tkind\tpath']
+    for e in epochs:
+        manifests['collections', f'c{e}'] = dict(recipe=dict(
+            checkpoint_id=f'p{e}', representation='encoder', output='unit_mean', normalization='none'))
+        manifests['checkpoints', f'p{e}'] = dict(recipe=dict(training=dict(completed_epochs=e)))
+        lines.extend([f'r\t{e}\tcollections\tc{e}', f'r\t{e}\tcheckpoints\tp{e}'])
+    path = tmp_path / 'inventory.tsv'
+    path.write_text('\n'.join(lines))
+    store = SimpleNamespace(read=lambda kind, key, verify: manifests[kind, key])
+    expected = checksum(''.join(f'c{e}' for e in epochs))
+    entries = inventory(store, path, 'r', expected, encoder)
+    assert [r['epoch'] for r in entries] == epochs
+    assert (entries[0]['steps'], entries[-1]['steps']) == (first, last)
+    with pytest.raises(ValueError, match='collection IDs'):
+        inventory(store, path, 'r', 'wrong', encoder)
+    path.write_text('\n'.join(lines[:-1]))
+    with pytest.raises(ValueError, match='complete checkpoint'):
+        inventory(store, path, 'r', expected, encoder)
