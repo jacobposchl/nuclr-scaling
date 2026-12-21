@@ -55,7 +55,7 @@ def implementation(trainer, name):
 
 
 def timed(t, name, batches, gradients=None):
-    if name in ("grouped", "both", "both_saved"):
+    if name in ("grouped", "both", "both_saved", "lean", "fast"):
         from scripts.vb_fast import prepare
         # Replay excludes CPU collation. The live loader includes this in workers.
         batches = [prepare(b) for b in batches]
