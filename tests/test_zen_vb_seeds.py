@@ -53,6 +53,56 @@ class SeedExtractionTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / 'run').exists())
 
 
+class ReusedBaselineTests(unittest.TestCase):
+    def layout(self, root, **changes):
+        import json
+        import yaml
+        analysis = 'a' * 64
+        results = root / 'analyses' / analysis
+        results.mkdir(parents=True)
+        folder = root / 'e5'
+        folder.mkdir()
+        (folder / 'exit_code').write_text('0\n')
+        (folder / 'published_results.json').write_text(json.dumps(dict(id=analysis, path=str(results), run_id='r1')))
+        config = dict(seed=42, batch_size=128, num_workers=25, persistent_workers=True, zen_reference_behavior=True,
+                      task='reward', ccf=None, unit_encoder={'collection_id': 'c' * 64},
+                      dataset={'reward_protocol': 'change_aligned', 'context_window': .8})
+        config.update(changes.pop('config', {}))
+        (results / 'config.yaml').write_text(yaml.safe_dump(config))
+        (results / 'embeddings.json').write_text(json.dumps({'recipe': {'checkpoint_id': 'k'}}))
+        (results / 'protocol.json').write_text(json.dumps({'recording_counts': {'train': 73, 'val': 15, 'test': 15}}))
+        (results / 'best.json').write_text(json.dumps(dict(best_epoch_1based=8, best_val_metric=.87,
+                                                           best_test_metric=.77)))
+        training = dict(run_id='8zqz0ko7', completed_epochs=5, train_step=2240)
+        training.update(changes.pop('training', {}))
+
+        class Store:
+            def path(self, kind, artifact_id):
+                return root / kind / artifact_id
+
+            def read(self, kind, artifact_id, verify=True):
+                if kind == 'checkpoints':
+                    return {'recipe': {'training': training}}
+                if kind == 'collections':
+                    return {'recipe': {'sampling': {'protocol': {'checkpoint_id': 'k', 'guard_seconds': 20.}}}}
+                return {}
+
+        return Store(), folder
+
+    def test_only_matching_reference_fits_are_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, folder = self.layout(Path(tmp))
+            entry = seeds.reused_baseline(store, 42, '8zqz0ko7', 5, folder)
+            self.assertEqual((entry['train_step'], entry['collection_id']), (2240, 'c' * 64))
+            self.assertEqual(entry['reused_no_ccf']['test_balanced_accuracy'], .77)
+        for changes in (dict(config={'ccf': {'artifact_id': 'x'}}), dict(config={'seed': 43}),
+                        dict(training={'run_id': 'wl2b48dd'}), dict(training={'completed_epochs': 10})):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                store, folder = self.layout(Path(tmp), **changes)
+                with self.assertRaisesRegex(ValueError, 'reference settings'):
+                    seeds.reused_baseline(store, 42, '8zqz0ko7', 5, folder)
+
+
 class WavelengthGridTests(unittest.TestCase):
     def compose(self, name, overrides):
         from hydra import compose, initialize_config_dir

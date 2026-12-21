@@ -160,14 +160,50 @@ def baseline(folder, store, data_root, item):
     return result
 
 
+def reused_baseline(store, seed, run_id, epoch, folder):
+    """Describe a completed reference no-CCF fit whose CCF partner is still missing."""
+    folder = Path(folder)
+    if (folder / 'exit_code').read_text().strip() != '0':
+        raise ValueError(f'Reused baseline did not complete: {folder}')
+    published = read(folder / 'published_results.json')
+    results = Path(published['path'])
+    if published['id'] != results.name or results != store.path('analyses', published['id']):
+        raise ValueError(f'Unexpected baseline analysis location: {folder}')
+    store.read('analyses', published['id'])
+    from omegaconf import OmegaConf
+    config = OmegaConf.to_container(OmegaConf.load(results / 'config.yaml'), resolve=True)
+    embedding = read(results / 'embeddings.json')
+    collection = config['unit_encoder']['collection_id']
+    training = store.read('checkpoints', embedding['recipe']['checkpoint_id'])['recipe']['training']
+    protocol = store.read('collections', collection)['recipe']['sampling']['protocol']
+    settings = dict(seed=DECODER_SEED, batch_size=128, num_workers=25, persistent_workers=True,
+                    zen_reference_behavior=True, task='reward', ccf=None)
+    if (any(config.get(k) != v for k, v in settings.items())
+            or config['dataset'].get('reward_protocol') != 'change_aligned'
+            or float(config['dataset'].get('context_window')) != .8
+            or training.get('run_id') != run_id or training['completed_epochs'] != epoch
+            or protocol['checkpoint_id'] != embedding['recipe']['checkpoint_id']
+            or protocol['guard_seconds'] != 20.
+            or read(results / 'protocol.json')['recording_counts'] != EXPECTED['decoder_recordings']):
+        raise ValueError(f'Reused baseline does not match the reference settings: {folder}')
+    best = read(results / 'best.json')
+    return dict(seed=seed, run_id=run_id, epoch=epoch, checkpoint_id=embedding['recipe']['checkpoint_id'],
+                train_step=training['train_step'], collection_id=collection, baseline=str(folder),
+                reused_no_ccf=dict(run_id=published['run_id'], results=str(results),
+                                   selected_decoder_epoch=best['best_epoch_1based'],
+                                   validation_balanced_accuracy=best['best_val_metric'],
+                                   test_balanced_accuracy=best['best_test_metric']))
+
+
 def fits(args):
     # Local metrics only, as in the earlier reference and CCF decoders.
     os.environ['WANDB_MODE'] = 'disabled'
-    entries = read(args.collections)
+    store = ArtifactStore(args.artifact_root)
+    entries = [dict(e, baseline=None) for e in read(args.collections)]
+    entries += [reused_baseline(store, int(s), r, int(e), b) for s, r, e, b in args.ccf_only]
     keys = [(e['seed'], e['epoch']) for e in entries]
     if len(set(keys)) != len(keys) or len({e['collection_id'] for e in entries}) != len(entries):
         raise ValueError('Expected one distinct collection per seed and epoch')
-    store = ArtifactStore(args.artifact_root)
     data_root = read(PROJECT / REGISTRY)['root']
     grid = [float(w) for w in args.ccf_wavelengths]
     tag = f'ccf{len(grid)}'
@@ -199,10 +235,15 @@ def fits(args):
         verify_source(commit)
         if shutil.disk_usage(store.root).free < 4 * 2**30:
             raise RuntimeError('Less than 4 GiB free before the next pair')
-        folder = root / f"s{entry['seed']}-e{entry['epoch']}"
-        folder.mkdir()  # An incomplete earlier attempt must be inspected, never overwritten.
-        print(f"s{entry['seed']} E{entry['epoch']}: no-CCF baseline", flush=True)
-        plain = baseline(folder, store, data_root, entry)
+        if entry['baseline'] is None:
+            folder = root / f"s{entry['seed']}-e{entry['epoch']}"
+            folder.mkdir()  # An incomplete earlier attempt must be inspected, never overwritten.
+            print(f"s{entry['seed']} E{entry['epoch']}: no-CCF baseline", flush=True)
+            plain = baseline(folder, store, data_root, entry)
+        else:
+            # Reuse the completed reference fit; only its CCF partner is new.
+            folder = Path(entry['baseline'])
+            plain = dict(entry['reused_no_ccf'], reused=True)
         analysis = read(folder / 'published_results.json')['id']
         print(f"s{entry['seed']} E{entry['epoch']}: CCF {len(grid)} bands", flush=True)
         pair = run_pair(args, root / f"pair-s{entry['seed']}-e{entry['epoch']}", folder, commit, entry['epoch'],
@@ -216,8 +257,8 @@ def fits(args):
                 'validation_balanced_accuracy', 'test_balanced_accuracy')
         completed.append(dict(seed=entry['seed'], run_id_nuclr=entry['run_id'], epoch=entry['epoch'],
                               checkpoint_id=entry['checkpoint_id'], collection_id=entry['collection_id'],
-                              no_ccf={k: plain[k] for k in keep}, ccf={k: pair[k] for k in keep},
-                              ccf_wavelengths_um=grid))
+                              no_ccf=dict({k: plain.get(k) for k in keep}, reused=bool(plain.get('reused'))),
+                              ccf={k: pair[k] for k in keep}, ccf_wavelengths_um=grid))
         atomic_json(root / 'completed.json', completed)
         print(f"s{entry['seed']} E{entry['epoch']}: test BAcc no-CCF {plain['test_balanced_accuracy']:.4f}, "
               f"CCF {pair['test_balanced_accuracy']:.4f}", flush=True)
@@ -238,6 +279,9 @@ def main():
     second.add_argument('--collections', type=Path, required=True, help='collections.json written by extract')
     second.add_argument('--ccf-artifact', required=True)
     second.add_argument('--ccf-wavelengths', nargs='+', type=float, required=True)
+    second.add_argument('--ccf-only', nargs=4, action='append', default=[],
+                        metavar=('SEED', 'RUN_ID', 'EPOCH', 'BASELINE_DIR'),
+                        help='Train only the CCF partner of this completed reference no-CCF fit')
     for command in (first, second):
         command.add_argument('--local', action='store_true', required=True, help='Authorized workstation GPU')
         command.add_argument('--root', type=Path, required=True)
