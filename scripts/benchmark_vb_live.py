@@ -3,6 +3,7 @@
 import argparse
 from functools import partial
 import gc
+from itertools import islice
 import json
 import math
 import os
@@ -26,6 +27,20 @@ from src.artifacts.lifecycle import atomic_json
 from src.utils.run_resources import check_free_storage, require_idle_gpu
 
 
+class EpochBatches:
+    """Truncate before balancing so both runs draw the B200 tail's exact 42 pairs."""
+
+    def __init__(self, original, micro):
+        self.original = original
+        self.count = 37590 // micro
+
+    def __len__(self):
+        return self.count
+
+    def __iter__(self):
+        return islice(self.original, self.count)
+
+
 class Stream:
     """Time contiguous production updates. Only the final partial update is truncated."""
 
@@ -42,6 +57,9 @@ class Stream:
         self.losses = []
         if self.epoch and 37590 % self.micro:
             raise ValueError("Require exact 37,590-pair epoch")
+        if self.epoch:
+            updates = self.loader._loader.batch_sampler
+            updates.sampler = EpochBatches(self.loader.batch_sampler, self.micro)
         self.passes = 37590 // self.micro if self.epoch else self.acc * (self.warm + self.steps)
 
     def __len__(self):
@@ -54,6 +72,8 @@ class Stream:
         last = start
         units = pairs = peak = wait = 0
         block = self.row["blocks"] = []
+        self.row["unit_counts"] = []
+        count = 0
         for i in range(self.passes):
             now = time.perf_counter()
             batch = next(source)
@@ -62,6 +82,7 @@ class Stream:
                 raise RuntimeError("Unexpected discarded pair")
             pairs += self.micro
             units += len(batch["unit_ids"])
+            count += len(batch["unit_ids"])
             peak = max(peak, len(batch["unit_ids"]))
             yield batch
             step = self.t.train_step
@@ -69,6 +90,8 @@ class Stream:
                 continue
             if step != math.ceil((i + 1) / self.acc):
                 raise RuntimeError("Skipped optimizer step")
+            self.row["unit_counts"].append(count)
+            count = 0
             if step != self.warm and (step - self.warm) % self.steps and i + 1 < self.passes:
                 continue
             torch.cuda.synchronize()
@@ -94,7 +117,7 @@ def trial(args, mode, micro, row, save):
     args.output.mkdir()
     t = trainer_for(args, micro)
     stream = Stream(t, row, args)
-    if mode not in ("stock", "recompute", "save_p", "norm"):
+    if mode not in ("stock", "recompute", "save_p", "save_both", "norm"):
         loader = t.train_loader._loader
         loader.collate_fn = partial(prepare_update, original=loader.collate_fn)
     t.train_loader = stream
