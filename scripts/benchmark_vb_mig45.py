@@ -109,7 +109,7 @@ def trace_activity(t, name, batches):
 
 
 @contextmanager
-def trace_tail(row):
+def trace_tail(row, updates):
     import torch
 
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as trace:
@@ -118,7 +118,7 @@ def trace_tail(row):
         yield
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
-    row["activity"] = activity_summary(trace, elapsed * 1000, 2)
+    row["activity"] = activity_summary(trace, elapsed * 1000, updates)
     print("LIVE_ACTIVITY", row["mode"], json.dumps(row["activity"]), flush=True)
 
 
@@ -138,29 +138,33 @@ def run_benchmark(args, report):
     args.modes = args.profile = MODES
     args.trace = False  # Use the complete two-update activity trace instead.
     args.steps = args.block
+    args.trace_updates = 12 if args.extended_live else 2
     report.update(complete=False, torch=str(torch.__version__), triton=triton.__version__,
                   seed=42, micro=6, batch=84, workers=args.workers, rounds=args.rounds,
                   block=args.block, checks={}, blocks=[], summary={}, profile={}, activity={},
-                  live=[], live_warmup=4, live_updates=args.live)
+                  live=[], live_warmup=4, live_updates=args.live, trace_updates=args.trace_updates)
 
     def save():
         atomic_json(args.base / "results.json", report)
 
     save()
     factory = partial(trainer_for, parcc=True)
-    torch.manual_seed(42)
-    trainer = factory(args, args.micro)
-    try:
-        compare(trainer, args, report, save, activity=trace_activity)
-        if set(report["activity"]) != set(MODES):
-            raise RuntimeError("A variant failed the first-update numerical checks")
-    finally:
-        trainer.logger.finish()
-    del trainer
-    for name, row in report["summary"].items():
-        row["speedup"] = row["pairs_s"]/report["summary"]["stock"]["pairs_s"]
-        print("REPLAY", name, json.dumps(row), flush=True)
-    save()
+    if not args.extended_live:
+        torch.manual_seed(42)
+        trainer = factory(args, args.micro)
+        try:
+            compare(trainer, args, report, save, activity=trace_activity)
+            if set(report["activity"]) != set(MODES):
+                raise RuntimeError("A variant failed the first-update numerical checks")
+        finally:
+            trainer.logger.finish()
+        del trainer
+        for name, row in report["summary"].items():
+            row["speedup"] = row["pairs_s"]/report["summary"]["stock"]["pairs_s"]
+            print("REPLAY", name, json.dumps(row), flush=True)
+        save()
+    else:
+        report.update(rounds=0, block=0)
 
     # Fresh trainer per mode. Include CPU collation, loading and transfers.
     args.epoch = args.stress = False
@@ -191,6 +195,8 @@ def main():
     parser.add_argument("--rounds", type=int, choices=(2, 4), default=4)
     parser.add_argument("--block", type=int, choices=range(2, 6), default=4)
     parser.add_argument("--live", type=int, choices=range(4, 33), default=16)
+    parser.add_argument("--extended-live", action="store_true",
+                        help="Live only, with 12 extra traced updates per variant after timing")
     args = parser.parse_args()
     report = step_limits(args.allocation)
     from src.nuclr_runtime import configure_nuclr_allocator

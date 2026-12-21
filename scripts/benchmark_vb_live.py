@@ -55,6 +55,7 @@ class Stream:
         self.micro = row["micro"]
         self.epoch = args.epoch
         self.trace_tail = trace_tail
+        self.trace_updates = getattr(args, "trace_updates", 2) if trace_tail else 0
         if self.epoch and trace_tail is not None:
             raise ValueError("Additional trace updates require a short benchmark")
         self.losses = []
@@ -66,7 +67,7 @@ class Stream:
         self.passes = 37590 // self.micro if self.epoch else self.acc * (self.warm + self.steps)
 
     def __len__(self):
-        return self.passes + (2 * self.acc if self.trace_tail else 0)
+        return self.passes + self.trace_updates * self.acc
 
     def __iter__(self):
         torch.cuda.synchronize()
@@ -115,8 +116,20 @@ class Stream:
         self.row["reserved"] = max(b["reserved_gib"] for b in block)
         if self.trace_tail:
             # Continue the same loader, keeping tracing outside the measured rate.
-            with self.trace_tail(self.row):
-                yield from islice(source, 2 * self.acc)
+            trace_wait = 0.0
+            with self.trace_tail(self.row, self.trace_updates):
+                for index in range(self.trace_updates * self.acc):
+                    started = time.perf_counter()
+                    batch = next(source)
+                    trace_wait += time.perf_counter() - started
+                    if batch is None or len(batch["unit_seqlen"]) != self.micro * 2:
+                        raise RuntimeError("Missing pairs in traced updates")
+                    count += len(batch["unit_ids"])
+                    if (index + 1) % self.acc == 0:
+                        self.row["unit_counts"].append(count)
+                        count = 0
+                    yield batch
+            self.row["trace_loader_s"] = trace_wait
 
 
 def trial(args, mode, micro, row, save, *, trainer_factory=trainer_for, trace_tail=None):
