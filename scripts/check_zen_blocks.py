@@ -50,7 +50,7 @@ def synthetic(time_ops=False):
         if n > 200000:
             if time_ops:
                 dx = bwd()[0]
-                for v in (0, 1, 2):
+                for v in (5, 4, 6, 9, 8, 10, 13, 12, 14):
                     trial = torch.empty_like(dx)
                     _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, trial, n, 4, v, num_warps=4,
                                                    enable_fp_fusion=False)

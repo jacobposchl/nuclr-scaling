@@ -89,14 +89,21 @@ def _norm_dx(X, W, G, Mean, Inv, DX, n, B: tl.constexpr, VAR: tl.constexpr):
     g = dy * w
     a, b, c, d = _four(dy, B)
     wa, wb, wc, wd = _four(tl.broadcast_to(w, (B, 256)), B)
-    s1 = _warp_sum(tl.fma(d, wd, tl.fma(c, wc, tl.fma(b, wb, a * wa))), B)
+    if VAR & 4:
+        aa, bb, cc, dd = _four(g, B)
+        s1 = _warp_sum(aa + bb + cc + dd, B)
+    else:
+        s1 = _warp_sum(tl.fma(d, wd, tl.fma(c, wc, tl.fma(b, wb, a * wa))), B)
     h, i, j, k = _four(g * xc, B)
     r = tl.broadcast_to(inv[:, None, None], (B, 2, 32))
-    s2 = _warp_sum(tl.fma(k, r, tl.fma(j, r, tl.fma(i, r, h * r))), B)
+    if VAR & 8:
+        s2 = _warp_sum(h * r + i * r + j * r + k * r, B)
+    else:
+        s2 = _warp_sum(tl.fma(k, r, tl.fma(j, r, tl.fma(i, r, h * r))), B)
     xn = xc * inv[:, None]
-    if VAR == 0:
+    if (VAR & 3) == 0:
         tmp = tl.fma(-xn, tl.broadcast_to(s2[:, None], (B, 256)), g * 256.)
-    elif VAR == 1:
+    elif (VAR & 3) == 1:
         tmp = tl.fma(tl.broadcast_to(w, (B, 256)) * 256., dy, -xn * s2[:, None])
     else:
         tmp = 256. * g - xn * s2[:, None]
@@ -140,7 +147,7 @@ def norm_backward(x, w, g, m, r):
     n = len(x)
     g = g.contiguous()
     dx = torch.empty_like(x)
-    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, dx, n, 4, 1,
+    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, dx, n, 4, 5,
                                    num_warps=4, enable_fp_fusion=False)
     parts = min(triton.cdiv(n, 32), 4096)
     dw, db = torch.empty((2, parts, 256), device=x.device, dtype=torch.float32)
