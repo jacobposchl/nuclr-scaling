@@ -102,8 +102,16 @@ def main():
         atomic_json(root / "completed.json", completed)
 
 
-def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysis=None):
+def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysis=None,
+             wandb_name=None, label=None):
+    """Validate and train one CCF decoder paired with a completed no-CCF baseline.
+
+    ``args.ccf_wavelengths`` (optional) pins the CCF grid; it is then enforced in the
+    composed configuration, the validation report and the completed run's config.
+    """
     paper = getattr(args, "paper_reference", None)
+    wavelengths = getattr(args, "ccf_wavelengths", None)
+    wavelengths = [float(w) for w in wavelengths] if wavelengths else None
     root.mkdir(parents=True, exist_ok=True)
     with (root / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -179,11 +187,19 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 "num_workers=25", "persistent_workers=true", "zen_reference_behavior=true",
                 "dataset.reward_protocol=change_aligned", "dataset.context_window=0.8", "disable_pbar=true",
                 "progress_every_n_batches=10",
-                f"wandb.name=zen-vb-{task}-{name}-ccf-seed42-reference",
+                f"wandb.name={wandb_name or f'zen-vb-{task}-{name}-ccf-seed42-reference'}",
                 f"wandb.tags=[zen,decoding,vb,{task},ccf]",
                 "ckpt.every_n_epochs=null", "ckpt.publish_best=false"]
+            if wavelengths:
+                from scripts.validate_zen_decoder import wavelength_override
+                overrides.append(wavelength_override(wavelengths))
             with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):
                 cfg = compose(config_name="train_zen_vb_ccf", overrides=overrides)
+            if wavelengths:
+                resolved = [float(w) for w in cfg.decoder.ccf_wavelengths_um]
+                if resolved != wavelengths:
+                    raise ValueError(f"Resolved CCF wavelengths {resolved} differ from {wavelengths}")
+                state["ccf_wavelengths_um"] = resolved
             verify_ccf_baseline(previous, OmegaConf.to_container(cfg, resolve=True))
             if shutil.disk_usage(artifact_root).free < 2 * 2**30:
                 raise RuntimeError("Less than 2 GiB free for decoder outputs")
@@ -193,8 +209,11 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 "--dataset", "vb", "--task", task, *validation_args,
                 "--ccf-artifact", args.ccf_artifact, "--data-root", data_root, "--artifact-root", artifact_root,
                 "--batch-size", "128", "--num-workers", "25", "--output", str(root / "validation"),
+                *(["--ccf-wavelengths", *map(repr, wavelengths)] if wavelengths else []),
                 *(["--local"] if args.local else [])])
             validation = json.loads((root / "validation/validation.json").read_text())
+            if wavelengths and validation.get("ccf_wavelengths_um") != wavelengths:
+                raise ValueError("Validation used a different CCF wavelength grid")
             expected = dict(task=task, zen_reference_behavior=True, reward_protocol="change_aligned",
                             context_window=.8, batch_size=128, num_workers=25, persistent_workers=True)
             if (validation["status"] != "passed" or validation["embedding_source"] != embedding
@@ -217,9 +236,14 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 raise ValueError("Completed run differs from the validated embeddings or CCF source")
             if json.loads((current_results / "protocol.json").read_text()) != json.loads((results / "protocol.json").read_text()):
                 raise ValueError("Completed run protocol differs from baseline")
+            if wavelengths:
+                trained = OmegaConf.load(current_results / "config.yaml")
+                if [float(w) for w in trained.decoder.ccf_wavelengths_um] != wavelengths:
+                    raise ValueError("Completed run used a different CCF wavelength grid")
             verify_source(commit)
-            label = f"ZEN VB {task} paper seed-42 + CCF selected decoder" if paper else None
-            if not paper and task == "running_speed":
+            if label is None:
+                label = f"ZEN VB {task} paper seed-42 + CCF selected decoder" if paper else None
+            if label is None and task == "running_speed":
                 label = f"ZEN VB running speed E{encoder_epoch} + CCF selected decoder"
             state.update(publish_selected_checkpoint(output, artifact_root, label=label))
             (output / "exit_code").write_text("0\n")

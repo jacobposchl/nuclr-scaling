@@ -24,6 +24,14 @@ def require_completed_extraction(path, artifact_root=None):
         raise RuntimeError(f"Embedding extraction is not completed: {status.get('state')}")
 
 
+def wavelength_override(wavelengths):
+    """Hydra override for an explicit CCF wavelength grid (micrometers, in order)."""
+    values = [float(w) for w in wavelengths]
+    if not values or any(not w > 0 for w in values) or len(set(values)) != len(values):
+        raise ValueError("CCF wavelengths must be distinct positive values")
+    return "decoder.ccf_wavelengths_um=[" + ",".join(repr(w) for w in values) + "]"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=["ibl", "vb"], default="ibl")
@@ -39,6 +47,8 @@ def main():
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--ccf-artifact", help="Enable the CCF decoder with this coordinate artifact ID")
+    parser.add_argument("--ccf-wavelengths", nargs="+", type=float,
+                        help="CCF wavelengths in micrometers; omit to keep the configured default")
     parser.add_argument("--local", action="store_true", help="Use an explicitly authorized local GPU")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
@@ -79,6 +89,10 @@ def main():
                  "ckpt.enable=false", "disable_pbar=true"]
     if args.ccf_artifact:
         overrides.append(f"ccf.artifact_id={args.ccf_artifact}")
+    if args.ccf_wavelengths:
+        if not args.ccf_artifact:
+            parser.error("--ccf-wavelengths requires --ccf-artifact")
+        overrides.append(wavelength_override(args.ccf_wavelengths))
     if args.collection_id:
         overrides.append(f"unit_encoder.collection_id={args.collection_id}")
     if args.embedding_cache:
@@ -100,6 +114,10 @@ def main():
               "reward_protocol": cfg.dataset.get("reward_protocol"),
               "context_window": trainer.train_dataset.CONTEXT_WINDOW,
               "scope": "one optimizer step plus held-out forwards; not a performance estimate"}
+    if args.ccf_artifact:
+        report["ccf_wavelengths_um"] = [float(w) for w in cfg.decoder.ccf_wavelengths_um]
+        if args.ccf_wavelengths and report["ccf_wavelengths_um"] != list(args.ccf_wavelengths):
+            raise ValueError("Resolved CCF wavelengths differ from the requested grid")
     try:
         if args.dataset == "vb":
             from src.decoding.vb_protocol import audit_dataset_targets, audit_speed_targets
