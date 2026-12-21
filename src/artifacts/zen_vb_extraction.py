@@ -123,21 +123,55 @@ def check_encoder_split(partitions, splits, cohort='vb_only'):
         raise ValueError('Encoder pretraining must contain exactly the 88 source VBN sessions')
 
 
+def requested_checkpoints(config):
+    """Normalize the legacy single-checkpoint form and the shared multi-checkpoint form."""
+    if 'checkpoints' in config:
+        if any(key in config for key in ('checkpoint_id', 'epoch', 'label')):
+            raise ValueError('Use either checkpoint_id/epoch/label or checkpoints, not both')
+        items = [dict(item) for item in config['checkpoints']]
+    else:
+        items = [dict(checkpoint_id=config['checkpoint_id'], epoch=config['epoch'], label=config['label'])]
+    if not items:
+        raise ValueError('Select at least one encoder checkpoint')
+    for key in ('checkpoint_id', 'label'):
+        values = [item[key] for item in items]
+        if not all(values) or len(set(values)) != len(values):
+            # Equal epochs from different seeds must still name distinct weights and outputs.
+            raise ValueError(f'Checkpoint {key} values must be nonempty and unique')
+    return items
+
+
+def check_checkpoint(store, item, cohort):
+    """Return the training record after checking the requested parent and its encoder split."""
+    training = store.read('checkpoints', item['checkpoint_id'])['recipe']['training']
+    if training['completed_epochs'] != item['epoch']:
+        raise ValueError(f"Requested encoder epoch does not match the fixed checkpoint: {item['label']}")
+    if 'run_id' in item and training.get('run_id') != item['run_id']:
+        raise ValueError(f"Checkpoint belongs to a different training run: {item['label']}")
+    if 'train_step' in item and training.get('train_step') != item['train_step']:
+        raise ValueError(f"Checkpoint has an unexpected optimizer step: {item['label']}")
+    splits, _ = recording_splits()
+    check_encoder_split(training['config']['data_provenance']['split_manifest']['partitions'], splits, cohort)
+    return training
+
+
 def prepare_extraction(config):
-    """Create the complete, immutable sampling plan before loading the GPU model."""
+    """Create the complete, immutable sampling plan before loading any GPU model.
+
+    Windows and the held-out guard depend only on the recordings, so they are
+    computed once and shared. Each checkpoint receives its own protocol record
+    naming that checkpoint and its train step.
+    """
     registry = AllenRegistry(config['registry'])
     if registry.spec(DATASET)['domain'] != 'intervals/blocks/active':
         raise ValueError('VBN reward extraction requires the active behavior domain')
     store = ArtifactStore(config.get('store', 'artifacts'))
-    checkpoint = store.read('checkpoints', config['checkpoint_id'])
-    training = checkpoint['recipe']['training']
-    if training['completed_epochs'] != config['epoch']:
-        raise ValueError('Requested encoder epoch does not match the fixed checkpoint')
+    items = requested_checkpoints(config)
+    cohort = config.get('encoder_cohort', 'vb_only')
+    trainings = [check_checkpoint(store, item, cohort) for item in items]
     splits, split_hashes = recording_splits()
-    partitions = training['config']['data_provenance']['split_manifest']['partitions']
-    check_encoder_split(partitions, splits, config.get('encoder_cohort', 'vb_only'))
     mode = config.get('reward_protocol', 'filtered_0.7s')
-    sessions, animals, units, total_windows = [], {}, 0, 0
+    sessions, animals, units, total_windows, observations = [], {}, 0, 0, 0
     for split, ids in splits.items():
         animals[split] = set()
         for session in ids:
@@ -152,9 +186,12 @@ def prepare_extraction(config):
             bounds = list(windows(intervals, WINDOW, STEP, cover_end=True))
             if not bounds:
                 raise ValueError(f'No complete pre-test embedding windows: {session}')
+            if cutoff is not None and metadata['first_test_start'] - bounds[-1][1] < GUARD - 1e-9:
+                raise ValueError(f'Held-out activity would enter the embedding context: {session}')
             animals[split].add(metadata['subject_id'])
             units += metadata['units']
             total_windows += len(bounds)
+            observations += metadata['units'] * len(bounds)
             sessions.append(dict(metadata, dataset_id=DATASET, decoder_split=split,
                 intervals=intervals, cutoff=cutoff, embedding_windows=len(bounds),
                 last_embedding_end=bounds[-1][1]))
@@ -162,66 +199,105 @@ def prepare_extraction(config):
         if animals[a] & animals[b]:
             raise ValueError(f'Overlapping decoder animals: {a}/{b}')
     sessions.sort(key=lambda s: s['session_id'])
-    protocol = {'name': 'zen_vbn_reward_0.7s_pretest_v1',
-                'reward_window': [REWARD_START, REWARD_END],
-                'reward_label': 'hit among non-catch non-aborted non-auto-rewarded go/change hit-or-miss trials',
-                'trial_split': 'stored chronological 40/20/40; independently checked against raw trials',
-                'window_seconds': WINDOW, 'step_seconds': STEP, 'guard_seconds': GUARD,
-                'cover_interval_end': True,
-                'source_domain': 'full active block intersected with spike domain',
-                'held_out_domain': 'active prefix ending 20s before first filtered reward test window',
-                'split_files_sha256': split_hashes, 'checkpoint_id': config['checkpoint_id'],
-                'encoder_train_step': training['train_step'],
-                'subject_counts': {k: len(v) for k, v in animals.items()}, 'sessions': sessions}
+    shared = {'name': 'zen_vbn_reward_0.7s_pretest_v1',
+              'reward_window': [REWARD_START, REWARD_END],
+              'reward_label': 'hit among non-catch non-aborted non-auto-rewarded go/change hit-or-miss trials',
+              'trial_split': 'stored chronological 40/20/40; independently checked against raw trials',
+              'window_seconds': WINDOW, 'step_seconds': STEP, 'guard_seconds': GUARD,
+              'cover_interval_end': True,
+              'source_domain': 'full active block intersected with spike domain',
+              'held_out_domain': 'active prefix ending 20s before first filtered reward test window',
+              'split_files_sha256': split_hashes,
+              'subject_counts': {k: len(v) for k, v in animals.items()}, 'sessions': sessions}
     if mode == 'change_aligned':
-        protocol.update(name='zen_vbn_reward_change_aligned_pretest_v1',
-                        reward_window=[0., .8], reward_label='finite_trial_reward_time',
-                        trial_split='final floor(40 percent) of active finite-change trials',
-                        held_out_domain='active prefix ending 20s before first change-aligned test window')
+        shared.update(name='zen_vbn_reward_change_aligned_pretest_v1',
+                      reward_window=[0., .8], reward_label='finite_trial_reward_time',
+                      trial_split='final floor(40 percent) of active finite-change trials',
+                      held_out_domain='active prefix ending 20s before first change-aligned test window')
     root = working_path(config['work_directory'], root=store.root)
     root.mkdir(parents=True, exist_ok=True)
-    path = root / 'sampling_protocol.json'
-    if path.exists() and json.loads(path.read_text()) != json.loads(json.dumps(protocol)):
-        raise ValueError('Sampling protocol changed; choose a new work directory')
-    write_json(path, protocol)
+    single = len(items) == 1
+    checkpoints, records = [], []
+    for item, training in zip(items, trainings):
+        protocol = dict(shared, checkpoint_id=item['checkpoint_id'], encoder_train_step=training['train_step'])
+        # The single-checkpoint path keeps its historical file name; file contents set the recipe.
+        path = root / 'sampling_protocol.json' if single else root / 'sampling' / f"{item['checkpoint_id']}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and json.loads(path.read_text()) != json.loads(json.dumps(protocol)):
+            raise ValueError('Sampling protocol changed; choose a new work directory')
+        write_json(path, protocol)
+        checkpoint = dict(label=item['label'], family='NuCLR', epoch=item['epoch'], rate_separation=False,
+                          checkpoint_id=item['checkpoint_id'], path=str(store.checkpoint_path(item['checkpoint_id'])))
+        if not single:
+            checkpoint['sampling_manifest'] = str(path)
+        checkpoints.append(checkpoint)
+        records.append(dict(label=item['label'], checkpoint_id=item['checkpoint_id'], epoch=item['epoch'],
+                            run_id=training.get('run_id'), encoder_train_step=training['train_step'],
+                            protocol=str(path)))
     extraction = dict(registry=config['registry'], store=str(store.root), work_directory=str(root),
-        output='unit_mean', step_seconds=STEP, cover_interval_end=True, sampling_manifest=str(path),
+        output='unit_mean', step_seconds=STEP, cover_interval_end=True,
         datasets=[dict(dataset_id=DATASET, sessions=splits['train'] + splits['val'], split='pretrain'),
                   dict(dataset_id=DATASET, sessions=splits['test'], split='eval')],
-        checkpoints=[dict(label=config['label'], family='NuCLR', epoch=config['epoch'],
-            rate_separation=False, checkpoint_id=config['checkpoint_id'],
-            path=str(store.checkpoint_path(config['checkpoint_id'])))])
+        checkpoints=checkpoints)
+    if single:
+        extraction['sampling_manifest'] = records[0]['protocol']
     write_json(root / 'extraction_config.json', extraction)
     summary = dict(sessions=len(sessions), units=units, embedding_windows=total_windows,
+        neuron_window_observations=observations,
+        decoder_recordings={split: len(ids) for split, ids in splits.items()},
         source_sessions=len(splits['train']) + len(splits['val']), held_out_sessions=len(splits['test']),
         held_out_reward_trials=sum(s['test_trials'] for s in sessions if s['decoder_split'] == 'test'),
-        encoder_train_step=training['train_step'], protocol=str(path))
+        checkpoints=records)
+    if single:
+        summary.update(encoder_train_step=records[0]['encoder_train_step'], protocol=records[0]['protocol'])
     write_json(root / 'preflight.json', summary)
     return extraction, summary
+
+
+def protocol_path(config, checkpoint_id):
+    """Locate the audited protocol written for one checkpoint of an extraction config."""
+    if config.get('sampling_manifest'):
+        if [c['checkpoint_id'] for c in config['checkpoints']] != [checkpoint_id]:
+            raise ValueError('Collection was not produced from the requested checkpoint')
+        return Path(config['sampling_manifest'])
+    paths = [c['sampling_manifest'] for c in config['checkpoints'] if c['checkpoint_id'] == checkpoint_id]
+    if len(paths) != 1:
+        raise ValueError('Collection was not produced from a requested checkpoint')
+    return Path(paths[0])
 
 
 def verify_collection(config, collection_id):
     """Check every published neuron and extraction window, including held-out guards."""
     store = ArtifactStore(config['store'])
     manifest = store.read('collections', collection_id, verify=True)
-    protocol = json.loads(Path(config['sampling_manifest']).read_text())
+    checkpoint_id = manifest['recipe']['checkpoint_id']
+    if manifest['parents'] != [{'kind': 'checkpoints', 'id': checkpoint_id}]:
+        raise ValueError('Collection lineage does not name its encoder checkpoint')
+    protocol = json.loads(protocol_path(config, checkpoint_id).read_text())
     if manifest['recipe'].get('sampling', {}).get('protocol') != protocol:
         raise ValueError('Collection does not contain the audited sampling protocol')
+    if protocol['checkpoint_id'] != checkpoint_id:
+        raise ValueError('Sampling protocol names a different encoder checkpoint')
+    splits, split_hashes = recording_splits()
+    if protocol['split_files_sha256'] != split_hashes:
+        raise ValueError('Decoder recording splits changed since extraction')
     records = {s['session_id']: s for s in protocol['sessions']}
+    if any(records[s]['decoder_split'] != split for split, ids in splits.items() for s in ids):
+        raise ValueError('Protocol decoder splits differ from the reference recordings')
     root = store.path('collections', collection_id)
     index = json.loads((root / 'index.json').read_text())
     actual_ids = [s['session_id'] for s in index['sessions']]
     if len(actual_ids) != len(set(actual_ids)) or set(actual_ids) != set(records):
         raise ValueError('Published session coverage does not match the extraction protocol')
     registry = AllenRegistry(config['registry'])
-    units, observations, guards = 0, 0, []
+    units, windows_total, observations, guards = 0, 0, 0, []
     for session in index['sessions']:
         record = records[session['session_id']]
         shard = root / session['shard']
         bounds = json.loads((shard / 'windows.json').read_text())
         actual = [(w['start'], w['end']) for w in bounds]
         expected = list(windows(record['intervals'], WINDOW, STEP, cover_end=True))
-        if actual != expected:
+        if actual != expected or len(actual) != record['embedding_windows']:
             raise ValueError(f'Published window mismatch: {session["session_id"]}')
         rows = json.loads((shard / 'units.json').read_text())
         required = registry.describe(DATASET, session['session_id'])['rows']
@@ -234,15 +310,23 @@ def verify_collection(config, collection_id):
                 raise ValueError('Invalid embedding values or missing observations')
         if record['cutoff'] is not None:
             gap = record['first_test_start'] - actual[-1][1]
-            if gap < GUARD:
+            if gap < GUARD - 1e-7:
                 raise ValueError('Held-out activity entered the embedding context')
             guards.append(gap)
         units += len(rows)
+        windows_total += len(actual)
         observations += int(count.sum())
-    result = dict(collection_id=collection_id, sessions=len(records), units=units,
-                  dimension=index['dimension'], missing_units=0, all_finite=True,
-                  neuron_window_observations=observations, held_out_sessions=len(guards),
+    result = dict(collection_id=collection_id, checkpoint_id=checkpoint_id,
+                  encoder_train_step=protocol['encoder_train_step'], sessions=len(records),
+                  decoder_recordings={split: len(ids) for split, ids in splits.items()}, units=units,
+                  embedding_windows=windows_total, dimension=index['dimension'], missing_units=0,
+                  all_finite=True, neuron_window_observations=observations, held_out_sessions=len(guards),
                   minimum_test_gap_seconds=min(guards), maximum_test_gap_seconds=max(guards),
                   verified_payload_hashes=True)
-    write_json(Path(config['work_directory']) / 'verification.json', result)
+    folder = Path(config['work_directory'])
+    if config.get('sampling_manifest'):
+        write_json(folder / 'verification.json', result)
+    else:
+        (folder / 'verification').mkdir(exist_ok=True)
+        write_json(folder / 'verification' / f'{collection_id}.json', result)
     return result

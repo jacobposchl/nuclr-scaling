@@ -119,6 +119,33 @@ def sampling_domains(config, registry, selection):
     return domains, {'sha256': file_digest(path), 'protocol': record}
 
 
+def checkpoint_sampling(config, registry, selection):
+    """Resolve one shared window domain and each checkpoint's own audited sampling record.
+
+    A per-checkpoint manifest keeps checkpoint-specific provenance (for example the
+    encoder ID and train step) in that checkpoint's collection recipe. Shared input
+    preparation is valid only when every manifest selects identical windows.
+    """
+    items = config['checkpoints']
+    per_item = [bool(item.get('sampling_manifest')) for item in items]
+    if not any(per_item):
+        domains, sampling = sampling_domains(config, registry, selection)
+        manifests = [config['sampling_manifest']] if sampling is not None else []
+        return domains, [sampling] * len(items), manifests
+    if not all(per_item) or config.get('sampling_manifest'):
+        raise ValueError('Use one shared sampling manifest or one manifest for every checkpoint')
+    domains, records, manifests = None, [], []
+    for item in items:
+        item_domains, sampling = sampling_domains(item, registry, selection)
+        if domains is None:
+            domains = item_domains
+        elif item_domains != domains:
+            raise ValueError(f"Shared input preparation requires identical sampling domains: {item['label']}")
+        records.append(sampling)
+        manifests.append(item['sampling_manifest'])
+    return domains, records, manifests
+
+
 def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000):
     """Produce ordinary ArtifactStore collections; only complete sessions are reused."""
     if config.get('output', 'unit_mean') not in ('both', 'unit_mean'):
@@ -142,7 +169,8 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     status_root = worker_root or root
     registry = AllenRegistry(config['registry'])
     selection = expand_selection(registry, config['datasets'])
-    domains, sampling = sampling_domains(config, registry, selection)
+    domains, samplings, manifests = checkpoint_sampling(config, registry, selection)
+    manifest_digests = {path: file_digest(path) for path in manifests}
     sources = [registry.fingerprint(dataset, [s['session_id'] for s in selection if s['dataset_id'] == dataset])
                for dataset in sorted({s['dataset_id'] for s in selection})]
     implementation = implementation_stamp()
@@ -150,7 +178,7 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     labels = [item['label'] for item in config['checkpoints']]
     if not labels or len(set(labels)) != len(labels):
         raise ValueError('Checkpoint labels must be nonempty and unique')
-    for item in config['checkpoints']:
+    for item, sampling in zip(config['checkpoints'], samplings):
         # Verify the checkpoint epoch rather than relying on last.pt's filename.
         raw = torch.load(store.resolve_path(item['path']), map_location='cpu', weights_only=False)
         actual_epoch = int(raw['epoch']) + 1
@@ -170,6 +198,11 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                     'run_directory': str(Path(item['path']).resolve().parents[2]),
                     'completed_epochs': actual_epoch, 'family': item['family'],
                 }, item['label'])
+        if any(entry['checkpoint_id'] == cid for entry in entries):
+            raise ValueError(f"Checkpoint requested twice: {item['label']}")
+        parent = (sampling or {}).get('protocol', {}).get('checkpoint_id')
+        if parent is not None and parent != cid:
+            raise ValueError(f"Sampling protocol names a different checkpoint: {item['label']}")
         model = NuCLR.from_pretrained(store.checkpoint_path(cid)).float().eval()
         if model.rate_separation != item['rate_separation']:
             raise ValueError(f"Wrong model variant for {item['label']}")
@@ -196,6 +229,8 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
             recipe['embedding_layout'] = {'rate_coordinate': 0, 'rate_target': 'window_firing_rate_hz',
                                           'content_coordinates': list(range(1, model.emb_dim))}
         aid = store.identity('collections', recipe)
+        if any(entry['collection_id'] == aid for entry in entries):
+            raise ValueError(f"Two checkpoints resolve to one collection: {item['label']}")
         entry = dict(item, checkpoint_id=cid, collection_id=aid, recipe=recipe,
                      model=prepare_inference(model.to(device), device, config.get('cpu_dtype', 'float32')), dimension=model.emb_dim, summary=[])
         entries.append(entry)
@@ -293,7 +328,7 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
             print(f"SESSION {number+1}/{len(selection)} {dataset}/{session} units={units} windows={len(bounds)} "
                   f"checkpoints={len(active)} elapsed_minutes={(time.monotonic()-started)/60:.2f}", flush=True)
     after = [registry.fingerprint(s['dataset_id'], [f['session_id'] for f in s['files']]) for s in sources]
-    if sampling is not None and file_digest(config['sampling_manifest']) != sampling['sha256']:
+    if any(file_digest(path) != checksum for path, checksum in manifest_digests.items()):
         raise RuntimeError('Sampling manifest changed during extraction')
     if after != sources or implementation_stamp() != implementation:
         raise RuntimeError('Sources or implementation changed during extraction; publication refused')
