@@ -19,7 +19,8 @@ from scripts.vb_geglu_reduce import gate_grad, reduced_forward
 
 TILES = [(8, 128, 4), (8, 256, 4), (16, 64, 4), (16, 128, 4),
          (16, 256, 8), (32, 32, 4), (32, 64, 4), (32, 64, 8), (32, 128, 8),
-         (64, 32, 4), (64, 64, 8), (4, 256, 4), (8, 64, 2)]
+         (64, 32, 4), (64, 64, 8), (4, 256, 4), (8, 64, 2),
+         (128, 32, 8), (128, 64, 8), (128, 16, 4), (256, 16, 8)]
 
 
 def relative(test, base):
@@ -67,8 +68,7 @@ def blocks(units, rank, candidates):
     rng = torch.cuda.get_rng_state()
     ref = ops["compiled_lean"]()
     for label in candidates:
-        tile = tuple(map(int, label.split("_")))
-        fn = partial(step, partial(reduced_forward, layer, tile))
+        fn = partial(step, partial(reduced_forward, layer, label))
         torch.cuda.set_rng_state(rng)
         out = fn()
         diffs = [relative(y, z) for y, z in zip(out, ref, strict=True)]
@@ -86,7 +86,8 @@ def main():
         save()
         ms = row["tiles"]["ms"]
         print("TILES", units, json.dumps(ms), flush=True)
-        best = sorted([k for k in ms if k != "separate"], key=ms.get)[:3]
+        eligible = {"64_32_4", "64_64_8", "128_32_8", "128_64_8"}
+        best = sorted(eligible.intersection(ms), key=ms.get)[:3]
         if not best:
             raise RuntimeError("No tiles matched the control")
         for rank in (3, 2):

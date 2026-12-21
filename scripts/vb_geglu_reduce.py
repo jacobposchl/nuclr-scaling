@@ -67,7 +67,18 @@ class GateWithBias(torch.autograd.Function):
         return dx, db, None, None, None, None
 
 
-def reduced_body(layer, x, seed, m, n, warps):
+def reduced_body(layer, x, seed, config):
+    # Keep launch parameters compile-time constants while row counts vary.
+    if config == "64_32_4":
+        m, n, warps = 64, 32, 4
+    elif config == "64_64_8":
+        m, n, warps = 64, 64, 8
+    elif config == "128_32_8":
+        m, n, warps = 128, 32, 8
+    elif config == "128_64_8":
+        m, n, warps = 128, 64, 8
+    else:
+        raise ValueError("Unsupported compiled tile")
     # Keep the bias in the GEMM epilogue. Only its gradient takes a different path.
     bias = layer.in_proj.bias.bfloat16()
     up = F.linear(layer.norm(x), layer.in_proj.weight, bias.detach())
@@ -81,4 +92,4 @@ def reduced_forward(layer, config, x):
     if not layer.training or layer.dp.p != 0.3 or layer.act.approximate != "none":
         raise ValueError("Only VB training with exact GELU and dropout 0.3")
     seed = torch.randint(-(2**63), 2**63 - 1, (1,), device=x.device)
-    return compiled_reduced(layer, x, seed, *config)
+    return compiled_reduced(layer, x, seed, config)
