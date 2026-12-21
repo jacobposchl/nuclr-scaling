@@ -27,9 +27,10 @@ def _four(v, B: tl.constexpr):
 
 
 @triton.jit
-def _halves(x, B: tl.constexpr, H: tl.constexpr):
-    # Pair lanes at distances 16, 8, 4, 2 and 1 within each warp.
-    return tl.split(tl.permute(tl.reshape(x, (B, 2, 2, H)), (0, 1, 3, 2)))
+def _merge(left, u, half, right, v, other_half):
+    # Welford combination with equal-sized groups, starting at four samples.
+    diff = left - right
+    return (left + right) * .5, (u + v) + (diff * diff) * half, half + other_half
 
 
 @triton.jit
@@ -41,15 +42,10 @@ def _stats(x, B: tl.constexpr):
     s = tl.fma(c - m, c - m3, s)
     m4 = tl.fma(d - m3, 0.25, m3)
     s = tl.fma(d - m3, d - m4, s)
-    mu = m4
-    for i in tl.static_range(5):
-        left, right = _halves(mu, B, 16 >> i)
-        u, v = _halves(s, B, 16 >> i)
-        delta = left - right
-        mu = (left + right) * 0.5
-        s = (u + v) + (delta * delta) * (2 << i)
-    lo, hi = tl.split(tl.reshape(mu, (B, 2)))
-    sl, sh = tl.split(tl.reshape(s, (B, 2)))
+    half = tl.full((B, 2, 32), 2., tl.float32)
+    mu, var, _ = tl.reduce((m4, s, half), 2, _merge)
+    lo, hi = tl.split(mu)
+    sl, sh = tl.split(var)
     diff = lo - hi
     return (lo + hi) * 0.5, ((sl + sh) + (diff * diff) * 64.) / 256.
 
@@ -127,7 +123,8 @@ def norm_forward(x, w, bias, eps):
     n = len(x)
     y = torch.empty_like(x)
     m, r = torch.empty((2, n), device=x.device, dtype=torch.float32)
-    _norm_forward[(triton.cdiv(n, 4),)](x, w, bias, y, m, r, n, eps, 4,
+    # Two warps per row preserve both 32-lane reductions, even for tail rows.
+    _norm_forward[(triton.cdiv(n, 2),)](x, w, bias, y, m, r, n, eps, 2,
                                         num_warps=4, enable_fp_fusion=False)
     return y, m, r
 
@@ -136,7 +133,7 @@ def norm_backward(x, w, g, m, r):
     n = len(x)
     g = g.contiguous()
     dx = torch.empty_like(x)
-    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, dx, n, 4,
+    _norm_dx[(triton.cdiv(n, 2),)](x, w, g, m, r, dx, n, 2,
                                    num_warps=4, enable_fp_fusion=False)
     parts = min(triton.cdiv(n, 32), 4096)
     dw, db = torch.empty((2, parts, 256), device=x.device, dtype=torch.float32)
