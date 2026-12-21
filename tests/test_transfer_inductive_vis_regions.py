@@ -89,14 +89,27 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(n, 3)
 
 
+class ProbeTests(unittest.TestCase):
+    def test_default_probe_passes_settings_guard(self):
+        try:
+            import sklearn  # noqa: F401
+        except ImportError:
+            self.skipTest('sklearn unavailable')
+        from scripts.transfer_inductive_vis_regions import fit
+        rng = np.random.default_rng(1)
+        y = np.repeat(np.array(REGIONS), 30)
+        x = rng.normal(size=(len(y), 8)) + np.repeat(np.eye(6, 8), 30, axis=0) * 3
+        model = fit(x, y)
+        self.assertEqual(list(model.classes_), list(REGIONS))
+
+
 class SummaryTests(unittest.TestCase):
     def test_tables_and_paired_differences(self):
         rng = np.random.default_rng(5)
         conditions = [('VB', 'VB', 'refit'), ('IBL', 'VB', 'transfer'), ('VC', 'VB', 'transfer'),
-                      ('VC', 'VC', 'refit'), ('IBL', 'VC', 'transfer'), ('VB', 'VC', 'transfer'),
-                      ('IBL', 'IBL', 'reference')]
+                      ('VC', 'VC', 'refit'), ('IBL', 'VC', 'transfer'), ('VB', 'VC', 'transfer')]
         data = {t: (rng.choice(REGIONS, 400), rng.choice(['m1', 'm2', 'm3', 'm4', 'm5'], 400))
-                for t in ('VB', 'VC', 'IBL')}
+                for t in ('VB', 'VC')}
         boots = {t: (np.array(sorted(set(a))), multiplicities(5, 200, 11)) for t, (_, a) in data.items()}
         results = {}
         for epoch in EPOCHS:
@@ -109,9 +122,9 @@ class SummaryTests(unittest.TestCase):
                     test_neurons=400, test_animals=5, train_support={r: (1, 1) for r in REGIONS},
                     test_support={r: 5 for r in REGIONS})
         cond, region, diffs, matrix = summarize(results, boots, 200, 11)
-        self.assertEqual(len(cond), 14)
-        self.assertEqual(len(region), 14 * 6)
-        self.assertEqual(len(matrix), 14 * 36)
+        self.assertEqual(len(cond), 12)
+        self.assertEqual(len(region), 12 * 6)
+        self.assertEqual(len(matrix), 12 * 36)
         same = [d for d in diffs if d['comparison'] == 'transfer_minus_refit' and d['metric'] == 'balanced_accuracy']
         self.assertEqual(len(same), 8)
         row = next(c for c in cond if c['condition'] == 'IBL->VB' and c['epoch'] == 41)

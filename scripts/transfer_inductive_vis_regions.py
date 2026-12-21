@@ -8,7 +8,6 @@ dataset, then freezes scaler and head and scores held-out animals of another:
 
     IBL -> VB, IBL -> VC, VB -> VC, VC -> VB        (transfer)
     VB -> VB, VC -> VC                              (target refit controls)
-    IBL -> IBL                                      (supplementary reference)
 
 Labels are the fixed areas VISp, VISal, VISam, VISl, VISpm and VISrl. Each
 original Allen acronym, including IBL layer labels, is mapped to the one of
@@ -51,9 +50,9 @@ EXPECTED = {
 CONDITIONS = (  # source, target, kind
     ('VB', 'VB', 'refit'), ('IBL', 'VB', 'transfer'), ('VC', 'VB', 'transfer'),
     ('VC', 'VC', 'refit'), ('IBL', 'VC', 'transfer'), ('VB', 'VC', 'transfer'),
-    ('IBL', 'IBL', 'reference'),
 )
-PROBE = dict(scaler='StandardScaler', C=1.0, penalty='l2', class_weight='balanced', solver='newton-cg',
+TARGETS = ('VB', 'VC')
+PROBE = dict(scaler='StandardScaler', C=1.0, penalty='l2 (l1_ratio=0 in sklearn 1.8)', class_weight='balanced', solver='newton-cg',
              tol=1e-4, max_iter=1000, fit_intercept=True, decision='predict (argmax), no tuning or offsets')
 
 
@@ -249,8 +248,10 @@ def fit(x, y):
     from scripts.decode_pretrain_eval_cosmos import fit_logreg
     model = fit_logreg(x, y, np.asarray(REGIONS))
     scaler, head = model.named_steps['scaler'], model.named_steps['classifier']
-    if (scaler.with_mean is not True or scaler.with_std is not True or head.C != 1.0
-            or head.class_weight != 'balanced' or head.solver != 'newton-cg' or head.penalty != 'l2'
+    # sklearn 1.8 deprecates `penalty`; pure L2 is penalty='deprecated' with l1_ratio=0.
+    l2 = head.penalty == 'l2' or (head.penalty == 'deprecated' and getattr(head, 'l1_ratio', None) == 0)
+    if (scaler.with_mean is not True or scaler.with_std is not True or head.C != 1.0 or not l2
+            or head.class_weight != 'balanced' or head.solver != 'newton-cg'
             or head.max_iter != 1000 or head.tol != 1e-4 or head.fit_intercept is not True):
         raise ValueError('Probe settings differ from the default Allen classifier')
     return model
@@ -412,7 +413,7 @@ def main():
                    for r in REGIONS if not (m & (c['labels'] == r)).any()]
         if any(s == 'pretrain' for s, _ in missing):
             raise ValueError(f'{d}: a training split lacks an area {missing}')
-        if missing and d != 'IBL':
+        if missing and d in TARGETS:
             raise ValueError(f'{d}: held-out target lacks an area {missing}')
         cov.extend(coverage(d, c))
         for raw in sorted(set(c['raw'])):
@@ -432,7 +433,7 @@ def main():
 
     # One bootstrap plan per target, shared by every condition and checkpoint scored on it.
     boots = {}
-    for i, target in enumerate(('VB', 'VC', 'IBL')):
+    for i, target in enumerate(TARGETS):
         order = np.asarray(sorted(set(cohorts[target]['animals'][cohorts[target]['test']])))
         boots[target] = (order, multiplicities(len(order), args.draws, args.seed + i))
 
@@ -442,7 +443,7 @@ def main():
                          'ancestry; no minimum-support filter; source fit on pretraining animals only; '
                          'scored on held-out target animals.',
                   bootstrap=dict(unit='held-out target animal with all its neurons', draws=args.draws,
-                                 seed=args.seed, seeds={t: args.seed + i for i, t in enumerate(('VB', 'VC', 'IBL'))},
+                                 seed=args.seed, seeds={t: args.seed + i for i, t in enumerate(TARGETS)},
                                  interval='percentile 2.5-97.5 over draws where the statistic is defined',
                                  conditional_on='fitted source probes; source-animal and encoder-seed variability '
                                                 'not estimated'),
