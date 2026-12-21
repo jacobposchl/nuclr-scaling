@@ -181,11 +181,20 @@ def main():
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--artifact-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--rotary", choices=["reference", "check", "triton"], default="reference")
+    parser.add_argument("--python-include", type=Path)
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     os.environ.update(WANDB_MODE="disabled", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                       MKL_NUM_THREADS="1", TORCHINDUCTOR_CACHE_DIR=str(out / "inductor"))
+    if args.rotary != "reference":
+        os.environ["TRITON_CACHE_DIR"] = str(out / "triton")
+        if args.python_include is not None:
+            from scripts.benchmark_zen_vb_extraction import python_environment
+            os.environ["CPATH"] = python_environment(out / "inductor", args.python_include)["CPATH"]
+    if args.rotary == "check":
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
     from src.utils.run_resources import check_free_storage, require_idle_gpu
     check_free_storage(out, 2)
     require_idle_gpu(os.environ.get("CUDA_VISIBLE_DEVICES") or "0")
@@ -214,7 +223,22 @@ def main():
         start = perf_counter()
         trainer = instantiate(cfg.trainer, cfg=cfg)
         print(f"Trainer setup {perf_counter() - start:.3f} s", flush=True)
-        measure(trainer, out)
+        if args.rotary == "check":
+            from scripts.check_zen_rotary import check
+            check(trainer, out)
+        elif args.rotary == "triton":
+            from scripts.zen_rotary_triton import fused_rotations
+            from scripts.check_zen_rotary import test_rotations
+            start = perf_counter()
+            with torch.random.fork_rng(devices=[0]):
+                cases = test_rotations()
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            print(f"Compiled and checked {cases} cases in {perf_counter() - start:.3f} s", flush=True)
+            with fused_rotations(trainer):
+                measure(trainer, out)
+        else:
+            measure(trainer, out)
         del trainer
 
 
