@@ -7,7 +7,6 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
 import numpy as np
 
 
@@ -25,16 +24,15 @@ def render(folder, baselines=None, output=None):
                          'xtick.color': INK, 'ytick.color': INK, 'axes.spines.right': False,
                          'axes.spines.top': False, 'pdf.fonttype': 42})
     show_null = baselines is not None
-    fig, axes = plt.subplots(1, 3, figsize=(9, 4.58 if show_null else 3.85), sharey=True)
-    fig.subplots_adjust(left=.087, right=.992, top=.773 if show_null else .83,
-                        bottom=.215 if show_null else .25, wspace=.29)
+    fig, axes = plt.subplots(1, 3, figsize=(9, 4.35 if show_null else 3.85), sharey=True)
+    fig.subplots_adjust(left=.087, right=.992, top=.80 if show_null else .83,
+                        bottom=.235 if show_null else .25, wspace=.29)
     if show_null:
         fig.legend(handles=[
-            Patch(facecolor='#cad5dc', label='Random ranking (mean ± 2 SD)'),
             Line2D([], [], marker='D', linestyle='none', color=INK, markerfacecolor='white',
-                   markersize=6.5, label='Mean after shuffling within each recording probe')],
-            frameon=False, loc='upper center', bbox_to_anchor=(.52, 1.0), ncol=2,
-            handlelength=1.3, handletextpad=.5, columnspacing=1.4, fontsize=10.5)
+                   markersize=6.5, label='Mean shuffled')],
+            frameon=False, loc='upper center', bbox_to_anchor=(.54, 1.0),
+            handlelength=1.3, handletextpad=.5, fontsize=11)
     low = min(0, min(float(r['low']) for r in rows.values()))
     high = max(0, max(float(r['high']) for r in rows.values()))
     step = .2 if high - low > .7 else .1
@@ -55,14 +53,14 @@ def render(folder, baselines=None, output=None):
         ax.set_xticks(range(3), list(COLORS))
         ax.set_xlim(-.59, 2.59)
         ax.set_yticks(np.arange(np.floor(low / step) * step, upper + .001, step))
-        ax.set_ylim(-.075 if show_null else np.floor(low / step) * step, upper)
+        ax.set_ylim(np.floor(low / step) * step, upper)
         ax.tick_params(direction='out', length=3, width=.8, color=EDGE)
         if show_null:
-            sd = baselines[target, target]['random_sd']
-            ax.axhspan(-2 * sd, 2 * sd, color='#cad5dc', zorder=.6, linewidth=0)
-            ax.axhline(0, color=EDGE, lw=.85, zorder=2)
+            # Keep diamonds near zero fully visible over the axis.
+            ax.tick_params(axis='x', pad=6)
             ax.scatter(range(3), [baselines[target, s]['same_probe_mean'] for s in COLORS],
-                       marker='D', s=42, facecolor='white', edgecolor=INK, linewidth=1.2, zorder=4)
+                       marker='D', s=42, facecolor='white', edgecolor=INK, linewidth=1.2,
+                       zorder=4, clip_on=False)
         elif low < 0:
             ax.axhline(0, color=EDGE, lw=.85)
     axes[0].set_ylabel('Within-mouse Spearman ρ', labelpad=7)
