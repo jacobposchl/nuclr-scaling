@@ -205,7 +205,7 @@ def run(trainer, mode, batches, detail=None, gradients=None):
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
     n = trainer.train_step - start_step
-    if n != len(losses) or n * 4 != len(batches):
+    if n != len(losses) or n * trainer.accumulation_steps != len(batches):
         raise RuntimeError("Incomplete updates")
     return {
         "mode": mode,
