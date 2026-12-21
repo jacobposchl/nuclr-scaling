@@ -6,6 +6,8 @@ from pathlib import Path
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import numpy as np
 
 
@@ -13,7 +15,7 @@ COLORS = {'VC': '#ca7364', 'VB': '#4281ac', 'IBL': '#9474c3'}
 INK, EDGE, GRID = '#223648', '#46596a', '#d6dfe5'
 
 
-def render(folder):
+def render(folder, baselines=None, output=None):
     with (folder / 'transfer.csv').open(newline='') as stream:
         rows = {(r['target'], r['source']): r for r in csv.DictReader(stream)}
     plt.rcParams.update({'font.family': ['Segoe UI', 'DejaVu Sans'] if
@@ -22,8 +24,17 @@ def render(folder):
                          'axes.labelcolor': INK, 'axes.edgecolor': EDGE, 'axes.linewidth': .85,
                          'xtick.color': INK, 'ytick.color': INK, 'axes.spines.right': False,
                          'axes.spines.top': False, 'pdf.fonttype': 42})
-    fig, axes = plt.subplots(1, 3, figsize=(9, 3.85), sharey=True)
-    fig.subplots_adjust(left=.087, right=.992, top=.83, bottom=.25, wspace=.29)
+    show_null = baselines is not None
+    fig, axes = plt.subplots(1, 3, figsize=(9, 4.58 if show_null else 3.85), sharey=True)
+    fig.subplots_adjust(left=.087, right=.992, top=.773 if show_null else .83,
+                        bottom=.215 if show_null else .25, wspace=.29)
+    if show_null:
+        fig.legend(handles=[
+            Patch(facecolor='#cad5dc', label='Random ranking (mean ± 2 SD)'),
+            Line2D([], [], marker='D', linestyle='none', color=INK, markerfacecolor='white',
+                   markersize=6.5, label='Mean after shuffling within each recording probe')],
+            frameon=False, loc='upper center', bbox_to_anchor=(.52, 1.0), ncol=2,
+            handlelength=1.3, handletextpad=.5, columnspacing=1.4, fontsize=10.5)
     low = min(0, min(float(r['low']) for r in rows.values()))
     high = max(0, max(float(r['high']) for r in rows.values()))
     step = .2 if high - low > .7 else .1
@@ -44,16 +55,24 @@ def render(folder):
         ax.set_xticks(range(3), list(COLORS))
         ax.set_xlim(-.59, 2.59)
         ax.set_yticks(np.arange(np.floor(low / step) * step, upper + .001, step))
-        ax.set_ylim(np.floor(low / step) * step, upper)
+        ax.set_ylim(-.075 if show_null else np.floor(low / step) * step, upper)
         ax.tick_params(direction='out', length=3, width=.8, color=EDGE)
-        if low < 0:
+        if show_null:
+            sd = baselines[target, target]['random_sd']
+            ax.axhspan(-2 * sd, 2 * sd, color='#cad5dc', zorder=.6, linewidth=0)
+            ax.axhline(0, color=EDGE, lw=.85, zorder=2)
+            ax.scatter(range(3), [baselines[target, s]['same_probe_mean'] for s in COLORS],
+                       marker='D', s=42, facecolor='white', edgecolor=INK, linewidth=1.2, zorder=4)
+        elif low < 0:
             ax.axhline(0, color=EDGE, lw=.85)
     axes[0].set_ylabel('Within-mouse Spearman ρ', labelpad=7)
-    fig.text(.54, .101, 'Probe training dataset', ha='center', fontsize=11.5)
-    fig.text(.54, .026, 'Mean and 95% bootstrap CI across held-out mice',
+    fig.text(.54, .087 if show_null else .101, 'Probe training dataset', ha='center', fontsize=11.5)
+    caption = 'Mean and 95% bootstrap CI across held-out mice'
+    fig.text(.54, .026, 'Bars show the mean and 95% bootstrap CI across held-out mice' if show_null else caption,
              ha='center', color=EDGE, fontsize=10)
+    stem = 'population-coupling-baselines' if show_null else 'population-coupling-transfer'
     for ext in ('png', 'pdf'):
-        fig.savefig(folder / f'population-coupling-transfer.{ext}', dpi=240, facecolor='white')
+        fig.savefig((output or folder) / f'{stem}.{ext}', dpi=240, facecolor='white')
     plt.close(fig)
 
 
