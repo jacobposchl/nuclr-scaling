@@ -2,8 +2,42 @@ import numpy as np
 import pytest
 
 from scripts.probe_vis_ovr import (
-    AREAS, SOURCES, TARGETS, auc, comparisons, final_entries, log_odds, summarize, train_rows,
+    AREAS, SOURCES, TARGETS, TUNE_PLAN, auc, comparisons, final_entries, log_odds,
+    source_folds, summarize, train_rows,
 )
+
+
+def test_tuned_comparisons_match_both_held_out_panels():
+    assert {t for targets in TUNE_PLAN.values() for t in targets} == {'VB', 'VC'}
+    for target, other in [('VC', 'VB'), ('VB', 'VC')]:
+        sources = [s for s, targets in TUNE_PLAN.items() if target in targets]
+        assert sorted(sources) == sorted([target, other, 'IBL', other + '+IBL'])
+
+
+def test_source_folds_preserve_dataset_splits_and_reject_animal_leakage():
+    labels = np.tile(np.arange(6), 3)
+    folds = np.repeat(np.arange(3), 6)
+    plans = {'VB': (labels, folds, folds), 'IBL': (labels, folds+3, 2-folds)}
+    y, mice = np.tile(labels, 2), np.r_[folds, folds+3]
+    result = source_folds('VB+IBL', plans, y, mice)
+    np.testing.assert_array_equal(result, np.r_[folds, 2-folds])
+    with pytest.raises(AssertionError):
+        source_folds('VB+IBL', plans, y, mice[::-1])
+    bad = folds.copy()
+    bad[0] = 1
+    with pytest.raises(ValueError, match='leakage'):
+        source_folds('VB', {'VB': (labels, bad, folds)}, labels, bad)
+
+
+def test_sparse_validation_class_allowed_only_when_training_has_all_areas():
+    folds = np.repeat(np.arange(3), 6)
+    labels = np.tile(np.arange(6), 3)
+    labels[0] = 1
+    plans = {'IBL': (labels, folds, folds)}
+    np.testing.assert_array_equal(source_folds('IBL', plans, labels, folds), folds)
+    labels[6] = 1
+    with pytest.raises(ValueError, match='Missing area'):
+        source_folds('IBL', plans, labels, folds)
 
 
 def test_final_baseline_uses_one_encoder_per_target():

@@ -112,6 +112,98 @@ def run(data, features, stage, single=False):
     np.savez_compressed(stage / 'scores.npz', **saved)
 
 
+TUNE_PLAN = {'VC': ('VC', 'VB'), 'VB': ('VC', 'VB'), 'IBL': ('VC', 'VB'),
+             'VB+IBL': ('VC',), 'VC+IBL': ('VB',)}
+
+
+def source_folds(source, plans, y, groups):
+    """Join precomputed animal folds in train_rows order, keeping both domains in each fold."""
+    parts = []
+    for d in source.split('+'):
+        labels, animals, fold = plans[d]
+        if (fold.shape != labels.shape or animals.shape != labels.shape
+                or set(fold) != {0, 1, 2}):
+            raise ValueError('Expected three aligned validation folds per domain')
+        for j in range(3):
+            if set(labels[fold != j]) != set(range(len(AREAS))):
+                raise ValueError('Missing area in a training fold')
+        parts.append((labels, animals, fold))
+    labels, animals, folds = [np.concatenate(v) for v in zip(*parts)]
+    np.testing.assert_array_equal(y, labels)
+    np.testing.assert_array_equal(groups, animals)
+    for j in range(3):
+        if set(groups[folds == j]) & set(groups[folds != j]):
+            raise ValueError('Animal leakage between training and validation')
+    return folds
+
+
+def tuning_folds(dataset, labels, mice):
+    """IBL VISal occurs in two mice. Require all areas in train, pool validation."""
+    if dataset != 'IBL':
+        from scripts.tune_inductive_joint import region_folds
+        return region_folds(labels, mice)
+    from sklearn.model_selection import StratifiedGroupKFold
+    for seed in range(42, 1042):
+        cv = StratifiedGroupKFold(n_splits=3, shuffle=True, random_state=seed)
+        folds = np.full(len(labels), -1, dtype=int)
+        for i, (_, valid) in enumerate(cv.split(np.zeros(len(labels)), labels, mice)):
+            folds[valid] = i
+        if all(set(labels[folds != j]) == set(range(len(AREAS))) for j in range(3)):
+            return folds, seed
+    raise ValueError('No three-way animal split with all six training areas')
+
+
+def run_tuning(data, features, stage):
+    from tempfile import TemporaryDirectory
+    from scripts.decode_scaling_logistic import table
+    from scripts.tune_original_macro import predict, train
+
+    saved = dict(classes=np.array(AREAS))
+    plans, grid_rows, rows = {}, [], []
+    for d, c in data.items():
+        train_mask = ~c['test']
+        labels, mice = c['y'][train_mask], c['animals'][train_mask]
+        folds, seed = tuning_folds(d, labels, mice)
+        plans[d] = labels, mice, folds
+        saved[d + '_train_folds'] = folds
+        saved[d + '_train_groups'] = np.unique(mice, return_inverse=True)[1]
+        saved[d + '_train_labels'] = labels
+        saved[d + '_fold_seed'] = seed
+        if d in ('VC', 'VB'):
+            saved[d + '_truth'] = c['y'][c['test']]
+            saved[d + '_groups'] = np.unique(c['animals'][c['test']], return_inverse=True)[1]
+
+    for source, targets in TUNE_PLAN.items():
+        x, y, groups = train_rows(source, data, features)
+        folds = source_folds(source, plans, y, groups)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            max_iter = train(x, y, folds, folder)
+            with np.load(folder / 'selection.npz') as cv:
+                for j, c in enumerate(cv['C']):
+                    grid_rows.append(dict(source=source, C=float(c), raw_f1=cv['raw'][j],
+                                          tuned_f1=cv['adjusted'][j],
+                                          **dict(zip(AREAS, cv['offsets'][j]))))
+            for method in ('original', 'C_only', 'threshold_only', 'tuned'):
+                head = folder / (method + '.npz')
+                with np.load(head) as params:
+                    offsets = params['offsets']
+                for d in targets:
+                    test_x = features[d][data[d]['test']]
+                    calls, c, cv_f1 = predict(head, test_x)
+                    truth = saved[d + '_truth']
+                    _, scores = measures(truth, calls)
+                    saved[f'{method}_{source}_to_{d}'] = calls.astype(np.uint8)
+                    rows.append(dict(source=source, target=d, method=method, C=c,
+                                     train_cells=len(y), train_mice=len(np.unique(groups)),
+                                     test_cells=len(truth), cv_f1=cv_f1, max_iter=max_iter,
+                                     macro_f1=scores['observed_f1'], **dict(zip(AREAS, offsets))))
+        print('Selected and scored', source, flush=True)
+    table(stage / 'scores.csv', rows)
+    table(stage / 'grid.csv', grid_rows)
+    np.savez_compressed(stage / 'predictions.npz', **saved)
+
+
 def main():
     from threadpoolctl import threadpool_limits
     from scripts.decode_original_regions import check_inventory
@@ -122,8 +214,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--single-final', action='store_true',
-                        help='Fit and score within each final single-dataset encoder only')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--single-final', action='store_true',
+                      help='Fit and score within each final single-dataset encoder only')
+    mode.add_argument('--tune-allen', action='store_true',
+                      help='Select C and score offsets on source mice for held-out VC and VB')
     args = parser.parse_args()
     store, out = ArtifactStore(args.store), args.output
     out.mkdir(exist_ok=True, parents=True)
@@ -146,6 +241,16 @@ def main():
                   script=file_digest(Path(__file__)), implementation=implementation_stamp())
     deps = parents + [dict(kind='collections', id=entry['collection_id'])]
     title = 'Joint VIS one-vs-rest transfer'
+    if args.tune_allen:
+        from scripts.tune_inductive_joint import GRID
+        title = 'Joint VIS macro F1 with source-only C and offset tuning'
+        recipe.pop('ranking')
+        recipe.update(operation='joint_vis_source_tuning_v1', sources=list(TUNE_PLAN),
+                      targets=['VC', 'VB'], comparisons=TUNE_PLAN, classifier=OPTIONS,
+                      default_C=1., grid=GRID,
+                      folds='Three stratified animal folds per source dataset, joined by fold index',
+                      selection='Pooled source out-of-fold macro F1, three sweeps of class offsets '
+                                'per C, smaller C wins ties')
     if singles:
         recipe.update(operation='single_final_vis_multiclass_ovr_v1', entries=singles,
                       cohort_reference=recipe.pop('entry'), sources=TARGETS,
@@ -170,7 +275,10 @@ def main():
                         raise ValueError(f'Unmatched units, splits or windows for {d}')
                 features[d] = read_means(source, chosen, d)[c['indices']].astype(float)
             with threadpool_limits(limits=4):
-                run(data, features, stage, single=args.single_final)
+                if args.tune_allen:
+                    run_tuning(data, features, stage)
+                else:
+                    run(data, features, stage, single=args.single_final)
     manifest = store.read('analyses', aid, verify=True)
     for name in manifest['files']:
         (out / name).write_bytes((store.path('analyses', aid) / name).read_bytes())
