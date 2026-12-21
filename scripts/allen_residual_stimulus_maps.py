@@ -97,15 +97,40 @@ def analyze(folder, root, k, workers):
     b, bm, bu = base.load_means(folder, sessions, "BO", base.COLS, (32, 32, grid.BO))
     if len(np.unique(np.r_[au, bu])) != grid.VB + grid.BO:
         raise ValueError("Nonunique neuron IDs")
-    np.savez(stage / "units.npz", unit_uid=np.r_[au, bu], mouse=np.r_[am, bm])
+    repeated = (b[:, 0] == b[:, 1]).all(1) & (b[:, 0] == b[:, 2]).all(1)
+    if repeated.sum() != 243 or len(np.unique(bm[repeated])) != 2:
+        raise ValueError("Unexpected repeated VC-BO means")
+    keep = ~repeated
+    selected = keep if k == 3 else np.ones_like(keep)
+    np.savez(stage / "units.npz", unit_uid=np.r_[au, bu[selected]], mouse=np.r_[am, bm[selected]])
     mice = np.r_[np.unique(am, return_inverse=True)[1], 54+np.unique(bm, return_inverse=True)[1]]
-    an, bn = residualize(a, k), residualize(b, k)
+    common_mice = np.r_[mice[:grid.VB], mice[grid.VB:][keep]]
+    control_dir = root / ("common5" if k == 5 else "common0")
+    control_dir.mkdir()
+    np.savez(control_dir / "units.npz", unit_uid=np.r_[au, bu[keep]], mouse=np.r_[am, bm[keep]])
+
+    def common_blocks():
+        # Independent copies because the cosine search normalizes in place.
+        return [a[:, i].copy() for i in range(3)] + [b[keep, i] for i in range(3)]
+
+    if k == 3:
+        control = common_blocks()
+    an, bn = residualize(a, k), residualize(b, k, require_all=False)
+    expected = np.zeros(bn.shape, dtype=bool)
+    if k == 3:
+        expected[repeated, :3] = True
+    np.testing.assert_array_equal(bn <= 1e-12, expected)
+    if k == 5:
+        control = common_blocks()
+    else:
+        b, bn, mice = b[keep], bn[keep], common_mice
+    print("Center", k, "VB and VC-BO counts", len(a), len(b), flush=True)
     table(stage / "norms.csv", [*norm_stats("VB", base.ROWS, an),
                                 *norm_stats("VC-BO", base.COLS, bn)])
     print("Baseline", k, "minimum residual norms", an.min(), bn.min(), flush=True)
     blocks = [np.ascontiguousarray(x[:, i]) for x in (a, b) for i in range(5)]
     del a, b
-    grid.fit_grid(blocks, mice, stage, workers)
+    grid.fit_grid(blocks, mice, stage, workers, control=(control, common_mice, control_dir))
     check_small_queries(stage, (an, bn))
     print("Finished baseline", k, flush=True)
 
@@ -140,7 +165,11 @@ def main():
                   layout="One global map per center. Block-major 5 VB then 5 VC-BO, pretrain and eval.",
                   centers=CENTERS, transform="L2 normalize each neuron-block mean, subtract each "
                   "neuron's arithmetic mean across its first k blocks from all five. No whitening.",
-                  neurons=[grid.VB, grid.BO], mixing="Exact cosine 10NN among each pair excluding own "
+                  neurons=[grid.VB, grid.BO], common_neurons=[grid.VB, grid.BO-243],
+                  exclusions="Center3 excludes 243 VC-BO neurons with repeated means and thus zero "
+                  "directions on the shared blocks. Exclude them across all five blocks. Center5 uses all.",
+                  controls="Additional 3x3 scores on the center3 cohort for original and center5 vectors.",
+                  mixing="Exact cosine 10NN among each pair excluding own "
                   "mouse. Average neurons per direction, then average directions equally.",
                   ids="Within each pair, VB first, units.npz order. Shared blocks are the first three.",
                   sensitivity="Omit queries below the block's first residual norm percentile. Keep candidates.",
@@ -155,13 +184,17 @@ def main():
                 jobs = [pool.submit(analyze, folder, stage, k, args.workers//2) for k in CENTERS]
                 for job in jobs:
                     job.result()
-            with np.load(stage/"center5/units.npz") as a, np.load(stage/"center3/units.npz") as b:
-                for key in ("mouse", "unit_uid"):
-                    np.testing.assert_array_equal(a[key], b[key])
+            with np.load(stage/"center3/units.npz") as a:
+                for ref in ("common0", "common5"):
+                    with np.load(stage/ref/"units.npz") as b:
+                        for key in ("mouse", "unit_uid"):
+                            np.testing.assert_array_equal(a[key], b[key])
     store.read("analyses", aid, verify=True)
     root = store.path("analyses", aid)
     with zipfile.ZipFile(args.output / "residuals.zip", "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.write(root / "manifest.json", "manifest.json")
+        for ref in ("common0", "common5"):
+            z.write(root / ref / "mixing.csv", ref + "/mixing.csv")
         for k in CENTERS:
             for name in ("mixing.csv", "xy.npy", "component.npy", "graph.json", "norms.csv",
                          "sensitivity.csv"):

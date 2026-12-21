@@ -25,7 +25,7 @@ def layout(x, stage):
     print("Fitting single UMAP", x.shape, flush=True)
     model = UMAP(**OPTIONS)
     xy = model.fit_transform(x)
-    if xy.shape != (5*(VB+BO), 2) or not np.isfinite(xy).all():
+    if xy.shape != (len(x), 2) or not np.isfinite(xy).all():
         raise ValueError("Unexpected global map")
     n, labels = connected_components(model.graph_, directed=False)
     sizes = sorted(np.bincount(labels).tolist(), reverse=True)
@@ -78,15 +78,15 @@ def search(q, ref, qm, rm, offset, merge, prior=None):
 def cell(i, j, blocks, within, mice, merge, stage):
     from scipy.spatial.distance import cdist
 
-    a, b = blocks[i], blocks[j+5]
+    a, b = blocks[i], blocks[j+len(blocks)//2]
     am, bm = mice[:VB], mice[VB:]
     va = search(a, b, am, bm, VB, merge, within[i])[1]
-    vb = search(b, a, bm, am, 0, merge, within[j+5])[1]
+    vb = search(b, a, bm, am, 0, merge, within[j+len(blocks)//2])[1]
     ids = np.vstack([va, vb])
     if (np.any(mice[ids] == mice[:, None]) or np.any(np.diff(np.sort(ids), axis=1) == 0)):
         raise ValueError("Invalid other-mouse neighbor list")
     # Check sampled queries against direct SciPy cosine distances to the full pair.
-    probes = np.r_[np.linspace(0, VB-1, 6, dtype=int), VB+np.linspace(0, BO-1, 6, dtype=int)]
+    probes = np.r_[np.linspace(0, VB-1, 6, dtype=int), VB+np.linspace(0, len(b)-1, 6, dtype=int)]
     q = np.vstack([a[probes[:6]], b[probes[6:]-VB]])
     dist = np.hstack([cdist(q, x, "cosine") for x in (a, b)])
     dist[mice[probes, None] == mice] = np.inf
@@ -118,7 +118,7 @@ def analyze(folder, stage, workers):
     fit_grid(blocks, mice, stage, workers)
 
 
-def fit_grid(blocks, mice, stage, workers):
+def fit_grid(blocks, mice, stage, workers, control=None):
     """Fit one global UMAP, normalizing the double-precision blocks in place for kNN."""
     from numba import njit
     from threadpoolctl import threadpool_limits
@@ -127,24 +127,36 @@ def fit_grid(blocks, mice, stage, workers):
     merge = njit(nogil=True)(merge_tile)
     with threadpool_limits(limits=1, user_api="blas"), ThreadPoolExecutor(workers) as pool:
         fit = pool.submit(layout, raw, stage)
-        tasks = []
-        for ix, x in enumerate(blocks):
-            lengths = np.linalg.norm(x, axis=1)
-            if not np.all(lengths > 0):
-                raise ValueError("Undefined cosine")
-            x /= lengths[:, None]
-            m, off = (mice[:VB], 0) if ix < 5 else (mice[VB:], VB)
-            tasks.append(pool.submit(search, x, x, m, m, off, merge))
-        within = [t.result() for t in tasks]
-        print("Within-dataset neighborhoods complete", flush=True)
-        pairs = {pool.submit(cell, i, j, blocks, within, mice, merge, stage): (i, j)
-                 for i in range(5) for j in range(5)}
-        stats = {pairs[t]: t.result() for t in as_completed(pairs)}
-        with (stage / "mixing.csv").open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(stats[0, 0]))
-            writer.writeheader()
-            writer.writerows(stats[k] for k in sorted(stats))
+        score_grid(blocks, mice, stage, pool, merge)
+        if control is not None:
+            score_grid(*control, pool, merge)
         fit.result()
+
+
+def score_grid(blocks, mice, stage, pool, merge):
+    n = len(blocks)//2
+    if len(blocks) != 2*n or n not in (3, 5):
+        raise ValueError("Expected three or five blocks per dataset")
+    tasks = []
+    for ix, x in enumerate(blocks):
+        lengths = np.linalg.norm(x, axis=1)
+        if not np.all(lengths > 0):
+            raise ValueError("Undefined cosine")
+        x /= lengths[:, None]
+        m, off = (mice[:VB], 0) if ix < n else (mice[VB:], VB)
+        if len(x) != len(m):
+            raise ValueError("Unit count mismatch")
+        tasks.append(pool.submit(search, x, x, m, m, off, merge))
+    within = [t.result() for t in tasks]
+    print(stage.name, "within-dataset neighborhoods complete", flush=True)
+    pairs = {pool.submit(cell, i, j, blocks, within, mice, merge, stage): (i, j)
+             for i in range(n) for j in range(n)}
+    stats = {pairs[t]: t.result() for t in as_completed(pairs)}
+    with (stage / "mixing.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(stats[0, 0]))
+        writer.writeheader()
+        writer.writerows(stats[k] for k in sorted(stats))
+    print(stage.name, "all cells verified", flush=True)
 
 
 def main():
