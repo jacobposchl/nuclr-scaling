@@ -23,8 +23,8 @@ def test_rotations():
     """Check packing/stride, boundary masks, the transpose and both signs."""
     cases = 0
     torch.manual_seed(2026)
-    for n, pack in ((1, 1), (127, 3), (128, 1), (259, 2), (211456, 3)):
-        table = torch.randn(n, 128, device="cuda")
+    for n, pack in ((1, 1), (127, 3), (128, 1), (259, 2), (211456, 3), (129, 3)):
+        table = torch.randn(n, 128, device="cuda", dtype=torch.float64 if n == 129 else torch.float32)
         for inverse in (False, True):
             x = torch.randn(n, pack, 4, 64, dtype=torch.bfloat16, device="cuda")[:, -1]
             x.requires_grad_()
@@ -80,6 +80,7 @@ def check(trainer, out):
     loader = iter(trainer.train_loader)
     for batch in (1, 2):
         X, Y = move_to_device(next(loader), trainer.device)
+        report["query_timestamps"] = str(Y["ts"].dtype)
         before = torch.cuda.get_rng_state()
         before_cpu = torch.get_rng_state()
         counts = Counter()

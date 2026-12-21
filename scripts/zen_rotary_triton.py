@@ -1,6 +1,6 @@
 """Experimental rotary operation for the packed BF16 VB decoder only.
 
-The supplied FP32 cos/sin table is fixed. Keep the eager BF16 casts on both
+The supplied cos/sin table is fixed. Keep the eager BF16 casts on both
 products, including the transpose used for the input gradient. A token can
 come from a strided slice of a packed QKV projection.
 """
@@ -44,9 +44,14 @@ def _rotate(X, Table, Out, n, stride, INVERSE: tl.constexpr, TRANSPOSE: tl.const
 def apply_rotation(x, table, inverse, transpose):
     n = x.shape[0]
     if (not x.is_cuda or table.device != x.device or x.dtype != torch.bfloat16
-            or x.shape != (n, 4, 64) or table.dtype != torch.float32
+            or x.shape != (n, 4, 64) or table.dtype not in (torch.float32, torch.float64)
             or table.shape != (n, 128) or not table.is_contiguous() or table.requires_grad):
-        raise ValueError("Expected CUDA BF16 [tokens,4,64] and frozen FP32 [tokens,128]")
+        raise ValueError(f"Unexpected rotary inputs: {x.shape} {x.dtype} / "
+                         f"{table.shape} {table.dtype} {table.stride()} {table.requires_grad}")
+    # Reward timestamps collate as doubles. Cast the short query table with
+    # the same PyTorch conversion as the reference before doing BF16 math.
+    if table.dtype == torch.float64:
+        table = table.to(torch.bfloat16)
     if x.stride()[1:] != (64, 1):
         x = x.contiguous()
     out = torch.empty_like(x, memory_format=torch.contiguous_format)
