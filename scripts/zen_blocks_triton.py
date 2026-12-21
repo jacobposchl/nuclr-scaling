@@ -43,11 +43,11 @@ def _stats(x, B: tl.constexpr):
         u, v = _halves(s, B, 16 >> i)
         delta = left - right
         mu = (left + right) * 0.5
-        s = tl.fma(delta, delta * (2 << i), u + v)
+        s = (u + v) + (delta * delta) * (2 << i)
     lo, hi = tl.split(tl.reshape(mu, (B, 2)))
     sl, sh = tl.split(tl.reshape(s, (B, 2)))
     diff = lo - hi
-    return (lo + hi) * 0.5, tl.fma(diff, diff * 64., sl + sh) / 256.
+    return (lo + hi) * 0.5, ((sl + sh) + (diff * diff) * 64.) / 256.
 
 
 @triton.jit(do_not_specialize=["n"])
@@ -76,7 +76,7 @@ def _warp_sum(v, B: tl.constexpr):
 
 
 @triton.jit(do_not_specialize=["n"])
-def _norm_dx(X, W, G, Mean, Inv, DX, n, B: tl.constexpr):
+def _norm_dx(X, W, G, Mean, Inv, DX, n, B: tl.constexpr, VAR: tl.constexpr):
     rows = tl.program_id(0) * B + tl.arange(0, B)
     cols = tl.arange(0, 256)
     p = rows[:, None] * 256 + cols[None, :]
@@ -93,7 +93,13 @@ def _norm_dx(X, W, G, Mean, Inv, DX, n, B: tl.constexpr):
     h, i, j, k = _four(g * xc, B)
     r = tl.broadcast_to(inv[:, None, None], (B, 2, 32))
     s2 = _warp_sum(tl.fma(k, r, tl.fma(j, r, tl.fma(i, r, h * r))), B)
-    tmp = tl.fma(-xc * inv[:, None], tl.broadcast_to(s2[:, None], (B, 256)), g * 256.)
+    xn = xc * inv[:, None]
+    if VAR == 0:
+        tmp = tl.fma(-xn, tl.broadcast_to(s2[:, None], (B, 256)), g * 256.)
+    elif VAR == 1:
+        tmp = tl.fma(tl.broadcast_to(w, (B, 256)) * 256., dy, -xn * s2[:, None])
+    else:
+        tmp = 256. * g - xn * s2[:, None]
     dx = (tmp - s1[:, None]) * (inv[:, None] / 256.)
     tl.store(DX + p, dx, mask)
 
@@ -134,7 +140,7 @@ def norm_backward(x, w, g, m, r):
     n = len(x)
     g = g.contiguous()
     dx = torch.empty_like(x)
-    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, dx, n, 4,
+    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, dx, n, 4, 1,
                                    num_warps=4, enable_fp_fusion=False)
     parts = min(triton.cdiv(n, 32), 4096)
     dw, db = torch.empty((2, parts, 256), device=x.device, dtype=torch.float32)
@@ -143,19 +149,26 @@ def norm_backward(x, w, g, m, r):
 
 
 @triton.jit(do_not_specialize=["n"])
-def _gelu_dropout_dx(X, Mask, G, DX, n, scale, B: tl.constexpr):
+def _gelu_dropout_dx(X, Mask, G, DX, Deriv, n, scale, B: tl.constexpr):
     p = tl.program_id(0) * B + tl.arange(0, B)
-    x = tl.load(X + p, p < n, 0.).to(tl.float32)
+    x = tl.load(X + p, p < n, 0.)
     g = tl.load(G + p, p < n, 0.).to(tl.float32)
     keep = tl.load(Mask + p, p < n, 0)
-    cdf = 0.5 * (1. + libdevice.erf(x * 0.7071067811865476))
-    pdf = libdevice.exp(-0.5 * x * x) * 0.3989422804014327
-    grad = (g * tl.fma(x, pdf, cdf)).to(tl.bfloat16).to(tl.float32)
+    idx = x.to(tl.uint16, bitcast=True).to(tl.int32)
+    deriv = tl.load(Deriv + idx)
+    grad = (g * deriv).to(tl.bfloat16).to(tl.float32)
     tl.store(DX + p, tl.where(keep, grad * scale, 0.), p < n)
 
 
-def activation_backward(x, mask, grad, prob):
+def derivative_table():
+    # Only 65536 BF16 bit patterns. Evaluate PyTorch's FP32 derivative once
+    # to avoid differences between CUDA and Triton math library rounding.
+    x = torch.arange(65536, dtype=torch.int32, device="cuda").short().view(torch.bfloat16).float()
+    return torch.ops.aten.gelu_backward(torch.ones_like(x), x)
+
+
+def activation_backward(x, mask, grad, prob, table):
     dx = torch.empty_like(x)
     _gelu_dropout_dx[(triton.cdiv(x.numel(), 1024),)](
-        x, mask, grad.contiguous(), dx, x.numel(), 1. / (1. - prob), 1024, num_warps=4)
+        x, mask, grad.contiguous(), dx, table, x.numel(), 1. / (1. - prob), 1024, num_warps=4)
     return dx

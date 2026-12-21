@@ -5,7 +5,7 @@ from time import perf_counter
 import torch
 import triton
 
-from scripts.zen_blocks_triton import norm_forward, norm_backward, activation_backward
+from scripts.zen_blocks_triton import norm_forward, norm_backward, activation_backward, derivative_table, _norm_dx
 
 
 def mismatch(a, b):
@@ -48,6 +48,13 @@ def synthetic(time_ops=False):
         for k, u, v in zip(("dx", "dw", "db"), norm_backward(x, w, g, m, r), bwd()):
             compare(f"{k}{n}", u, v)
         if n > 200000:
+            if time_ops:
+                dx = bwd()[0]
+                for v in (0, 1, 2):
+                    trial = torch.empty_like(dx)
+                    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, trial, n, 4, v, num_warps=4,
+                                                   enable_fp_fusion=False)
+                    print("dx", v, mismatch(trial, dx), flush=True)
             bench("native_fwd", fwd)
             bench("triton_fwd", lambda: norm_forward(x, w, b, 1.e-5))
             bench("native_bwd_incl_input_cast", bwd)
@@ -58,9 +65,10 @@ def synthetic(time_ops=False):
     def activation():
         return torch.ops.aten.native_dropout_backward(
             torch.ops.aten.gelu_backward(g, x), mask, 1. / .9)
-    compare("activation", activation_backward(x, mask, g, .1), activation())
+    table = derivative_table()
+    compare("activation", activation_backward(x, mask, g, .1, table), activation())
     bench("native_activation", activation)
-    bench("triton_activation", lambda: activation_backward(x, mask, g, .1))
+    bench("triton_activation", lambda: activation_backward(x, mask, g, .1, table))
     report["passed"] = all(v["changed"] == 0 for v in report.values() if isinstance(v, dict))
     return report
 
