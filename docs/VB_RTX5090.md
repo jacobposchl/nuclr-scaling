@@ -91,6 +91,38 @@ warmed states. The partial test uses 42 pairs from an early update. A second
 comparison replays four full updates twice in opposite order at each size.
 Compare across implementations within a micro-batch size first.
 
+### Reproduce the feed-forward comparison
+
+Run these as separate modules with fresh output directories. The first three
+scripts need the existing CPython headers specified above, even when a system
+installation is present. They use synthetic inputs at representative shapes.
+
+1. [Profile](../scripts/profile_vb_ffn.py) records GPU kernel times and compares
+   matrix layouts for both projections and their gradients.
+2. [Screen projections](../scripts/screen_vb_projection.py) compares 15 Triton
+   launch configurations per direction against separate GEMM and gate operations.
+   The backward control includes the fused bias reduction.
+3. [Screen blocks](../scripts/screen_vb_ffn.py) measures bias reduction tiles and
+   compares complete rank-2 and rank-3 blocks under matched dropout. It excludes
+   candidates with a relative L2 error of 0.002 or more in any tested tensor.
+   Check that the candidate appears in the timing table for all four shapes.
+4. Run [validation](../scripts/validate_vb_5090.py) with
+   `--output {output_dir}/ff --ffn-mode fused_proj`. This compares real VB
+   updates against `compiled_lean` at both sizes. It replays the same four
+   updates four times per mode, alternating order, then profiles each mode.
+   Use `--ffn-mode fused_bias` to isolate the bias reduction alone.
+
+All four scripts write `results.json` in the given output directory.
+
+The first shape screen used 123,660 tokens on an RTX 5090. Combining the
+gate derivatives with the expansion bias reduction reduced median time for
+the full rank-3 block from 4.733 to 4.493 ms. The subsequent projection
+screen measured just the operations being fused. The forward projection
+and gate went from 1.232 to 0.864 ms. The gradient through the output
+projection, gate and bias went from 1.226 to 0.850 ms. Each selected tile
+matched its reference outputs on the screen inputs. Use the full training
+comparison to evaluate how these changes interact.
+
 ## Implementation limits
 
 - [Temporal attention](../scripts/vb_temporal_kernel.py) assumes six temporal
@@ -107,6 +139,15 @@ Compare across implementations within a micro-batch size first.
   one row. The backward pass computes both partial derivatives together. The
   regenerated mask uses the same seed and element indices as the forward pass.
   Recheck the dropout comparison when changing PyTorch or Triton versions.
+- [Fused projections](../scripts/vb_geglu_project.py) require the 256-wide,
+  pre-normalized BF16 training block. The forward kernel rounds the expansion
+  to BF16 and applies GEGLU with dropout while its values are still in registers.
+  The backward kernel computes the gradient through the output projection,
+  regenerates dropout, differentiates both branches and accumulates partial
+  sums for the expansion bias in FP32. A final reduction combines the sums.
+  The implementation saves the same two wide activation tensors as the
+  compiled control. The narrow projections and both weight gradients still
+  use PyTorch matrix products.
 - The optimization context is scoped to the benchmark in one process. It
   temporarily replaces module forwards and the spatial segment helper.
   It is unsuitable for concurrent trainers in the same Python process.
