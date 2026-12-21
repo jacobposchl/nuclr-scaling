@@ -35,15 +35,13 @@ def _gate(PACKED, SEED, MASK, OUT, DY, DX, BACK: tl.constexpr, SAVE: tl.constexp
 
 class Gate(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, packed, save):
+    def forward(ctx, packed, save, seed):
         if packed.dtype != torch.bfloat16 or packed.shape[-1] != 2048 or not packed.is_contiguous():
             raise ValueError("Expected a contiguous 2x1024 BF16 gate")
         out = packed.new_empty((*packed.shape[:-1], 1024))
         if packed.numel() >= 2**31:
             raise ValueError("Gate offset exceeds int32")
         mask = torch.empty(out.shape if save else (0,), dtype=torch.bool, device=out.device)
-        # Match the installed Inductor forward's one int64 seed per dropout call.
-        seed = torch.randint(-(2**63), 2**63 - 1, (1,), device=out.device)
         _gate[(out.numel() // 1024,)](packed, seed, mask, out, out, packed, False, save)
         ctx.save_for_backward(packed, seed, mask)
         ctx.keep = save
@@ -54,14 +52,25 @@ class Gate(torch.autograd.Function):
         packed, seed, mask = ctx.saved_tensors
         dx = torch.empty_like(packed)
         _gate[(grad.numel() // 1024,)](packed, seed, mask, grad, grad.contiguous(), dx, True, ctx.keep)
-        return dx, None
+        return dx, None, None
 
 
-def feed_forward(ffn, save, x):
+def gate_body(ffn, save, x, seed):
+    return ffn.out_proj(Gate.apply(ffn.in_proj(ffn.norm(x)), save, seed))
+
+
+compiled_body = torch.compile(gate_body, dynamic=True, fullgraph=True)
+
+
+def feed_forward(ffn, save, compiled, x):
     if not ffn.training or ffn.dp.p != 0.3 or ffn.act.approximate != "none":
         raise ValueError("Training only, GELU and dropout 0.3 required")
+    # Draw the same int64 seed as the installed Inductor dropout before compilation.
+    seed = torch.randint(-(2**63), 2**63 - 1, (1,), device=x.device)
+    if compiled:
+        return compiled_body(ffn, save, x, seed)
     norm = ffn.norm
     with torch.autocast(device_type="cuda", enabled=False):
         y = torch.nn.functional.layer_norm(x, norm.normalized_shape, norm.weight.to(x.dtype),
                                            norm.bias.to(x.dtype), norm.eps)
-    return ffn.out_proj(Gate.apply(ffn.in_proj(y), save))
+    return ffn.out_proj(Gate.apply(ffn.in_proj(y), save, seed))

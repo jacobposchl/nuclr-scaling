@@ -112,7 +112,8 @@ def cached_segments():
 @contextmanager
 def optimized(t, name):
     """Install one measured path for a single-device training benchmark only."""
-    if name not in {"norm", "grouped", "both", "both_saved", "lean", "fast"}:
+    gates = {"lean", "fast", "compiled_lean", "compiled_fast"}
+    if name not in {"norm", "grouped", "both", "both_saved"} | gates:
         raise ValueError(name)
     loss = t.ssl_loss
     if t.world_size != 1 or not loss.dcl or loss.weighting != "positive_matches":
@@ -126,11 +127,11 @@ def optimized(t, name):
             stack.enter_context(patch.object(rotary_attention, "_seqlen_to_cuseq", cached_segments()))
         if name != "norm":
             stack.enter_context(patch.object(loss, "forward", partial(grouped_loss, loss)))
-        if name in {"lean", "fast"}:
+        if name in gates:
             from scripts.vb_geglu import feed_forward
             from src.models.unit_encoders.nuclr import FFN
             for layer in t.model.modules():
                 if isinstance(layer, FFN):
-                    stack.enter_context(patch.object(layer, "forward",
-                                                     partial(feed_forward, layer, name == "fast")))
+                    call = partial(feed_forward, layer, name.endswith("fast"), name.startswith("compiled"))
+                    stack.enter_context(patch.object(layer, "forward", call))
         yield
