@@ -67,22 +67,35 @@ def train_rows(source, data, features):
     return x, y, groups
 
 
-def run(data, features, stage):
+def final_entries(entries):
+    """Return the last single-dataset checkpoint per dataset, including IBL E50."""
+    return {d: max((e for e in entries if e['model'] == d), key=lambda e: e['steps'])
+            for d in TARGETS}
+
+
+def comparisons(single):
+    if single:
+        return [(d, (d,)) for d in TARGETS]
+    return [(s, TARGETS) for s in SOURCES]
+
+
+def run(data, features, stage, single=False):
     from sklearn.preprocessing import StandardScaler
     from scripts.decode_scaling_logistic import table
     from scripts.tune_original_macro import fit
 
     rows, totals = [], []
-    saved = dict(classes=np.array(AREAS), sources=np.array(SOURCES))
+    plan = comparisons(single)
+    saved = dict(classes=np.array(AREAS), sources=np.array([s for s, _ in plan]))
     for d, c in data.items():
         saved[d + '_truth'] = c['y'][c['test']]
         saved[d + '_groups'] = np.unique(c['animals'][c['test']], return_inverse=True)[1]
-    for source in SOURCES:
+    for source, targets in plan:
         x, y, groups = train_rows(source, data, features)
         scaler = StandardScaler().fit(x)
         head = fit(scaler.transform(x), y, 1.)
         np.testing.assert_array_equal(head.classes_, np.arange(len(AREAS)))
-        for d in TARGETS:
+        for d in targets:
             query = features[d][data[d]['test']]
             logits = head.decision_function(scaler.transform(query))
             saved[source + '_to_' + d] = logits
@@ -93,7 +106,7 @@ def run(data, features, stage):
                        test_cells=len(query), test_mice=len(np.unique(mice)))
             rows.extend(dict(**key, **r) for r in results)
             totals.append(dict(**key, **metrics))
-        print('Scored', source, 'on all held-out sets', flush=True)
+        print('Scored', source, 'on', targets, flush=True)
     table(stage / 'ovr.csv', rows)
     table(stage / 'summary.csv', totals)
     np.savez_compressed(stage / 'scores.npz', **saved)
@@ -109,6 +122,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--single-final', action='store_true',
+                        help='Fit and score within each final single-dataset encoder only')
     args = parser.parse_args()
     store, out = ArtifactStore(args.store), args.output
     out.mkdir(exist_ok=True, parents=True)
@@ -123,24 +138,39 @@ def main():
     entry, = [e for e in pre['entries'] if e['model'] == 'joint10' and e['epoch'] == 41]
     if entry['collection_id'] not in [e['collection_id'] for e in prior['recipe']['entries']]:
         raise ValueError('IBL reference uses a different collection')
+    singles = final_entries(pre['entries']) if args.single_final else {}
     recipe = dict(operation='joint_vis_multiclass_ovr_v1', parents=parents, entry=entry,
                   classes=AREAS, sources=SOURCES, targets=TARGETS, classifier=dict(OPTIONS, C=1.),
                   pooling='All training cells of selected datasets, one training-only StandardScaler',
                   ranking='softmax class log odds vs all other observed labels, half credit for ties',
                   script=file_digest(Path(__file__)), implementation=implementation_stamp())
-    write_json(out / 'resolved.json', recipe)
     deps = parents + [dict(kind='collections', id=entry['collection_id'])]
-    with store.build('analyses', recipe, 'Joint VIS one-vs-rest transfer', deps) as (stage, aid):
+    title = 'Joint VIS one-vs-rest transfer'
+    if singles:
+        recipe.update(operation='single_final_vis_multiclass_ovr_v1', entries=singles,
+                      cohort_reference=recipe.pop('entry'), sources=TARGETS,
+                      comparison='same source and target in each single-dataset encoder')
+        deps.extend(dict(kind='collections', id=e['collection_id']) for e in singles.values())
+        title = 'Single-dataset VIS one-vs-rest baselines'
+    write_json(out / 'resolved.json', recipe)
+    with store.build('analyses', recipe, title, deps) as (stage, aid):
         if stage is not None:
             data, _ = cohorts(store, base, macro, prior, entry)
             package = ArtifactStore(store.root / entry['source'])
             features = {}
             for d, c in data.items():
-                if not matched_index(package, entry['collection_id'], d):
+                reference = matched_index(package, entry['collection_id'], d)
+                if not reference:
                     raise ValueError('Missing dataset')
-                features[d] = read_means(package, entry, d)[c['indices']].astype(float)
+                chosen, source = entry, package
+                if singles:
+                    chosen = singles[d]
+                    source = ArtifactStore(store.root / chosen['source'])
+                    if matched_index(source, chosen['collection_id'], d) != reference:
+                        raise ValueError(f'Unmatched units, splits or windows for {d}')
+                features[d] = read_means(source, chosen, d)[c['indices']].astype(float)
             with threadpool_limits(limits=4):
-                run(data, features, stage)
+                run(data, features, stage, single=args.single_final)
     manifest = store.read('analyses', aid, verify=True)
     for name in manifest['files']:
         (out / name).write_bytes((store.path('analyses', aid) / name).read_bytes())

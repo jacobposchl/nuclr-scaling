@@ -1,7 +1,28 @@
 import numpy as np
 import pytest
 
-from scripts.probe_vis_ovr import AREAS, SOURCES, TARGETS, auc, log_odds, summarize, train_rows
+from scripts.probe_vis_ovr import (
+    AREAS, SOURCES, TARGETS, auc, comparisons, final_entries, log_odds, summarize, train_rows,
+)
+
+
+def test_final_baseline_uses_one_encoder_per_target():
+    entries = [dict(model=d, steps=s) for d in TARGETS for s in (55000, 50000)]
+    entries.append(dict(model='joint10', steps=150000))
+    assert {d: e['steps'] for d, e in final_entries(entries).items()} == dict.fromkeys(TARGETS, 55000)
+    assert comparisons(True) == [(d, (d,)) for d in TARGETS]
+    assert comparisons(False) == [(s, TARGETS) for s in SOURCES]
+    with pytest.raises(ValueError):
+        final_entries([e for e in entries if e['model'] != 'IBL'])
+
+
+def test_macro_f1_keeps_calls_to_absent_classes_as_misses():
+    y = np.array([0, 0, 1, 3, 5])
+    logits = np.eye(6)[[0, 2, 4, 3, 0]]
+    areas, results = summarize(y, np.arange(len(y)), logits)
+    assert results['observed_areas'] == 4
+    assert results['observed_f1'] == pytest.approx((.5 + 0 + 1 + 0) / 4)
+    assert [a['auc'] for a in areas if not a['positives']] == [None, None]
 
 
 def test_rank_half_credit_and_undefined_cases():
