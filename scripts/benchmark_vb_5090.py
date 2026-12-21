@@ -54,11 +54,16 @@ def implementation(trainer, name):
             yield
 
 
-def timed(t, name, batches, gradients=None):
+def replay_inputs(name, batches):
     if name not in ("stock", "recompute", "save_p", "save_both", "norm"):
         from scripts.vb_fast import prepare
         # Replay excludes CPU collation. The live loader includes this in workers.
-        batches = [prepare(b) for b in batches]
+        return [prepare(b) for b in batches]
+    return batches
+
+
+def timed(t, name, batches, gradients=None):
+    batches = replay_inputs(name, batches)
     with implementation(t, name):
         result = run(t, "stock", batches, gradients=gradients)
     if not all(map(math.isfinite, result["losses"])):
@@ -68,6 +73,8 @@ def timed(t, name, batches, gradients=None):
 
 
 def profile(t, name, batches):
+    # Complete CPU-side packing before both the initial event and the wall timer.
+    batches = replay_inputs(name, batches)
     marks = []
 
     def mark(label):
