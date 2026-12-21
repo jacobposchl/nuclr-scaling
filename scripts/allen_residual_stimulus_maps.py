@@ -16,7 +16,7 @@ from scripts import allen_stimulus_cosine as base
 CENTERS = (5, 3)
 
 
-def residualize(x, k):
+def residualize(x, k, *, require_all=True):
     """Normalize each block, then subtract the unnormalized arithmetic mean per unit."""
     lengths = np.linalg.norm(x, axis=2)
     if not np.all(np.isfinite(lengths) & (lengths > 0)):
@@ -25,13 +25,34 @@ def residualize(x, k):
     center = x[:, :k].mean(axis=1)
     x -= center[:, None, :]
     norms = np.linalg.norm(x, axis=2)
-    if not np.all(np.isfinite(norms) & (norms > 1e-12)):
+    if not np.isfinite(norms).all() or (require_all and np.any(norms <= 1e-12)):
         raise ValueError("Zero residual has no direction")
     # Check centering before the cosine calculations rescale each residual.
     np.testing.assert_allclose(x[:, :k].sum(axis=1), 0., atol=1e-12)
     np.testing.assert_allclose((norms[:, :k]**2).mean(axis=1),
                                1. - np.einsum("ij,ij->i", center, center), atol=1e-12)
     return norms
+
+
+def audit(folder, sessions):
+    """Count undefined directions per block and whether the three source means repeat."""
+    rows = []
+    for p, keys, cohort in [("VB", base.ROWS, (103, 54, grid.VB)),
+                            ("BO", base.COLS, (32, 32, grid.BO))]:
+        x, mice, _ = base.load_means(folder, sessions, p, keys, cohort)
+        equal = (x[:, 0] == x[:, 1]).all(1) & (x[:, 0] == x[:, 2]).all(1)
+        for k in CENTERS:
+            norms = residualize(x.copy(), k, require_all=False)
+            bad = norms <= 1e-12
+            drop = bad.any(axis=1)
+            row = dict(protocol=p, k=k, neurons=len(x), excluded=int(drop.sum()),
+                       repeated=int(equal.sum()), exact_repeats_excluded=int(equal[drop].sum()),
+                       mice_affected=len(np.unique(mice[drop])), blocks=bad.sum(0).tolist(),
+                       min_kept=float(norms[~drop].min()))
+            print(row, flush=True)
+            rows.append(row)
+        del x
+    return rows
 
 
 def table(path, rows):
@@ -99,6 +120,7 @@ def main():
     p.add_argument("--store", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--workers", type=int, default=16)
+    p.add_argument("--audit", action="store_true")
     args = p.parse_args()
     if args.workers < 2:
         p.error("Specify at least two workers")
@@ -108,6 +130,11 @@ def main():
     joint = source["entries"]["joint10"]
     if (joint["epoch"], joint["steps"]) != (41, 149978):
         raise ValueError("Unexpected checkpoint")
+    if args.audit:
+        folder = store.path("analyses", base.PARENT)
+        counts = audit(folder, json.loads((folder / "index.json").read_text())["sessions"])
+        write_json(args.output / "norm-audit.json", dict(parent=base.PARENT, results=counts))
+        return
     recipe = dict(operation="allen_residual_stimulus_maps", parent=base.PARENT, joint=joint,
                   rows=base.ROWS, columns=base.COLS, windows=source["windows"], umap=grid.OPTIONS,
                   layout="One global map per center. Block-major 5 VB then 5 VC-BO, pretrain and eval.",
