@@ -6,7 +6,7 @@ import torch
 import triton
 
 from scripts.zen_blocks_triton import (
-    norm_forward, norm_backward, activation_backward, derivative_table, _Packed,
+    norm_forward, norm_backward, activation_backward, derivative_table, _Packed, _norm_dx,
 )
 
 
@@ -50,6 +50,18 @@ def synthetic(time_ops=False):
         for k, u, v in zip(("dx", "dw", "db"), norm_backward(x, w, g, m, r), bwd()):
             compare(f"{k}{n}", u, v)
         if n > 200000:
+            if time_ops:
+                ref = bwd()[0]
+                for num_rows, warps in ((4, 4), (1, 2), (2, 4), (4, 8), (8, 8), (1, 1)):
+                    trial = torch.empty_like(ref)
+                    def run():
+                        return _norm_dx[(triton.cdiv(n, num_rows),)](
+                            x, w, g, m, r, trial, n, num_rows, num_warps=warps,
+                            enable_fp_fusion=False)
+                    kernel = run()
+                    bench(f"dx_{num_rows}_{warps}", run)
+                    print("dx", num_rows, warps, kernel.n_regs, kernel.n_spills, mismatch(trial, ref),
+                          report[f"dx_{num_rows}_{warps}"], flush=True)
             bench("native_fwd", fwd)
             bench("triton_fwd", lambda: norm_forward(x, w, b, 1.e-5))
             bench("native_bwd_incl_input_cast", bwd)

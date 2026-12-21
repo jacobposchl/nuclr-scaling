@@ -73,10 +73,7 @@ def _norm_forward(X, W, Bias, Y, Mean, Inv, n, eps, B: tl.constexpr):
 
 @triton.jit
 def _warp_sum(v, B: tl.constexpr):
-    for i in tl.static_range(5):
-        a, b = _halves(v, B, 16 >> i)
-        v = a + b
-    return tl.sum(tl.reshape(v, (B, 2)), 1)
+    return tl.sum(tl.sum(v, 2), 1)
 
 
 @triton.jit(do_not_specialize=["n"])
