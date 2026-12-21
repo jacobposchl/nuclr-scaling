@@ -2,10 +2,27 @@ import unittest
 
 import numpy as np
 
-from scripts.transfer_joint_coupling import fit_sources, matched_pairs, score, SOURCES
+from scripts.transfer_joint_coupling import (fit_sources, matched_pairs, score, SOURCES,
+                                             visual_subset, visual_counts)
 
 
 class TransferTests(unittest.TestCase):
+    def test_area_filter_preserves_labels_peers_and_split(self):
+        labels = ['VISp', 'VIS', 'VISli', 'VISam', 'VISpm', 'CA1', 'VISpl5', 'VISp2/3',
+                  'VISrl6b', 'VISal1', 'VISl4', 'VISa6b', 'VISpor5', 'VISli6a']
+        n = len(labels)
+        data = dict(brain_region=np.array(labels), dataset=np.array(['VC']*3 + ['VB']*3 + ['IBL']*8),
+                    split=np.array(['pretrain', 'eval'] * 7), subject_uid=np.arange(n),
+                    probe_uid=np.arange(n), peers=np.arange(n) + 90, target=np.arange(n) / n)
+        selected = visual_subset(data)
+        ix = [0, 3, 4, 7, 8, 9, 10]
+        np.testing.assert_array_equal(selected['area'], ['VISp', 'VISam', 'VISpm', 'VISp', 'VISrl', 'VISal', 'VISl'])
+        for key in data:
+            np.testing.assert_array_equal(selected[key], data[key][ix])
+        coverage = list(visual_counts(selected))
+        self.assertEqual(len(coverage), 36)
+        self.assertEqual(sum(r['units'] for r in coverage), len(ix))
+
     def test_frozen_training_only(self):
         x = np.arange(15, dtype=float)
         y = np.r_[x[:4], -x[4:8], .5*x[8:12], 1., np.nan, 0.]

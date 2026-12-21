@@ -14,6 +14,8 @@ from sklearn.metrics import r2_score
 from sklearn.preprocessing import StandardScaler
 
 SOURCES = tuple(DATASETS.values())
+VISUAL_AREAS = ('VISal', 'VISam', 'VISl', 'VISp', 'VISpm', 'VISrl')
+LAYERS = ('1', '2/3', '4', '5', '6a', '6b')
 SEED = 20261221
 DRAWS = 10000
 
@@ -27,7 +29,7 @@ def load_data(root, targets):
         raise ValueError('Wrong target collection')
     labels = store.path('analyses', targets)
     folder, entries = joint_collection(root)
-    keys = ['unit_uid', 'subject_uid', 'probe_uid', 'session_uid', 'firing_rate_hz', 'split']
+    keys = ['unit_uid', 'subject_uid', 'probe_uid', 'session_uid', 'firing_rate_hz', 'split', 'brain_region']
     parts = {k: [] for k in keys + ['dataset', 'x', 'target', 'peers']}
     for entry in entries:
         name = entry['shard']
@@ -52,6 +54,28 @@ def load_data(root, targets):
     if np.any(np.abs(data['target']) > 1 + 1e-10):
         raise ValueError('Invalid correlation')
     return data
+
+
+def visual_subset(data):
+    """Restrict readout rows only. Preserve coupling to the original same-probe peers."""
+    # Exact names and layer suffixes in E41. VISpl, VISli and VISpor are distinct areas.
+    ibl = {area + layer: area for area in VISUAL_AREAS for layer in LAYERS}
+    allen = {area: area for area in VISUAL_AREAS}
+    mappings = {'VC': allen, 'VB': allen, 'IBL': {**allen, **ibl}}
+    areas = np.array([mappings[d].get(raw, '') for raw, d in zip(data['brain_region'], data['dataset'])])
+    keep = areas != ''
+    return {**{k: v[keep] for k, v in data.items()}, 'area': areas[keep]}
+
+
+def visual_counts(data):
+    for dataset in SOURCES:
+        for split in ('pretrain', 'eval'):
+            pool = (data['dataset'] == dataset) & (data['split'] == split)
+            for area in VISUAL_AREAS:
+                sel = pool & (data['area'] == area) & np.isfinite(data['target'])
+                yield dict(dataset=dataset, split=split, area=area, units=sel.sum(),
+                           mice=len(set(data['subject_uid'][sel])),
+                           probes=len(set(data['probe_uid'][sel])))
 
 
 def fit_sources(x, y, dataset, split):
@@ -160,6 +184,8 @@ def main():
     p.add_argument('--store', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--targets', required=True)
+    p.add_argument('--six-vis', action='store_true',
+                   help='Fit and score only the six shared visual areas, retaining full-probe coupling.')
     args = p.parse_args()
     store = ArtifactStore(args.store)
     recipe = dict(analysis='transfer_joint_population_coupling', run='gy8rikh7', epoch=41, steps=149978,
@@ -171,10 +197,22 @@ def main():
                   secondary='mouse-mean Pearson, MAE, signed bias, pooled R2, same-probe concordance at rate ratio <=1.10',
                   draws=DRAWS, bootstrap_seed=SEED, code=file_digest(__file__),
                   plot=file_digest(plot_joint_coupling.__file__), implementation=implementation_stamp())
+    if args.six_vis:
+        from scripts import coupling_baselines
+        recipe.update(readout_areas=VISUAL_AREAS, ibl_layers=LAYERS,
+                      population='unchanged, all retained other units on the recording probe',
+                      shuffle='exact mean over within-probe permutations of eligible evaluation ranks only',
+                      baseline_code=file_digest(coupling_baselines.__file__))
     parents = [dict(kind='collections', id=CID), dict(kind='analyses', id=args.targets)]
     with store.build('analyses', recipe, parents=parents) as (stage, aid):
         if stage:
             data = load_data(args.store, args.targets)
+            if args.six_vis:
+                data = visual_subset(data)
+                write_csv(stage / 'areas.csv', list(visual_counts(data)))
+                fit = (data['split'] == 'pretrain') & np.isfinite(data['target'])
+                np.savez_compressed(stage / 'training_units.npz',
+                                    **{k: v[fit] for k, v in data.items() if k != 'x'})
             write_csv(stage / 'cohorts.csv', list(counts(data)))
             held, pred, heads = fit_sources(data['x'], data['target'], data['dataset'], data['split'])
             test = {k: v[held] for k, v in data.items() if k != 'x'}
@@ -183,7 +221,12 @@ def main():
             write_csv(stage / 'transfer.csv', summary)
             np.savez_compressed(stage / 'probes.npz', **heads)
             np.savez_compressed(stage / 'predictions.npz', **test, predictions=pred, sources=SOURCES)
-            plot_joint_coupling.render(stage)
+            if args.six_vis:
+                refs = coupling_baselines.baseline_rows(stage, aid)
+                write_csv(stage / 'baselines.csv', list(refs.values()))
+                plot_joint_coupling.render(stage, baselines=refs)
+            else:
+                plot_joint_coupling.render(stage)
             print('Ranks', [heads[s + '_rank'] for s in SOURCES], flush=True)
     finish(store, aid, args.output)
     receipt = args.output / 'eden-artifacts.json'

@@ -35,6 +35,9 @@ def render(folder, baselines=None, output=None):
             handlelength=1.3, handletextpad=.5, fontsize=11)
     low = min(0, min(float(r['low']) for r in rows.values()))
     high = max(0, max(float(r['high']) for r in rows.values()))
+    if show_null:
+        low = min(low, min(r['same_probe_mean'] for r in baselines.values()))
+        high = max(high, max(r['same_probe_mean'] for r in baselines.values()))
     step = .2 if high - low > .7 else .1
     upper = np.ceil((high + .14 * (high - low)) / (step / 2)) * (step / 2)
     for ax, target in zip(axes, COLORS):
@@ -61,12 +64,16 @@ def render(folder, baselines=None, output=None):
             ax.scatter(range(3), [baselines[target, s]['same_probe_mean'] for s in COLORS],
                        marker='D', s=42, facecolor='white', edgecolor=INK, linewidth=1.2,
                        zorder=4, clip_on=False)
-        elif low < 0:
+        if low < 0:
             ax.axhline(0, color=EDGE, lw=.85)
     axes[0].set_ylabel('Within-mouse Spearman ρ', labelpad=7)
     fig.text(.54, .087 if show_null else .101, 'Probe training dataset', ha='center', fontsize=11.5)
     caption = 'Mean and 95% bootstrap CI across held-out mice'
-    fig.text(.54, .026, 'Bars show the mean and 95% bootstrap CI across held-out mice' if show_null else caption,
+    if show_null:
+        caption = 'Bars show the mean and 95% bootstrap CI across held-out mice'
+        if (folder / 'areas.csv').is_file():
+            caption = 'Visual-area neurons · Mean and 95% bootstrap CI across held-out mice'
+    fig.text(.54, .026, caption,
              ha='center', color=EDGE, fontsize=10)
     stem = 'population-coupling-baselines' if show_null else 'population-coupling-transfer'
     for ext in ('png', 'pdf'):

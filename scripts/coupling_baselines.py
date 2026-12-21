@@ -39,6 +39,11 @@ def baselines(folder):
     for name in ('predictions.npz', 'transfer.csv', 'mice.csv'):
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != manifest['files'][name]:
             raise ValueError(f'Saved results changed in {name}')
+    return baseline_rows(folder, manifest['id'])
+
+
+def baseline_rows(folder, analysis_id):
+    """Compute references in the same cohort used for the saved predictions."""
     with np.load(folder / 'predictions.npz') as f:
         z = dict(f)
     if set(z['split']) != {'eval'} or len(set(z['unit_uid'])) != len(z['target']):
@@ -68,7 +73,7 @@ def baselines(folder):
             rows[dataset, source] = dict(target=dataset, source=source, mice=len(animals),
                 neurons=int(sel.sum()), rho=score, random_mean=0., random_sd=sd,
                 same_probe_mean=block_mean[:, j].mean(), same_probe_sd=within_sd[j],
-                within_dataset_rho=reference, ratio_to_within=score / reference, parent=manifest['id'])
+                within_dataset_rho=reference, ratio_to_within=score / reference, parent=analysis_id)
     return rows
 
 
