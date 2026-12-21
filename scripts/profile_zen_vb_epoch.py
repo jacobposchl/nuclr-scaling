@@ -183,6 +183,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rotary", choices=["reference", "check", "triton"], default="reference")
     parser.add_argument("--python-include", type=Path)
+    parser.add_argument("--blocks", choices=["off", "probe"], default="off")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -205,6 +206,10 @@ def main():
     if torch.cuda.device_count() != 1:
         raise RuntimeError("Expected a single visible GPU")
     torch.cuda.set_device(0)
+    if args.blocks == "probe":
+        from scripts.check_zen_blocks import probe
+        probe(out)
+        return
     overrides = [
         f"artifact_root={args.artifact_root.resolve()}", f"data_root={args.data_root.resolve()}",
         f"output_dir={out}", f"unit_encoder.collection_id={args.collection}",
