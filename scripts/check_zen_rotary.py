@@ -63,7 +63,7 @@ def compare_gradients(a, b):
                 worst_tensor_rel_l2=worst, worst_tensor=worst_name)
 
 
-def check(trainer, out):
+def check(trainer, out, blocks=False):
     report = dict(torch=torch.__version__, triton=triton.__version__,
                   gpu=torch.cuda.get_device_name(), batches=[])
 
@@ -73,6 +73,13 @@ def check(trainer, out):
 
     with torch.random.fork_rng(devices=[0]):
         report["synthetic_cases"] = test_rotations()
+        if blocks:
+            from scripts.check_zen_blocks import synthetic
+            from scripts.zen_blocks_triton import block_kernels
+            report["blocks"] = synthetic(True)
+            write()
+            if not report["blocks"]["passed"]:
+                raise ValueError("Block verification failed")
     write()
     torch.cuda.empty_cache()
     trainer.set_model_mode("train")
@@ -94,7 +101,8 @@ def check(trainer, out):
             torch.set_rng_state(before_cpu)
             torch.cuda.set_rng_state(before)
             ctx = fused_rotations(trainer, audit) if fused else nullcontext()
-            with ctx:
+            extra = block_kernels(trainer, audit) if fused and blocks else nullcontext()
+            with ctx, extra:
                 with torch.autocast("cuda", dtype=trainer.precision.dtype):
                     pred = trainer.forward(X, Y)
                     loss = LOSS_DICT[trainer.train_dataset.loss_name](pred, Y["values"])
@@ -114,20 +122,24 @@ def check(trainer, out):
         for result in (repeat, candidate):
             for i, label in ((0, "logits"), (1, "loss"), (3, "CUDA RNG"), (4, "CPU RNG")):
                 exact(label, result[i], ref[i])
-        if counts != dict(forward=48, inverse=16, grad=48, inverse_grad=16):
-            raise RuntimeError(f"Missing rotation comparisons: {counts}")
+        expected = dict(forward=48, inverse=16, grad=48, inverse_grad=16)
+        if blocks:
+            expected.update(norm=20, mean=20, rstd=20, norm_dx=20, norm_dw=20, norm_db=20,
+                            gelu_dropout_dx=8)
+        if counts != expected:
+            raise RuntimeError(f"Missing comparisons: {counts}")
         noise = compare_gradients(ref[2], repeat[2])
         diff = compare_gradients(ref[2], candidate[2])
         report["batches"].append(dict(batch=batch, samples=len(Y["values"]),
             neurons=len(X["decoder_input"]["bins"]), logits_loss_rng_exact=True,
-            exact_rotations=counts, loss=ref[1].item(), control=noise, fused=diff))
+            exact_rotations=dict(counts), loss=ref[1].item(), control=noise, fused=diff))
         write()
         # Local values/gradients above must be exact. The full decoder uses
         # FlashAttention, whose production backward can vary across replays.
         if diff["rel_l2"] > max(1e-6, 2 * noise["rel_l2"]) or diff["rel_l2"] > .01:
             raise RuntimeError(f"Full decoder gradient discrepancy: {diff} vs {noise}")
         del ref, repeat, candidate
-        if batch == 1 and (noise["changed"] or diff["changed"]):
+        if blocks or (batch == 1 and (noise["changed"] or diff["changed"])):
             # Ask PyTorch to take the deterministic backward path in this
             # extra control only. The timed run uses ordinary FlashAttention.
             torch.use_deterministic_algorithms(True)
@@ -138,12 +150,13 @@ def check(trainer, out):
                 exact("deterministic loss", fixed_ref[1], fixed_candidate[1])
                 fixed = compare_gradients(fixed_ref[2], fixed_candidate[2])
                 report["deterministic"] = fixed
+                report["batches"][-1]["deterministic"] = fixed
                 write()
                 if fixed["changed"]:
                     raise ValueError(f"Deterministic gradient mismatch: {fixed}")
                 del fixed_ref, fixed_candidate
             except RuntimeError as exc:
-                if "determin" not in str(exc).lower():
+                if blocks or "determin" not in str(exc).lower():
                     raise
                 report["determinism_unavailable"] = str(exc)
             finally:

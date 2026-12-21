@@ -18,7 +18,7 @@ from src.nn import rotary_attention
 
 
 @triton.jit(do_not_specialize=["n"])
-def _rotate(X, Table, Out, n, stride, INVERSE: tl.constexpr, TRANSPOSE: tl.constexpr,
+def _rotate(X, Table, Out, n, stride, out_stride, INVERSE: tl.constexpr, TRANSPOSE: tl.constexpr,
             BLOCK: tl.constexpr):
     token = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     col = tl.arange(0, 256)
@@ -38,10 +38,10 @@ def _rotate(X, Table, Out, n, stride, INVERSE: tl.constexpr, TRANSPOSE: tl.const
     a = (x.to(tl.float32) * cos.to(tl.float32)).to(tl.bfloat16)
     b = (half.to(tl.float32) * sin.to(tl.float32)).to(tl.bfloat16)
     y = (a.to(tl.float32) + b.to(tl.float32)).to(tl.bfloat16)
-    tl.store(Out + token[:, None] * 256 + col[None, :], y, mask)
+    tl.store(Out + token[:, None] * out_stride + col[None, :], y, mask)
 
 
-def apply_rotation(x, table, inverse, transpose):
+def apply_rotation(x, table, inverse, transpose, out=None):
     n = x.shape[0]
     if (not x.is_cuda or table.device != x.device or x.dtype != torch.bfloat16
             or x.shape != (n, 4, 64) or table.dtype not in (torch.float32, torch.float64)
@@ -54,11 +54,15 @@ def apply_rotation(x, table, inverse, transpose):
         table = table.to(torch.bfloat16)
     if x.stride()[1:] != (64, 1):
         x = x.contiguous()
-    out = torch.empty_like(x, memory_format=torch.contiguous_format)
+    if out is None:
+        out = torch.empty_like(x, memory_format=torch.contiguous_format)
+    elif (out.shape != x.shape or out.dtype != x.dtype or out.device != x.device
+          or out.stride()[1:] != (64, 1) or out.stride(0) < 256):
+        raise ValueError("Invalid packed gradient buffer")
     if n:
         block = 4
         _rotate[(triton.cdiv(n, block),)](
-            x, table, out, n, x.stride(0), inverse, transpose, block,
+            x, table, out, n, x.stride(0), out.stride(0), inverse, transpose, block,
             num_warps=4, enable_fp_fusion=False)
     return out
 

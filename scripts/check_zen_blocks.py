@@ -5,7 +5,9 @@ from time import perf_counter
 import torch
 import triton
 
-from scripts.zen_blocks_triton import norm_forward, norm_backward, activation_backward, derivative_table, _norm_dx
+from scripts.zen_blocks_triton import (
+    norm_forward, norm_backward, activation_backward, derivative_table, _Packed,
+)
 
 
 def mismatch(a, b):
@@ -48,13 +50,6 @@ def synthetic(time_ops=False):
         for k, u, v in zip(("dx", "dw", "db"), norm_backward(x, w, g, m, r), bwd()):
             compare(f"{k}{n}", u, v)
         if n > 200000:
-            if time_ops:
-                dx = bwd()[0]
-                for v in (5, 4, 6, 9, 8, 10, 13, 12, 14):
-                    trial = torch.empty_like(dx)
-                    _norm_dx[(triton.cdiv(n, 4),)](x, w, g, m, r, trial, n, 4, v, num_warps=4,
-                                                   enable_fp_fusion=False)
-                    print("dx", v, mismatch(trial, dx), flush=True)
             bench("native_fwd", fwd)
             bench("triton_fwd", lambda: norm_forward(x, w, b, 1.e-5))
             bench("native_bwd_incl_input_cast", bwd)
@@ -69,6 +64,13 @@ def synthetic(time_ops=False):
     compare("activation", activation_backward(x, mask, g, .1, table), activation())
     bench("native_activation", activation)
     bench("triton_activation", lambda: activation_backward(x, mask, g, .1, table))
+    for k in (2, 3):
+        packed = torch.randn(257, k * 256, device="cuda", dtype=x.dtype, requires_grad=True)
+        rot = torch.randn(257, 128, device="cuda")
+        def audit(name, a, b):
+            torch.testing.assert_close(a, b, rtol=0, atol=0)
+        out = _Packed.apply(packed, rot, audit)
+        torch.autograd.grad(out, packed, [torch.randn_like(y) for y in out])
     report["passed"] = all(v["changed"] == 0 for v in report.values() if isinstance(v, dict))
     return report
 

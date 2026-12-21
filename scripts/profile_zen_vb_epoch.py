@@ -183,8 +183,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rotary", choices=["reference", "check", "triton"], default="reference")
     parser.add_argument("--python-include", type=Path)
-    parser.add_argument("--blocks", choices=["off", "probe"], default="off")
+    parser.add_argument("--blocks", choices=["off", "probe", "fused"], default="off")
     args = parser.parse_args()
+    if args.blocks != "off" and args.rotary == "reference":
+        parser.error("Block benchmarks require --rotary check or triton")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     os.environ.update(WANDB_MODE="disabled", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
@@ -230,17 +232,25 @@ def main():
         print(f"Trainer setup {perf_counter() - start:.3f} s", flush=True)
         if args.rotary == "check":
             from scripts.check_zen_rotary import check
-            check(trainer, out)
+            check(trainer, out, blocks=args.blocks == "fused")
         elif args.rotary == "triton":
             from scripts.zen_rotary_triton import fused_rotations
             from scripts.check_zen_rotary import test_rotations
             start = perf_counter()
             with torch.random.fork_rng(devices=[0]):
                 cases = test_rotations()
+                if args.blocks == "fused":
+                    from scripts.check_zen_blocks import synthetic
+                    from scripts.zen_blocks_triton import block_kernels
+                    if not synthetic()["passed"]:
+                        raise ValueError("Block verification failed")
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
             print(f"Compiled and checked {cases} cases in {perf_counter() - start:.3f} s", flush=True)
-            with fused_rotations(trainer):
+            with ExitStack() as stack:
+                stack.enter_context(fused_rotations(trainer))
+                if args.blocks == "fused":
+                    stack.enter_context(block_kernels(trainer))
                 measure(trainer, out)
         else:
             measure(trainer, out)
