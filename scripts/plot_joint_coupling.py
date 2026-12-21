@@ -27,7 +27,7 @@ def render(folder):
     low = min(0, min(float(r['low']) for r in rows.values()))
     high = max(0, max(float(r['high']) for r in rows.values()))
     step = .2 if high - low > .7 else .1
-    upper = np.ceil((high + .105 * (high - low)) / step) * step
+    upper = np.ceil((high + .14 * (high - low)) / (step / 2)) * (step / 2)
     for ax, target in zip(axes, COLORS):
         bars = [rows[target, source] for source in COLORS]
         y, lo, hi = [np.array([float(r[k]) for r in bars]) for k in ('rho', 'low', 'high')]
@@ -38,7 +38,8 @@ def render(folder):
                     capsize=4, capthick=1.1, elinewidth=1.1)
         for i, value in enumerate(y):
             ax.annotate(f'{value:.3f}', (i, hi[i]), xytext=(0, 4), textcoords='offset points',
-                        ha='center', va='bottom', fontsize=10)
+                        ha='center', va='bottom', fontsize=10,
+                        bbox=dict(facecolor='white', edgecolor='none', pad=.6))
         ax.set_title(f"Held-out {target} ({bars[0]['mice']} mice)", pad=10, fontsize=12)
         ax.set_xticks(range(3), list(COLORS))
         ax.set_xlim(-.59, 2.59)
