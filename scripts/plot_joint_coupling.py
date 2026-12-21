@@ -40,6 +40,8 @@ def render(folder, baselines=None, output=None):
         high = max(high, max(r['same_probe_mean'] for r in baselines.values()))
     step = .2 if high - low > .7 else .1
     upper = np.ceil((high + .14 * (high - low)) / (step / 2)) * (step / 2)
+    if upper > 1 and high < .90:
+        upper = 1.
     for ax, target in zip(axes, COLORS):
         bars = [rows[target, source] for source in COLORS]
         y, lo, hi = [np.array([float(r[k]) for r in bars]) for k in ('rho', 'low', 'high')]
@@ -61,7 +63,10 @@ def render(folder, baselines=None, output=None):
         if show_null:
             # Keep diamonds near zero fully visible over the axis.
             ax.tick_params(axis='x', pad=6)
-            ax.scatter(range(3), [baselines[target, s]['same_probe_mean'] for s in COLORS],
+            shuffled = np.array([baselines[target, s]['same_probe_mean'] for s in COLORS])
+            # Shift the diamond sideways within its bar if it would hide a CI cap.
+            x = np.arange(3) + .22 * (shuffled + .04 * np.ptp(ax.get_ylim()) > lo)
+            ax.scatter(x, shuffled,
                        marker='D', s=42, facecolor='white', edgecolor=INK, linewidth=1.2,
                        zorder=4, clip_on=False)
         if low < 0:
