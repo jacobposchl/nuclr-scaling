@@ -9,6 +9,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import sys
 
 from src.nuclr_runtime import configure_nuclr_allocator
 
@@ -163,10 +165,24 @@ def compare(t, args, report, save):
         raise RuntimeError("Some requested candidates did not pass")
 
 
+def compiler_headers(path):
+    """Use existing CPython headers only for compiler subprocesses of this job."""
+    if path is None:
+        return
+    if not (path / "Python.h").is_file():
+        raise FileNotFoundError(path / "Python.h")
+    header = (path / "patchlevel.h").read_text()
+    for key, n in zip(("MAJOR", "MINOR"), sys.version_info[:2]):
+        if not re.search(rf"^#define\s+PY_{key}_VERSION\s+{n}\b", header, re.M):
+            raise ValueError("CPython header version mismatch")
+    os.environ["CPATH"] = os.pathsep.join(filter(None, (str(path), os.getenv("CPATH"))))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--data-root", default="/home/jposchl/data/processed")
+    parser.add_argument("--python-include", type=Path)
     parser.add_argument("--micro", type=int, default=4, choices=(3, 4, 6, 7))
     parser.add_argument("--workers", type=int, default=4, choices=range(1, 7))
     parser.add_argument("--steps", type=int, default=4, choices=range(2, 9))
@@ -174,6 +190,7 @@ def main():
     parser.add_argument("--modes", nargs="+", default=["stock", "recompute", "save_p"])
     parser.add_argument("--profile", nargs="*", default=["stock", "recompute"])
     args = parser.parse_args()
+    compiler_headers(args.python_include)
     free = check_free_storage(args.output, 2)
     idle = require_idle_gpu(os.getenv("CUDA_VISIBLE_DEVICES", "0"))
     torch.set_num_threads(1)
