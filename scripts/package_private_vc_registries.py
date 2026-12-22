@@ -51,7 +51,7 @@ def main():
             session = item["session_id"]
             expected = private if session == sid else shared / (session + ".h5")
             assert Path(item["path"]) == expected and reg.path(ds, session) == expected
-            assert item["stimulus_sidecar_sha256"]
+            assert item["stimulus_epochs_sidecar_sha256"]
         desc = reg.describe(ds, sid)
         assert len(desc["rows"]) == 634
         grid = list(windows(desc["intervals"], 20., 10., cover_end=True))
