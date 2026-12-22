@@ -135,8 +135,8 @@ def fit_grid(blocks, mice, stage, workers, control=None):
 
 def score_grid(blocks, mice, stage, pool, merge):
     n = len(blocks)//2
-    if len(blocks) != 2*n or n not in (3, 5):
-        raise ValueError("Expected three or five blocks per dataset")
+    if len(blocks) != 2*n or n not in (3, 4, 5):
+        raise ValueError("Expected three, four or five blocks per dataset")
     tasks = []
     for ix, x in enumerate(blocks):
         lengths = np.linalg.norm(x, axis=1)
