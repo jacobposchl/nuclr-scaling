@@ -9,6 +9,7 @@ import json
 import math
 import os
 import statistics
+from itertools import islice
 from time import perf_counter
 from unittest.mock import patch
 
@@ -194,6 +195,10 @@ def measure_loaders(trainer, out, mode):
                 iterator = batches(loader, prefix, *a, **kw)
                 if prefix.lower() == "train":
                     active["train"] = iterator
+                    # tqdm can close its delegated iterable when the trainer
+                    # reaches its exact islice limit. Keep our generator live
+                    # until train_epoch returns and the phase has been recorded.
+                    return islice(iterator, COUNTS["train"])
                 return iterator
 
         return get_pbar(Timed(), prefix, *a, **kw)
