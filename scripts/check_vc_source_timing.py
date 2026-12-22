@@ -1,5 +1,6 @@
 """Read Allen's original NWB and verify a processed VC session's event chronology in memory."""
 import argparse
+import csv
 import hashlib
 from pathlib import Path
 
@@ -164,7 +165,22 @@ def main():
                     local_spike_fields=list(f["spikes"]),local_index_digest=digest(index),local_unit_counts_match=True)
         print("Local checks",report,flush=True)
         del t
-    trains=load_source(url,sid,units,channels,report)
+    # Local triplets encode probe-relative channel numbers. The NWB uses
+    # globally unique electrode IDs, joined through the Allen unit inventory.
+    meta=path.parent/"allen_vc_2019.csv"
+    with meta.open(newline="") as f:
+        records=[r for r in csv.DictReader(f) if r["session_id"]==sid]
+    inventory={int(r["unit_id"]):r for r in records}
+    if len(inventory)!=len(records):
+        raise ValueError("Duplicate Allen inventory rows")
+    peaks=[]
+    for probe,number,unit in ids:
+        row=inventory[unit]
+        if (int(row["probe_id"]),int(row["probe_channel_number"]))!=(probe,number):
+            raise ValueError(f"Probe or channel number mismatch for {unit}")
+        peaks.append(int(row["peak_channel_id"]))
+    report.update(inventory_sha256=file_digest(meta),matched_probe_channels=len(peaks))
+    trains=load_source(url,sid,units,peaks,report)
     compare(trains,u,counts,limits,index,grid,blocks,report)
     if file_digest(path)!=args.local_sha256:
         raise ValueError("Local recording changed during verification")
