@@ -205,11 +205,27 @@ class _DropGelu(torch.autograd.Function):
     def forward(ctx, x, p, table, audit):
         if not x.is_contiguous() or x.dtype != torch.bfloat16 or not x.is_cuda:
             raise ValueError("Expected BF16 FFN preactivation")
-        dropped, mask = torch.ops.aten.native_dropout(x, p, True)
-        ctx.save_for_backward(dropped, mask, table)
+        ctx.fused = isinstance(table, tuple)
+        if ctx.fused:
+            from scripts.zen_attention_triton import drop_gelu
+            if audit is not None:
+                state = torch.cuda.get_rng_state()
+            y, mask = drop_gelu(x, table[0], 512)
+            ctx.save_for_backward(x, mask, table[1])
+            if audit is not None:
+                after = torch.cuda.get_rng_state()
+                torch.cuda.set_rng_state(state)
+                ref, keep = torch.ops.aten.native_dropout(x, p, True)
+                audit("dropout_mask", mask, keep)
+                audit("dropout_rng", after, torch.cuda.get_rng_state())
+                audit("dropout_gelu", y, torch.nn.functional.gelu(ref))
+        else:
+            dropped, mask = torch.ops.aten.native_dropout(x, p, True)
+            ctx.save_for_backward(dropped, mask, table)
+            y = torch.nn.functional.gelu(dropped)
         ctx.p = p
         ctx.audit = audit
-        return torch.nn.functional.gelu(dropped)
+        return y
 
     @staticmethod
     @once_differentiable
@@ -217,6 +233,8 @@ class _DropGelu(torch.autograd.Function):
         x, mask, table = ctx.saved_tensors
         dx = activation_backward(x, mask, grad, ctx.p, table)
         if ctx.audit is not None:
+            if ctx.fused:
+                x = (x.float() * mask * (1. / (1. - ctx.p))).bfloat16()
             ref = torch.ops.aten.native_dropout_backward(
                 torch.ops.aten.gelu_backward(grad, x), mask, 1. / (1. - ctx.p))
             ctx.audit("gelu_dropout_dx", dx, ref)
@@ -264,11 +282,18 @@ def _self_forward(layer, audit, x, rotary, seqlen):
     return layer.to_out(y.view(len(x), 256))
 
 
-def _cross_forward(layer, audit, x_q, x_ctx, rotary_q, rotary_ctx, seqlen_q, seqlen_ctx):
+def _cross_forward(layer, fast, audit, x_q, x_ctx, rotary_q, rotary_ctx, seqlen_q, seqlen_ctx):
     q = layer.to_q(layer.norm(x_q)).view(len(x_q), 4, 64)
     q = layer.rotate(q, rotary_q, 1)
-    k, v = _Packed.apply(layer.to_kv(layer.norm_context(x_ctx)), rotary_ctx, audit)
-    y = rotary_attention._attn_varlen(q, k, v, seqlen_q, seqlen_ctx)
+    kv = layer.to_kv(layer.norm_context(x_ctx))
+    if fast and torch.is_grad_enabled():
+        from scripts.zen_attention_triton import RewardCross
+        cq, mq = rotary_attention._seqlen_to_cuseq(seqlen_q)
+        ck, mk = rotary_attention._seqlen_to_cuseq(seqlen_ctx)
+        y = RewardCross.apply(q, kv, rotary_ctx, cq, ck, mq, mk, audit)
+    else:
+        k, v = _Packed.apply(kv, rotary_ctx, audit)
+        y = rotary_attention._attn_varlen(q, k, v, seqlen_q, seqlen_ctx)
     y = layer.rotate(y, _Inverse(rotary_q), 1)
     return layer.to_out(y.view(len(x_q), 256))
 
@@ -288,9 +313,13 @@ def _mlp(net, table, audit, x):
 
 
 @contextmanager
-def block_kernels(trainer, audit=None):
+def block_kernels(trainer, audit=None, fast=False):
     """Opt in only inside fused_rotations. Leave small query operations alone."""
-    table = derivative_table()
+    if fast:
+        from scripts.zen_attention_triton import activation_tables
+        table = activation_tables()
+    else:
+        table = derivative_table()
     with ExitStack() as stack:
         def use(layer, forward, *args):
             stack.enter_context(patch.object(layer, "forward", partial(forward, layer, *args, audit)))
@@ -302,5 +331,5 @@ def block_kernels(trainer, audit=None):
                 use(attn, _self_forward)
             for cross, _, _ in model.query_cattns:
                 use(cross.norm_context, _norm)
-                use(cross, _cross_forward)
+                use(cross, _cross_forward, fast)
         yield

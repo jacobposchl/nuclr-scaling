@@ -63,7 +63,7 @@ def compare_gradients(a, b):
                 worst_tensor_rel_l2=worst, worst_tensor=worst_name)
 
 
-def check(trainer, out, blocks=False):
+def check(trainer, out, blocks=False, fast=False):
     report = dict(torch=torch.__version__, triton=triton.__version__,
                   gpu=torch.cuda.get_device_name(), batches=[])
 
@@ -80,6 +80,9 @@ def check(trainer, out, blocks=False):
             write()
             if not report["blocks"]["passed"]:
                 raise ValueError("Block verification failed")
+            if fast:
+                from scripts.check_zen_attention import warmup
+                report["fast_reward"] = warmup()
     write()
     torch.cuda.empty_cache()
     trainer.set_model_mode("train")
@@ -101,7 +104,7 @@ def check(trainer, out, blocks=False):
             torch.set_rng_state(before_cpu)
             torch.cuda.set_rng_state(before)
             ctx = fused_rotations(trainer, audit) if fused else nullcontext()
-            extra = block_kernels(trainer, audit) if fused and blocks else nullcontext()
+            extra = block_kernels(trainer, audit, fast=fast) if fused and blocks else nullcontext()
             with ctx, extra:
                 with torch.autocast("cuda", dtype=trainer.precision.dtype):
                     pred = trainer.forward(X, Y)
@@ -126,6 +129,9 @@ def check(trainer, out, blocks=False):
         if blocks:
             expected.update(norm=20, mean=20, rstd=20, norm_dx=20, norm_dw=20, norm_db=20,
                             gelu_dropout_dx=8)
+        if fast:
+            expected.update(dropout_mask=8, dropout_rng=8, dropout_gelu=8, cross_dq=4,
+                            raw_dq=4, raw_dk=4, raw_dv=4)
         if counts != expected:
             raise RuntimeError(f"Missing comparisons: {counts}")
         noise = compare_gradients(ref[2], repeat[2])
@@ -148,6 +154,8 @@ def check(trainer, out, blocks=False):
                 fixed_candidate = replay(True)
                 exact("deterministic logits", fixed_ref[0], fixed_candidate[0])
                 exact("deterministic loss", fixed_ref[1], fixed_candidate[1])
+                exact("deterministic CUDA RNG", fixed_ref[3], fixed_candidate[3])
+                exact("deterministic CPU RNG", fixed_ref[4], fixed_candidate[4])
                 fixed = compare_gradients(fixed_ref[2], fixed_candidate[2])
                 report["deterministic"] = fixed
                 report["batches"][-1]["deterministic"] = fixed

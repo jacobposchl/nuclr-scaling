@@ -185,7 +185,11 @@ def main():
     parser.add_argument("--python-include", type=Path)
     parser.add_argument("--blocks", choices=["off", "probe", "fused"], default="off")
     parser.add_argument("--attention-probe", action="store_true")
+    parser.add_argument("--fast-reward", action="store_true",
+                        help="Fused dropout/GELU and single-query attention backward")
     args = parser.parse_args()
+    if args.fast_reward and args.blocks != "fused":
+        parser.error("--fast-reward requires --blocks fused")
     if args.blocks != "off" and args.rotary == "reference":
         parser.error("Block benchmarks require --rotary check or triton")
     out = args.output.resolve()
@@ -237,7 +241,7 @@ def main():
         print(f"Trainer setup {perf_counter() - start:.3f} s", flush=True)
         if args.rotary == "check":
             from scripts.check_zen_rotary import check
-            check(trainer, out, blocks=args.blocks == "fused")
+            check(trainer, out, blocks=args.blocks == "fused", fast=args.fast_reward)
         elif args.rotary == "triton":
             from scripts.zen_rotary_triton import fused_rotations
             from scripts.check_zen_rotary import test_rotations
@@ -249,13 +253,16 @@ def main():
                     from scripts.zen_blocks_triton import block_kernels
                     if not synthetic()["passed"]:
                         raise ValueError("Block verification failed")
+                    if args.fast_reward:
+                        from scripts.check_zen_attention import warmup
+                        warmup()
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
             print(f"Compiled and checked {cases} cases in {perf_counter() - start:.3f} s", flush=True)
             with ExitStack() as stack:
                 stack.enter_context(fused_rotations(trainer))
                 if args.blocks == "fused":
-                    stack.enter_context(block_kernels(trainer))
+                    stack.enter_context(block_kernels(trainer, fast=args.fast_reward))
                 measure(trainer, out)
         else:
             measure(trainer, out)

@@ -310,3 +310,43 @@ def cross_backward(q, k, v, out, g, lse, cq, ck, mq, mk, table=None, warps=4):
                                b, 128, table is not None, num_warps=warps, enable_fp_fusion=False)
     _cross_reduce[(b * 4,)](partial, ck, dq, tiles, num_warps=1)
     return (dq, dk, dv) if table is None else (dq, dk)
+
+
+class RewardCross(torch.autograd.Function):
+    """Apply K/V rotary, native attention forward and fused cross backward."""
+
+    @staticmethod
+    def forward(ctx, q, kv, table, cq, ck, mq, mk, audit):
+        from torch.nn.attention.varlen import AuxRequest
+        from torch_brain.nn import RotaryTimeEmbedding
+        from scripts.zen_rotary_triton import apply_rotation
+        from src.nn import rotary_attention
+
+        if (mq != 1 or q.shape != (len(cq) - 1, 4, 64) or len(cq) != len(ck)
+                or kv.shape != (len(table), 512) or not kv.is_contiguous()
+                or table.dtype != torch.float32 or not table.is_contiguous()
+                or q.dtype != torch.bfloat16 or not q.is_contiguous()):
+            raise ValueError("Unexpected VB reward attention inputs")
+        parts = kv.view(-1, 2, 4, 64).unbind(1)
+        k, v = (apply_rotation(x, table, False, False) for x in parts)
+        if audit is not None:
+            for x, val in zip(parts, (k, v)):
+                audit("forward", val, RotaryTimeEmbedding.rotate(x, table, 1))
+        out, lse = rotary_attention.varlen_attn(q, k, v, cq, ck, mq, mk, return_aux=AuxRequest(lse=True))
+        if not (out.is_contiguous() and lse.is_contiguous() and lse.shape == (4, len(q))):
+            raise ValueError("Unexpected FlashAttention output layout")
+        ctx.save_for_backward(q, k, v, out, lse, table, cq, ck)
+        ctx.mk = mk
+        ctx.audit = audit
+        return out
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad):
+        q, k, v, out, lse, table, cq, ck = ctx.saved_tensors
+        args = (q, k, v, out, grad, lse, cq, ck, 1, ctx.mk)
+        dq, dkv = cross_backward(*args, table=table)
+        if ctx.audit is not None:
+            from scripts.check_zen_attention import check_cross
+            check_cross(args, table, dq, dkv, ctx.audit)
+        return dq, dkv, None, None, None, None, None, None

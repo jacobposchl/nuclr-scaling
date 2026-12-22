@@ -122,3 +122,55 @@ def probe(out):
         finally:
             torch.use_deterministic_algorithms(False)
     print("Probe complete", flush=True)
+
+
+def check_cross(args, table, dq, dkv, audit):
+    from torch_brain.nn import RotaryTimeEmbedding
+
+    # The specialized kernel always reduces dQ in ascending tile order.
+    # Compare to native deterministic attention for this same upstream grad.
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    try:
+        torch.use_deterministic_algorithms(True)
+        ref_q, ref_k, ref_v = native(*args)
+    finally:
+        torch.use_deterministic_algorithms(deterministic)
+    audit("cross_dq", dq, ref_q)
+    for got, g in zip(dkv.view(-1, 2, 4, 64).unbind(1), (ref_k, ref_v)):
+        with torch.enable_grad():
+            x = torch.zeros_like(g, requires_grad=True)
+            y = RotaryTimeEmbedding.rotate(x, table, 1)
+            ref, = torch.autograd.grad(y, x, g)
+        audit("grad", got, ref)
+    # Also check the raw K and V gradients before rotation.
+    raw = cross_backward(*args)
+    for label, value, ref in zip(("raw_dq", "raw_dk", "raw_dv"), raw, (ref_q, ref_k, ref_v)):
+        audit(label, value, ref)
+
+
+def warmup():
+    from scripts.zen_blocks_triton import activation_backward
+    tables = activation_tables()
+    for rows in (5, 211456):
+        x = torch.randn(rows, 1024, dtype=torch.bfloat16, device="cuda")
+        g = torch.randn_like(x)
+        state = torch.cuda.get_rng_state()
+        dropped, mask = torch.ops.aten.native_dropout(x, .1, True)
+        after = torch.cuda.get_rng_state()
+        y = torch.nn.functional.gelu(dropped)
+        dx = torch.ops.aten.native_dropout_backward(torch.ops.aten.gelu_backward(g, dropped), mask, 1./.9)
+        torch.cuda.set_rng_state(state)
+        actual, kept = drop_gelu(x, tables[0], 512)
+        grad = activation_backward(x, kept, g, .1, tables[1])
+        diffs = errors([actual, kept, grad, torch.cuda.get_rng_state()], [y, mask, dx, after])
+        if any(diffs):
+            raise ValueError(f"Dropout/GELU mismatch: {diffs}")
+        del x, g, y, mask, dropped, dx, actual, kept, grad
+    args = sample(True)
+    rot = torch.randn(len(args[1]), 128, device="cuda")
+    dq, dkv = cross_backward(*args, table=rot)
+    def audit(name, got, expected):
+        if not torch.equal(got, expected):
+            raise ValueError(f"{name} mismatch: {errors([got], [expected])}")
+    check_cross(args, rot, dq, dkv, audit)
+    return True
