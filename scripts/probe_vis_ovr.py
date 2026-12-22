@@ -178,7 +178,6 @@ def samples(train, scale, seeds=SEEDS):
 
 def run_sweep(data, features, stage, scale):
     """Fixed-C fits only. Test labels are used exclusively for evaluation."""
-    from concurrent.futures import ThreadPoolExecutor
     from sklearn.preprocessing import StandardScaler
     from scripts.decode_scaling_logistic import table
     from scripts.tune_original_macro import fit
@@ -230,12 +229,12 @@ def run_sweep(data, features, stage, scale):
         return rows, {source + '_to_' + d: np.stack(z) for d, z in scores.items() if z}
 
     rows = []
-    with ThreadPoolExecutor(max_workers=4 if scale else 1) as pool:
-        for i, (results, predictions) in enumerate(pool.map(evaluate, samples(train, scale))):
-            rows.extend(results)
-            saved.update(predictions)
-            if (i+1) % 5 == 0:
-                print('Completed training subsets', i+1, flush=True)
+    for i, task in enumerate(samples(train, scale), start=1):
+        results, predictions = evaluate(task)
+        rows.extend(results)
+        saved.update(predictions)
+        if i % 5 == 0:
+            print('Completed training subsets', i, flush=True)
     table(stage / 'scores.csv', rows)
     np.savez_compressed(stage / 'predictions.npz', **saved)
 
@@ -371,7 +370,7 @@ def main():
         title = 'Joint VIS source training size' if args.scale else 'Joint VIS fixed C sweep'
         recipe.update(operation='joint_vis_scale_v1' if args.scale else 'joint_vis_fixed_c_v1',
                       sources=list(TUNE_PLAN), targets=['VC', 'VB'], comparisons=TUNE_PLAN,
-                      grid=SCALE_CS if args.scale else FIXED_CS, classifier=OPTIONS,
+                      grid=SCALE_CS if args.scale else FIXED_CS, classifier=OPTIONS, threads_per_fit=4,
                       selection='None. Class argmax with fitted intercept, no offsets.')
         if args.scale:
             recipe.update(seeds=SEEDS, percentages=PERCENT, ibl_only_percentages=PERCENT[1:],
@@ -412,7 +411,8 @@ def main():
                     if matched_index(source, chosen['collection_id'], d) != reference:
                         raise ValueError(f'Unmatched units, splits or windows for {d}')
                 features[d] = read_means(source, chosen, d)[c['indices']].astype(float)
-            with threadpool_limits(limits=1 if args.scale else 4):
+            # Keep BLAS reduction order consistent with the original full-data probes.
+            with threadpool_limits(limits=4):
                 if args.fixed_sweep or args.scale:
                     run_sweep(data, features, stage, args.scale)
                 elif args.tune_allen:
