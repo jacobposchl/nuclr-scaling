@@ -16,6 +16,9 @@
     },
     "allen_visual_coding": {
       "directory": "allen_visual_coding_neuropixels_2019",
+      "session_paths": {
+        "816200189": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/.working/cache/allen_vc_repairs/816200189.h5"
+      },
       "release": "visual_coding_2019_shared_all_regions",
       "domain": "domain",
       "region_key": "area_name",
@@ -357,7 +360,7 @@
           "743475441"
         ]
       },
-      "stimulus_epochs_cache": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/results/cache/allen_vc_stimulus_epochs"
+      "stimulus_epochs_cache": "/vast/projects/dyer1/lab/user/jacob/nuclr-scaling/artifacts/.working/cache/allen_vc_stimulus_epochs"
     },
     "ibl_brain_wide_bench_2026": {
       "release": "ibl_benchmark_v0.1.0_selected_units",

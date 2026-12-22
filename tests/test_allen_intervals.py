@@ -37,6 +37,32 @@ class OptotaggingIntervalsTests(unittest.TestCase):
         self.registry = AllenRegistry(registry_path)
         self.spec = self.registry.spec("test")
 
+    def test_registered_replacement_is_used_for_reads_and_provenance(self):
+        replacement = self.path.parent / "private" / self.path.name
+        replacement.parent.mkdir()
+        replacement.write_bytes(self.path.read_bytes())
+        with h5py.File(replacement, "r+") as f:
+            del f["spikes/timestamps"]
+            f["spikes/timestamps"] = [3., 8.]
+            f["spikes/unit_index"] = [0, 0]
+        self.spec["session_paths"] = {"1": str(replacement)}
+        self.assertEqual(self.registry.sessions("test"), ["1"])
+        self.assertEqual(self.registry.path("test", 1), replacement)
+        self.assertEqual(self.registry.path("test", 2), self.path.parent / "2.h5")
+        self.assertEqual(self.registry.describe("test", "1")["num_spikes"], 2)
+        window = self.registry.window("test", "1", 0., 20.)
+        np.testing.assert_array_equal(window.spikes.timestamps, [3., 8.])
+        record = self.registry.fingerprint("test", ["1"])["files"][0]
+        self.assertEqual(record["path"], str(replacement.resolve()))
+        replacement.unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "Missing registered replacement"):
+            self.registry.path("test", "1")
+
+    def test_replacement_cannot_redirect_to_another_session(self):
+        self.spec["session_paths"] = {"1": str(self.path.parent / "2.h5")}
+        with self.assertRaisesRegex(ValueError, "Invalid replacement"):
+            self.registry.path("test", "1")
+
     def test_excludes_whole_blocks_and_preserves_recording_gaps(self):
         desc = self.registry.describe("test", "1")
         self.assertEqual(desc["intervals"], [(0., 20.), (40., 60.), (80., 90.), (100., 120.)])

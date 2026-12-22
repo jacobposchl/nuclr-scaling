@@ -87,6 +87,14 @@ absent labels and `wt` become unknown. It is not a comprehensive cell taxonomy.
 The source files remain read-only. The adapter reads only the requested spike
 window using binary search of sorted timestamps; it does not load whole recordings.
 
+The three Betty VC registries use `session_paths` to select the repaired
+`816200189.h5` in Jacob's private cache. The other 57 VC sessions use the
+shared directory. Use `AllenRegistry.path()` for individual files so reads
+and fingerprints agree. Missing replacements raise an error. The expected
+SHA-256 of the repaired Betty file is
+`ee5c2cd6d3fed168c624a14a0238b269a7ada1f1f38afafd6b920d043628ad09`.
+Previous registry snapshots and previously extracted vectors are unchanged.
+
 For task-specific pooling, use a separate registry passed with `--registry`.
 Behavior passive replay uses `"domain": "intervals/blocks/passive"`. Coding
 natural scenes uses `"domain": "domain"` with `"stimulus_types": ["natural_scenes"]`;

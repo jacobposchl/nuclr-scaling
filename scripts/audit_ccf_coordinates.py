@@ -11,6 +11,7 @@ import numpy as np
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.artifacts.lifecycle import resolve_path
+from src.datasets.allen_sessions import AllenRegistry
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +39,7 @@ def main():
                         default=ROOT / "artifacts/.working/analysis/ccf-coordinate-audit-20261130")
     args = parser.parse_args()
     registry_path = ROOT / "configs/registries/parcc_allen_full_non_opto_ibl.json"
-    registry = json.loads(registry_path.read_text())
+    registry = AllenRegistry(registry_path)
     vc_path = ROOT / "artifacts/.working/cache/allen_vc_cell_types/allen_vc_2019.csv"
     vc_digest = hashlib.sha256(vc_path.read_bytes()).hexdigest()
     assert vc_digest == json.loads((vc_path.parent / "source.json").read_text())["sha256"]
@@ -50,9 +51,9 @@ def main():
     protocol = json.loads(resolve_path(protocol_path, root=ROOT / "artifacts").read_text())
     split_by_rid = {rid: split for split, ids in protocol["recording_ids"].items() for rid in ids}
     summaries, session_rows, missing_rows = {}, [], []
-    for dataset, spec in registry["datasets"].items():
-        base = Path(registry["root"]) / spec["directory"]
-        files = sorted(p for sub in spec.get("subdirectories", ["."]) for p in (base / sub).glob("*.h5"))
+    for dataset, spec in registry.config["datasets"].items():
+        base = registry.directory(dataset)
+        files = [registry.path(dataset, sid) for sid in registry.sessions(dataset)]
         totals, schemas, missing_regions, qc_counts, split_counts = Counter(), Counter(), Counter(), Counter(), {}
         zero_regions, negative_regions = Counter(), Counter()
         minimum, maximum = np.full(3, np.inf), np.full(3, -np.inf)

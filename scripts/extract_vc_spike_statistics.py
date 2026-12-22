@@ -8,7 +8,7 @@ from pathlib import Path
 import multiprocessing as mp
 import numpy as np
 import h5py
-from src.datasets.allen_sessions import lower_bound
+from src.datasets.allen_sessions import AllenRegistry, lower_bound
 from src.artifacts.store import file_digest, write_json
 from scripts.compare_vc_embedding_similarity import write_csv
 
@@ -55,7 +55,8 @@ def session_task(task):
     shard=project/'artifacts/collections'/COLLECTION/entry['shard']
     rows=json.loads((shard/'units.json').read_text());bounds=json.loads((shard/'windows.json').read_text())
     spans=merged_windows(bounds);duration=sum(b-a for a,b in spans)
-    path=Path('/vast/projects/dyer1/lab/shared/neural_data/allen_visual_coding_neuropixels_2019')/(sid+'.h5')
+    registry=AllenRegistry(Path(__file__).resolve().parents[1]/'configs/registries/parcc_vc_full_non_opto.json')
+    path=registry.path('allen_visual_coding',sid)
     stat=path.stat();n=len(rows);trains=[[] for _ in rows];count_parts=[]
     with h5py.File(path,'r') as f:
         ids=[v.decode() if isinstance(v,bytes) else str(v) for v in f['units/id'][:]]
