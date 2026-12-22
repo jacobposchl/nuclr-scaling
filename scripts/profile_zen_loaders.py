@@ -124,12 +124,12 @@ def measure_loaders(trainer, out, mode):
         (out / "loader.json").write_text(json.dumps(report, indent=2, allow_nan=False))
         (out / "loader_batches.json").write_text(json.dumps(events, allow_nan=False))
 
-    def open_stream(s):
+    def open_stream(s, next_epoch=False):
         t0 = perf_counter()
         stream = iter(loaders[s])
         elapsed = perf_counter() - t0
         workers = [w.pid for w in stream._workers]
-        report["starts"].append(dict(split=s, epoch=trainer.epoch+1, seconds=elapsed,
+        report["starts"].append(dict(split=s, epoch=trainer.epoch+1+int(next_epoch), seconds=elapsed,
                                      workers=workers, base_seed=stream._base_seed))
         return stream, elapsed, t0
 
@@ -140,7 +140,7 @@ def measure_loaders(trainer, out, mode):
             return
         epoch = trainer.epoch + 1
         cached = reuse and s != "train" and epoch > 1
-        prefetch = reuse and s != "train" and epoch == 1
+        prefetch = s in pending
         begin = perf_counter()
         if cached:
             stream, startup, start = iter(cache[s]), 0., begin
@@ -159,10 +159,10 @@ def measure_loaders(trainer, out, mode):
             batch, meta = next(stream)
             received = perf_counter()
             waits.append(received - tick)
-            if prefetch:
+            if prefetch and s != "train":
                 batch = _private(batch)
                 cache[s].append((batch, meta))
-            copies.append(perf_counter() - received if prefetch else 0.)
+            copies.append(perf_counter() - received if prefetch and s != "train" else 0.)
             if i == 1:
                 first = perf_counter() - begin
             finished.append(meta["ready"])
@@ -209,6 +209,18 @@ def measure_loaders(trainer, out, mode):
         result = train_epoch()
         if next(active.pop("train"), None) is not None:
             raise ValueError("Extra training batch")
+        if reuse and trainer.epoch + 1 < trainer.cfg.stop_after_epochs:
+            # The exact epoch is known, and evaluation has no stochastic
+            # training transforms. Reset the persistent pool once here and
+            # consume that same iterator after evaluation. Count its cost now.
+            t0 = perf_counter()
+            loader = loaders["train"]
+            loader.sampler.set_epoch(trainer.epoch+1)
+            pending["train"] = open_stream("train", next_epoch=True)
+            loader.sampler.set_epoch(trainer.epoch)
+            charged = perf_counter() - t0
+            report["phases"][-1]["next_start"] = charged
+            report["phases"][-1]["exposed"] += charged
         return result
 
     original_save = trainer._save_last_checkpoint
