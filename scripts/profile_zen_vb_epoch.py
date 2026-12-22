@@ -185,11 +185,16 @@ def main():
     parser.add_argument("--python-include", type=Path)
     parser.add_argument("--blocks", choices=["off", "probe", "fused"], default="off")
     parser.add_argument("--attention-probe", action="store_true")
+    parser.add_argument("--loader-study", choices=("baseline", "prefetch"),
+                        help="Time three epochs of the current optimized decoder")
     parser.add_argument("--paired-replay", action="store_true",
                         help="Alternate kernel selections on matched batches without training")
     parser.add_argument("--fast-reward", action="store_true",
                         help="Fused dropout/GELU and single-query attention backward")
     args = parser.parse_args()
+    if args.loader_study and (not args.fast_reward or args.rotary != "triton"
+                              or args.attention_probe or args.paired_replay):
+        parser.error("Loader study needs the optimized reward decoder alone")
     if args.fast_reward and args.blocks != "fused":
         parser.error("--fast-reward requires --blocks fused")
     if args.blocks != "off" and args.rotary == "reference":
@@ -226,7 +231,8 @@ def main():
     overrides = [
         f"artifact_root={args.artifact_root.resolve()}", f"data_root={args.data_root.resolve()}",
         f"output_dir={out}", f"unit_encoder.collection_id={args.collection}",
-        f"ccf.artifact_id={args.ccf}", "stop_after_epochs=1", "disable_pbar=true",
+        f"ccf.artifact_id={args.ccf}", f"stop_after_epochs={3 if args.loader_study else 1}",
+        "disable_pbar=true",
         "ckpt.every_n_epochs=null", "ckpt.publish_best=false",
         "decoder.ccf_wavelengths_um=[32000,16000,8000,4000,2000,1000,500,250,125,62.5,31.25,15.625]",
     ]
@@ -268,7 +274,11 @@ def main():
                 stack.enter_context(fused_rotations(trainer))
                 if args.blocks == "fused":
                     stack.enter_context(block_kernels(trainer, fast=args.fast_reward))
-                measure(trainer, out)
+                if args.loader_study:
+                    from scripts.profile_zen_loaders import measure_loaders
+                    measure_loaders(trainer, out, args.loader_study)
+                else:
+                    measure(trainer, out)
         else:
             measure(trainer, out)
         del trainer
