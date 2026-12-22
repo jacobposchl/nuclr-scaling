@@ -116,6 +116,130 @@ TUNE_PLAN = {'VC': ('VC', 'VB'), 'VB': ('VC', 'VB'), 'IBL': ('VC', 'VB'),
              'VB+IBL': ('VC',), 'VC+IBL': ('VB',)}
 
 
+FIXED_CS = (1e-4, 1e-3, 1e-2, 1e-1, 1.)
+SCALE_CS = (1., .01)
+PERCENT = (10, 25, 50, 75)
+SEEDS = tuple(range(20261221, 20261241))
+
+
+def mouse_draws(labels, groups, seed, percentages=PERCENT):
+    """Nested whole-mouse draws, requiring all six areas in the smallest subset."""
+    mice = np.unique(groups)
+    sizes = [int(np.ceil(len(mice) * p / 100)) for p in percentages]
+    if not sizes or sizes != sorted(set(sizes)) or not 0 < sizes[0] <= sizes[-1] < len(mice):
+        raise ValueError('Invalid mouse fractions')
+    rng = np.random.default_rng(seed)
+    for attempt in range(1, 10001):
+        order = rng.permutation(mice)
+        if len(np.unique(labels[np.isin(groups, order[:sizes[0]])])) == len(AREAS):
+            break
+    else:
+        raise ValueError('Could not cover all areas in the smallest subset')
+    for p, n in zip(percentages, sizes):
+        yield p, np.flatnonzero(np.isin(groups, order[:n])), attempt
+
+
+def matched_remainder(labels, ibl_labels, seed):
+    """Remove an IBL-sized stratum from each Allen area without replacement."""
+    keep = np.ones(len(labels), dtype=bool)
+    rng = np.random.default_rng(seed)
+    for i in range(len(AREAS)):
+        candidates = np.flatnonzero(labels == i)
+        n = np.count_nonzero(ibl_labels == i)
+        if n >= len(candidates):
+            raise ValueError('Too few Allen training cells for a matched swap')
+        keep[rng.choice(candidates, n, replace=False)] = False
+    idx = np.flatnonzero(keep)
+    np.testing.assert_array_equal(np.bincount(labels[idx]) + np.bincount(ibl_labels),
+                                  np.bincount(labels))
+    return idx
+
+
+def samples(train, scale, seeds=SEEDS):
+    """Indices are relative to their own dataset's training rows."""
+    full = {d: np.arange(len(a[1])) for d, a in train.items()}
+    for source in TUNE_PLAN:
+        yield 'full', source, 100, -1, 0, tuple(full[d] for d in source.split('+'))
+    if not scale:
+        return
+    for seed in seeds:
+        for j, d in enumerate(TARGETS):
+            _, y, mice = train[d]
+            fractions = PERCENT[1:] if d == 'IBL' else PERCENT
+            for pct, idx, tries in mouse_draws(y, mice, [seed, j], fractions):
+                yield 'mice', d, pct, seed, tries, (idx,)
+                if d != 'IBL':
+                    yield 'mice', d+'+IBL', pct, seed, tries, (idx, full['IBL'])
+            if d != 'IBL':
+                keep = matched_remainder(y, train['IBL'][1], [seed, j, 1])
+                yield 'remainder', d, 0, seed, 0, (keep,)
+                yield 'swap', d+'+IBL', 0, seed, 0, (keep, full['IBL'])
+
+
+def run_sweep(data, features, stage, scale):
+    """Fixed-C fits only. Test labels are used exclusively for evaluation."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sklearn.preprocessing import StandardScaler
+    from scripts.decode_scaling_logistic import table
+    from scripts.tune_original_macro import fit
+
+    train = {d: train_rows(d, data, features) for d in TARGETS}
+    cs = SCALE_CS if scale else FIXED_CS
+    saved = dict(classes=np.array(AREAS), C=np.array(cs))
+    query = {}
+    for d in ('VC', 'VB'):
+        test = data[d]['test']
+        query[d] = features[d][test]
+        saved[d + '_truth'] = data[d]['y'][test]
+        saved[d + '_groups'] = np.unique(data[d]['animals'][test], return_inverse=True)[1]
+
+    def evaluate(task):
+        arm, source, pct, seed, tries, subsets = task
+        domains = source.split('+')
+        def collect(j):
+            return np.concatenate([train[d][j][idx] for d, idx in zip(domains, subsets)])
+        x, y, groups = [collect(j) for j in range(3)]
+        if set(y) != set(range(len(AREAS))):
+            raise ValueError('Missing source area')
+        scaler = StandardScaler().fit(x)
+        design = scaler.transform(x)
+        targets = TUNE_PLAN[source]
+        tests = {d: scaler.transform(query[d]) for d in targets}
+        rows, scores = [], {d: [] for d in targets}
+        for c in cs:
+            head = fit(design, y, c)
+            np.testing.assert_array_equal(head.classes_, np.arange(len(AREAS)))
+            for d in targets:
+                logits = head.decision_function(tests[d])
+                truth, mice = saved[d + '_truth'], saved[d + '_groups']
+                detail, summary = summarize(truth, mice, logits)
+                if summary['observed_areas'] != len(AREAS):
+                    raise ValueError('Missing test area')
+                if arm == 'full':
+                    scores[d].append(logits)
+                matrix, _ = measures(truth, logits.argmax(1))
+                row = dict(arm=arm, source=source, target=d, C=c, percent=pct, seed=seed,
+                           attempts=tries, train_cells=len(y), train_mice=len(np.unique(groups)),
+                           base_cells=len(subsets[0]), base_mice=len(np.unique(train[domains[0]][2][subsets[0]])),
+                           test_cells=len(truth), test_mice=len(np.unique(mice)),
+                           iterations=int(head.n_iter_.max()), **summary)
+                row.update({'auc_'+a['area']: a['auc'] for a in detail})
+                row.update({'n_'+area: n for area, n in zip(AREAS, np.bincount(y))})
+                row.update({f'cm_{i}_{j}': matrix[i, j] for i, j in np.ndindex(matrix.shape)})
+                rows.append(row)
+        return rows, {source + '_to_' + d: np.stack(z) for d, z in scores.items() if z}
+
+    rows = []
+    with ThreadPoolExecutor(max_workers=4 if scale else 1) as pool:
+        for i, (results, predictions) in enumerate(pool.map(evaluate, samples(train, scale))):
+            rows.extend(results)
+            saved.update(predictions)
+            if (i+1) % 5 == 0:
+                print('Completed training subsets', i+1, flush=True)
+    table(stage / 'scores.csv', rows)
+    np.savez_compressed(stage / 'predictions.npz', **saved)
+
+
 def source_folds(source, plans, y, groups):
     """Join precomputed animal folds in train_rows order, keeping both domains in each fold."""
     parts = []
@@ -219,6 +343,8 @@ def main():
                       help='Fit and score within each final single-dataset encoder only')
     mode.add_argument('--tune-allen', action='store_true',
                       help='Select C and score offsets on source mice for held-out VC and VB')
+    mode.add_argument('--fixed-sweep', action='store_true', help='Score every fixed C without offsets')
+    mode.add_argument('--scale', action='store_true', help='Nested source mouse subsets and IBL swaps')
     args = parser.parse_args()
     store, out = ArtifactStore(args.store), args.output
     out.mkdir(exist_ok=True, parents=True)
@@ -241,6 +367,18 @@ def main():
                   script=file_digest(Path(__file__)), implementation=implementation_stamp())
     deps = parents + [dict(kind='collections', id=entry['collection_id'])]
     title = 'Joint VIS one-vs-rest transfer'
+    if args.fixed_sweep or args.scale:
+        title = 'Joint VIS source training size' if args.scale else 'Joint VIS fixed C sweep'
+        recipe.update(operation='joint_vis_scale_v1' if args.scale else 'joint_vis_fixed_c_v1',
+                      sources=list(TUNE_PLAN), targets=['VC', 'VB'], comparisons=TUNE_PLAN,
+                      grid=SCALE_CS if args.scale else FIXED_CS, classifier=OPTIONS,
+                      selection='None. Class argmax with fitted intercept, no offsets.')
+        if args.scale:
+            recipe.update(seeds=SEEDS, percentages=PERCENT, ibl_only_percentages=PERCENT[1:],
+                          pooling='One training-only StandardScaler per subset, all selected cells',
+                          sampling='Nested whole mice rounded up, smallest subset covers all areas. '
+                                   'Pooled probes use the same Allen subsets plus all training IBL. '
+                                   'Matched arm replaces Allen cells with IBL one for one by area.')
     if args.tune_allen:
         from scripts.tune_inductive_joint import GRID
         title = 'Joint VIS macro F1 with source-only C and offset tuning'
@@ -274,8 +412,10 @@ def main():
                     if matched_index(source, chosen['collection_id'], d) != reference:
                         raise ValueError(f'Unmatched units, splits or windows for {d}')
                 features[d] = read_means(source, chosen, d)[c['indices']].astype(float)
-            with threadpool_limits(limits=4):
-                if args.tune_allen:
+            with threadpool_limits(limits=1 if args.scale else 4):
+                if args.fixed_sweep or args.scale:
+                    run_sweep(data, features, stage, args.scale)
+                elif args.tune_allen:
                     run_tuning(data, features, stage)
                 else:
                     run(data, features, stage, single=args.single_final)

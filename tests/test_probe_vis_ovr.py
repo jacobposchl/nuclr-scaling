@@ -7,6 +7,54 @@ from scripts.probe_vis_ovr import (
 )
 
 
+def test_fixed_grid_draws_and_matched_swaps():
+    from scripts.probe_vis_ovr import FIXED_CS, SCALE_CS, samples
+    assert FIXED_CS == (1e-4, 1e-3, 1e-2, 1e-1, 1.)
+    assert set(SCALE_CS) == {1., .01}
+    train = {}
+    for i, d in enumerate(TARGETS):
+        per_area = 1 if d == 'IBL' else 3
+        y = np.tile(np.arange(6), 20 * per_area)
+        mice = 20*i + np.repeat(np.arange(20), 6*per_area)
+        train[d] = np.zeros((len(y), 2)), y, mice
+    full = list(samples(train, False))
+    assert len(full) == 5 and sum(len(TUNE_PLAN[s]) for _, s, *_ in full) == 8
+    tasks = list(samples(train, True, seeds=[41]))
+    assert len(tasks) == 5 + 2*(4*2+2) + 3
+    idx = {(arm, s, p): parts for arm, s, p, _, _, parts in tasks}
+    for d in ('VC', 'VB'):
+        prev = set()
+        for pct in (10, 25, 50, 75):
+            single, = idx['mice', d, pct]
+            pooled, ibl = idx['mice', d+'+IBL', pct]
+            np.testing.assert_array_equal(single, pooled)
+            np.testing.assert_array_equal(ibl, np.arange(len(train['IBL'][1])))
+            assert prev < set(single)
+            prev = set(single)
+            mice = train[d][2]
+            assert len(np.unique(mice[single])) == 20*pct//100
+            assert not set(mice[single]) & set(np.delete(mice, single))
+        keep, = idx['remainder', d, 0]
+        swap, ibl = idx['swap', d+'+IBL', 0]
+        np.testing.assert_array_equal(keep, swap)
+        assert len(set(swap)) == len(swap)
+        np.testing.assert_array_equal(np.bincount(train[d][1]),
+                                      np.bincount(np.r_[train[d][1][swap], train['IBL'][1][ibl]]))
+
+
+def test_scale_draws_require_all_areas_and_preserve_mice():
+    from scripts.probe_vis_ovr import matched_remainder, mouse_draws
+    labels = np.r_[np.tile(np.arange(5), 19), np.arange(6)]
+    groups = np.r_[np.repeat(np.arange(19), 5), np.full(6, 19)]
+    for p, idx, _ in mouse_draws(labels, groups, 62):
+        assert set(labels[idx]) == set(range(6))
+        assert len(np.unique(groups[idx])) == p//5
+    with pytest.raises(ValueError, match='fractions'):
+        list(mouse_draws(labels, groups, 0, [50, 10]))
+    with pytest.raises(ValueError, match='Too few'):
+        matched_remainder(labels, labels, 10)
+
+
 def test_tuned_comparisons_match_both_held_out_panels():
     assert {t for targets in TUNE_PLAN.values() for t in targets} == {'VB', 'VC'}
     for target, other in [('VC', 'VB'), ('VB', 'VC')]:
