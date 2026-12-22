@@ -18,6 +18,7 @@ def test_composed_config_and_exact_region_policy(tmp_path):
     assert (cfg.batch_size, cfg.micro_batch_size, cfg.seed, cfg.max_grad_norm) == (128, 16, 42, 1)
     assert cfg.num_epochs == 163 and not cfg.save_embs.enable and not cfg.ckpt.resume
     assert cfg.dataset.registry == 'strict.json'
+    assert cfg.wandb.mode == 'disabled'
     source = json.loads(vc.read('configs/registries/allen_full_non_opto_ibl.json'))
     old = deepcopy(source)
     strict = vc.registry_for(source, tmp_path)['datasets']

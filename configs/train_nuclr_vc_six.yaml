@@ -31,5 +31,7 @@ ckpt:
   resume: false
 
 wandb:
+  # The workstation records metrics through the local training launcher.
+  mode: disabled
   name: vc-six-areas-50k
   tags: [nuclr, pretraining, vc_only, inductive, visual_cortex]
