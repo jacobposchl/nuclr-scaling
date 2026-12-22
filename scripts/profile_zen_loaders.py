@@ -1,4 +1,4 @@
-"""Three-epoch loader study for the frozen ZEN VB reward benchmark only.
+"""Three-epoch or full-fit loader study for the frozen ZEN VB reward benchmark.
 
 Use the original trainer and schedule. Audit the collated CPU inputs in
 workers and time iterator creation separately from the first and later reads.
@@ -99,8 +99,10 @@ def _rng():
 
 def measure_loaders(trainer, out, mode):
     reuse = mode == "prefetch"
+    full = trainer.cfg.stop_after_epochs is None
+    limit = trainer.cfg.num_epochs if full else trainer.cfg.stop_after_epochs
     if not (trainer.cfg.zen_reference_behavior and trainer.cfg.task == "reward"
-            and trainer.cfg.stop_after_epochs == 3 and trainer.cfg.disable_pbar):
+            and (limit == 3 or (full and reuse and limit == 30)) and trainer.cfg.disable_pbar):
         raise RuntimeError("Unexpected loader benchmark configuration")
     loaders = {s: getattr(trainer, s + "_loader") for s in SPLITS}
     for s, loader in loaders.items():
@@ -209,10 +211,9 @@ def measure_loaders(trainer, out, mode):
         result = train_epoch()
         if next(active.pop("train"), None) is not None:
             raise ValueError("Extra training batch")
-        if reuse and trainer.epoch + 1 < trainer.cfg.stop_after_epochs:
-            # The exact epoch is known, and evaluation has no stochastic
-            # training transforms. Reset the persistent pool once here and
-            # consume that same iterator after evaluation. Count its cost now.
+        if reuse and trainer.epoch + 1 < limit:
+            # Reset once for the next training epoch. If validation stops
+            # the fit, the prefetched batches are discarded without updates.
             t0 = perf_counter()
             loader = loaders["train"]
             loader.sampler.set_epoch(trainer.epoch+1)
@@ -237,7 +238,7 @@ def measure_loaders(trainer, out, mode):
             patch.object(trainer, "train_epoch", train), \
             patch.object(trainer, "_publish_results", lambda: None), \
             patch.object(trainer, "_save_last_checkpoint", checkpoint):
-        trainer.train()
+        selection = trainer.train()
     torch.cuda.synchronize()
     for row in report["epochs"]:
         path = trainer.result_dir / f"timing_epoch_{row['epoch']:03d}.json"
@@ -246,9 +247,18 @@ def measure_loaders(trainer, out, mode):
     report["cache_intact"] = all(fingerprint(batch)[0] == meta["digest"]
                                  for entries in cache.values() for batch, meta in entries)
     report["result_dir"] = str(trainer.result_dir)
+    report["epoch_limit"] = limit
+    report["selected_epoch"] = int(selection["best_epoch"]) + 1
+    report["selected_val"] = float(selection["best_val_metric"])
+    report["selected_test"] = float(selection["best_test_metric"])
+    report["elapsed_epochs_s"] = sum(row["total_seconds"] for row in report["epochs"])
     report["batch_audit_ms"] = statistics.mean(e["audit"] for e in events if not e["cached"])*1000
     save()
-    if (len(events) != 3*sum(COUNTS.values()) or trainer.train_step != 468
-            or len(report["phases"]) != 9 or len(report["epochs"]) != 3 or not report["cache_intact"]):
+    epochs = len(report["epochs"])
+    stopped = full and epochs == report["selected_epoch"] + trainer.cfg.early_stopping.patience
+    if (not (epochs == limit or (stopped and epochs < limit))
+            or len(events) != epochs*sum(COUNTS.values()) or trainer.train_step != epochs*COUNTS["train"]
+            or len(report["phases"]) != epochs*len(SPLITS) or not report["cache_intact"]):
         raise RuntimeError("Incomplete or mutated loader benchmark")
-    print("Loader summary", json.dumps(report["epochs"]), flush=True)
+    print("Loader summary", json.dumps({k: v for k, v in report.items()
+                                       if k not in ("starts", "epochs", "phases")}), flush=True)

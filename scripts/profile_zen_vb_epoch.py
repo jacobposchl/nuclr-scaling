@@ -1,4 +1,4 @@
-"""Profile a single VB reward epoch with the production trainer and frozen inputs.
+"""Benchmark ZEN VB reward fits with the production trainer and frozen inputs.
 
 No changes to the schedule, loss, EMA, evaluation, or best/last local saves.
 The benchmark deliberately skips artifact publication and online tracking.
@@ -187,11 +187,15 @@ def main():
     parser.add_argument("--attention-probe", action="store_true")
     parser.add_argument("--loader-study", choices=("baseline", "prefetch"),
                         help="Time three epochs of the current optimized decoder")
+    parser.add_argument("--full-fit", action="store_true",
+                        help="Run the full reward fit with reference early stopping and prefetch")
     parser.add_argument("--paired-replay", action="store_true",
                         help="Alternate kernel selections on matched batches without training")
     parser.add_argument("--fast-reward", action="store_true",
                         help="Fused dropout/GELU and single-query attention backward")
     args = parser.parse_args()
+    if args.full_fit and args.loader_study != "prefetch":
+        parser.error("--full-fit requires --loader-study prefetch")
     if args.loader_study and (not args.fast_reward or args.rotary != "triton"
                               or args.attention_probe or args.paired_replay):
         parser.error("Loader study needs the optimized reward decoder alone")
@@ -228,10 +232,11 @@ def main():
         from scripts.check_zen_blocks import probe
         probe(out)
         return
+    stop = "null" if args.full_fit else (3 if args.loader_study else 1)
     overrides = [
         f"artifact_root={args.artifact_root.resolve()}", f"data_root={args.data_root.resolve()}",
         f"output_dir={out}", f"unit_encoder.collection_id={args.collection}",
-        f"ccf.artifact_id={args.ccf}", f"stop_after_epochs={3 if args.loader_study else 1}",
+        f"ccf.artifact_id={args.ccf}", f"stop_after_epochs={stop}",
         "disable_pbar=true",
         "ckpt.every_n_epochs=null", "ckpt.publish_best=false",
         "decoder.ccf_wavelengths_um=[32000,16000,8000,4000,2000,1000,500,250,125,62.5,31.25,15.625]",
@@ -241,6 +246,10 @@ def main():
     if not (cfg.task == "reward" and cfg.zen_reference_behavior and cfg.num_epochs == 30
             and cfg.seed == 42 and cfg.batch_size == 128 and cfg.num_workers == 25):
         raise ValueError("Unexpected ZEN reference settings")
+    if args.full_fit and not (cfg.stop_after_epochs is None and cfg.early_stopping.enable
+                              and cfg.early_stopping.patience == 10 and cfg.test.enable
+                              and cfg.val.every_n_epochs == 1 and cfg.model_ema.enable):
+        raise ValueError("Unexpected full-fit selection protocol")
     # Forked workers need a short Unix socket path, as in the production queue.
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="zen-prof-") as tmp:
         tempfile.tempdir = tmp
