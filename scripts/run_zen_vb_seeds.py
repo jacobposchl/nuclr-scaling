@@ -71,7 +71,13 @@ def extract(args):
     root.mkdir(parents=True, exist_ok=False)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=PROJECT, text=True).strip()
     verify_source(commit)
-    status = dict(stage='preflight', commit=commit, package=str(package.root), checkpoints=checkpoints)
+    local_seeds = set(getattr(args, 'stored_seed', ()))
+    if not local_seeds.issubset({c['seed'] for c in checkpoints}):
+        raise ValueError('Each stored seed must have a requested checkpoint')
+    local = [c for c in checkpoints if c['seed'] in local_seeds]
+    received = [c for c in checkpoints if c['seed'] not in local_seeds]
+    status = dict(stage='preflight', commit=commit, package=str(package.root),
+                  stored_seeds=sorted(local_seeds), checkpoints=checkpoints)
 
     def update(**changes):
         status.update(changes, updated_at=datetime.now(timezone.utc).isoformat())
@@ -79,12 +85,14 @@ def extract(args):
 
     update()
     try:
-        check_package(package, checkpoints, args.steps_per_epoch)
+        if local:
+            check_package(store, local, args.steps_per_epoch)
+        check_package(package, received, args.steps_per_epoch)
         if shutil.disk_usage(store.root).free < 6 * 2**30:
             raise RuntimeError('Less than 6 GiB free before import and extraction')
         update(stage='import')
         with store.defer_checkpoint_catalog():
-            for item in checkpoints:
+            for item in received:
                 import_checkpoint(package, store, item['checkpoint_id'])
         for item in checkpoints:
             store.checkpoint_path(item['checkpoint_id'])
@@ -270,6 +278,8 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     first = commands.add_parser('extract')
     first.add_argument('--package', type=Path, required=True)
+    first.add_argument('--stored-seed', type=int, action='append', default=[],
+                       help='Verify these checkpoints in the destination store instead of importing them')
     first.add_argument('--steps-per-epoch', type=int, required=True)
     first.add_argument('--checkpoint', nargs=4, action='append', required=True,
                        metavar=('SEED', 'RUN_ID', 'EPOCH', 'CHECKPOINT_ID'))
