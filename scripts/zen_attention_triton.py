@@ -95,7 +95,8 @@ def _deltas(O, G, Delta, n, B: tl.constexpr):
 
 @triton.jit(do_not_specialize=["nq"])
 def _bwd(Q, K, V, G, LSE, Delta, CQ, CK, DQ, DK, DV, nq,
-         M: tl.constexpr, N: tl.constexpr, FMA: tl.constexpr, DQ_MODE: tl.constexpr):
+         M: tl.constexpr, N: tl.constexpr, FMA: tl.constexpr, DQ_MODE: tl.constexpr,
+         TRANS: tl.constexpr):
     # One program per KV tile, descending query order. With a single
     # reward query, allow narrower matrix products than general FlashAttention.
     z = tl.program_id(1)
@@ -123,8 +124,12 @@ def _bwd(Q, K, V, G, LSE, Delta, CQ, CK, DQ, DK, DV, nq,
         g = tl.load(G + pq, ri[:, None] < qlen, 0.)
         ls = tl.load(LSE + h * nq + row, ri < qlen, float("inf"))
         delta = tl.load(Delta + row * 4 + h, ri < qlen, 0.)
-        scores = tl.dot(q, tl.trans(k))
-        dp = tl.dot(g, tl.trans(v))
+        if TRANS:
+            scores = tl.trans(tl.dot(k, tl.trans(q)))
+            dp = tl.trans(tl.dot(v, tl.trans(g)))
+        else:
+            scores = tl.dot(q, tl.trans(k))
+            dp = tl.dot(g, tl.trans(v))
         neg = -ls[:, None] * 1.4426950408889634
         if FMA:
             logp = tl.fma(scores, 0.18033688011112042, tl.broadcast_to(neg, (M, N)))
@@ -175,7 +180,12 @@ def _dq(Q, K, V, G, LSE, Delta, CQ, CK, DQ, nq, M: tl.constexpr, FMA: tl.constex
             logp = scores * 0.18033688011112042 + neg
         p = tl.where(col[None, :] < klen, tl.exp2(logp), 0.)
         ds = (p * (dp - delta[:, None])).to(tl.bfloat16)
-        dq += tl.dot(ds, k)
+        # ATen adds 128-key partial results in FP32. Keep the previous
+        # accumulator separate from the next dot product's first MMA.
+        partial = tl.dot(ds, k)
+        dq = tl.inline_asm_elementwise("add.rn.f32 $0,$1,$2;", constraints="=f,f,f",
+                                       dtype=tl.float32, is_pure=True, pack=1,
+                                       args=[dq, partial])
     tl.store(DQ + pq, dq * .125, ri[:, None] < qlen)
 
 
@@ -186,7 +196,7 @@ def _cast(X, Y, n, B: tl.constexpr):
 
 
 def backward(q, k, v, out, grad, lse, cq, ck, mq, mk, fma=False, separate=True,
-             m=64, n=128, warps=4, stages=2):
+             m=64, n=128, warps=4, stages=2, trans=False):
     if (q.shape[1:] != (4, 64) or k.shape != v.shape or k.shape[1:] != q.shape[1:]
             or any(t.dtype != torch.bfloat16 or not t.is_contiguous() for t in (q, k, v, out))
             or lse.shape != (4, len(q)) or not lse.is_contiguous() or grad.dtype != q.dtype):
@@ -199,7 +209,7 @@ def backward(q, k, v, out, grad, lse, cq, ck, mq, mk, fma=False, separate=True,
     acc = dq if separate else torch.zeros_like(q, dtype=torch.float32)
     grid = (triton.cdiv(mk, n), (len(ck) - 1) * 4)
     _bwd[grid](q, k, v, g, lse, delta, cq, ck, acc, dk, dv, len(q), m, n, fma,
-               int(not separate), num_warps=warps, num_stages=stages, enable_fp_fusion=False)
+               int(not separate), trans, num_warps=warps, num_stages=stages, enable_fp_fusion=False)
     if separate:
         _dq[(triton.cdiv(mq, m), grid[1])](q, k, v, g, lse, delta, cq, ck, dq, len(q),
                                            m, fma, num_warps=warps, num_stages=stages,
@@ -207,3 +217,96 @@ def backward(q, k, v, out, grad, lse, cq, ck, mq, mk, fma=False, separate=True,
     else:
         _cast[(triton.cdiv(dq.numel(), 1024),)](acc, dq, dq.numel(), 1024)
     return dq, dk, dv
+
+
+@triton.jit
+def _rgrad(x, c, s, N: tl.constexpr):
+    # Transpose the rotation, including the swap of the two sine coefficients.
+    even, odd = tl.split(tl.reshape(x, (N, 32, 2)))
+    se, so = tl.split(tl.reshape(s, (N, 32, 2)))
+    half = tl.reshape(tl.join(odd, -even), (N, 64))
+    sin = tl.reshape(tl.join(so, se), (N, 64))
+    a = (x.to(tl.float32) * c.to(tl.float32)).to(tl.bfloat16)
+    b = (half.to(tl.float32) * sin.to(tl.float32)).to(tl.bfloat16)
+    return (a.to(tl.float32) + b.to(tl.float32)).to(tl.bfloat16)
+
+
+@triton.jit
+def _cross_col(Q, K, V, G, LSE, Delta, CK, Part, DK, DV, Table,
+               B: tl.constexpr, N: tl.constexpr, ROT: tl.constexpr):
+    tile = tl.program_id(0)
+    z = tl.program_id(1)
+    batch, h = z // 4, z % 4
+    start = tl.load(CK + batch)
+    size = tl.load(CK + batch + 1) - start
+    if tile * N >= size:
+        return
+    col = tile * N + tl.arange(0, N)
+    d = tl.arange(0, 64)
+    tok = start + col
+    ind = tok[:, None] * 256 + h * 64 + d[None, :]
+    k = tl.load(K + ind, col[:, None] < size, 0.)
+    v = tl.load(V + ind, col[:, None] < size, 0.)
+    # Only the first row of each tensor-core tile is needed. Broadcast to
+    # a full tile for identical BF16 MMA product ordering to the native kernel.
+    q = tl.load(Q + z * 64 + d)
+    g = tl.load(G + z * 64 + d)
+    ls = tl.load(LSE + h * B + batch)
+    delta = tl.load(Delta + z)
+    qtile = tl.broadcast_to(q[None, :], (16, 64))
+    gtile = tl.broadcast_to(g[None, :], (16, 64))
+    score = tl.dot(k, tl.trans(qtile))
+    dp = tl.dot(v, tl.trans(gtile))
+    probs = tl.exp2(score * 0.18033688011112042 - ls * 1.4426950408889634)
+    ds = (probs * (dp - delta)).to(tl.bfloat16)
+    dq = tl.dot(tl.trans(ds), k)
+    first = tl.arange(0, 16)
+    tl.store(Part + (z * tl.num_programs(0) + tile) * 64 + d[None, :] + first[:, None] * 64,
+             dq, first[:, None] == 0)
+    p1 = tl.max(probs, 1).to(tl.bfloat16)
+    s1 = tl.max(ds.to(tl.float32), 1)
+    dk = (s1[:, None] * q[None, :].to(tl.float32) * .125).to(tl.bfloat16)
+    dv = (p1[:, None].to(tl.float32) * g[None, :].to(tl.float32)).to(tl.bfloat16)
+    if ROT:
+        pt = tok[:, None] * 128 + d[None, :]
+        c = tl.load(Table + pt, col[:, None] < size, 0.).to(tl.bfloat16)
+        s = tl.load(Table + pt + 64, col[:, None] < size, 0.).to(tl.bfloat16)
+        dst = tok[:, None] * 512 + h * 64 + d[None, :]
+        tl.store(DK + dst, _rgrad(dk, c, s, N), col[:, None] < size)
+        tl.store(DK + dst + 256, _rgrad(dv, c, s, N), col[:, None] < size)
+    else:
+        tl.store(DK + ind, dk, col[:, None] < size)
+        tl.store(DV + ind, dv, col[:, None] < size)
+
+
+@triton.jit
+def _cross_reduce(Part, CK, DQ, tiles):
+    z = tl.program_id(0)
+    batch = z // 4
+    length = tl.load(CK + batch + 1) - tl.load(CK + batch)
+    col = tl.arange(0, 64)
+    dq = tl.full((64,), 0., tl.float32)
+    for tile in range(tl.cdiv(length, 128)):
+        dq += tl.load(Part + (z * tiles + tile) * 64 + col)
+    tl.store(DQ + z * 64 + col, dq * .125)
+
+
+def cross_backward(q, k, v, out, g, lse, cq, ck, mq, mk, table=None, warps=4):
+    b = len(q)
+    if mq != 1 or b + 1 != len(cq) or len(cq) != len(ck) or lse.shape != (4, b):
+        raise ValueError("Requires a single query per trial")
+    g = g.contiguous()
+    tiles = triton.cdiv(mk, 128)
+    partial = torch.empty((b * 4, tiles, 64), dtype=torch.float32, device=q.device)
+    delta = torch.empty(q.shape[:2], device=q.device, dtype=torch.float32)
+    _deltas[(triton.cdiv(delta.numel(), 32),)](out, g, delta, delta.numel(), 32)
+    dq = torch.empty_like(q)
+    if table is None:
+        dk, dv = torch.empty_like(k), torch.empty_like(v)
+    else:
+        dk = k.new_empty((len(k), 512))
+        dv = None
+    _cross_col[(tiles, b * 4)](q, k, v, g, lse, delta, ck, partial, dk, dv, table,
+                               b, 128, table is not None, num_warps=warps, enable_fp_fusion=False)
+    _cross_reduce[(b * 4,)](partial, ck, dq, tiles, num_warps=1)
+    return (dq, dk, dv) if table is None else (dq, dk)

@@ -5,7 +5,8 @@ import traceback
 import torch
 import triton
 
-from scripts.zen_attention_triton import activation_tables, backward, drop_gelu
+from scripts.zen_attention_triton import activation_tables, backward, cross_backward, drop_gelu
+from scripts.zen_rotary_triton import apply_rotation
 from scripts.zen_blocks_triton import activation_backward
 
 
@@ -90,14 +91,30 @@ def probe(out):
             gold = ref()
             torch.use_deterministic_algorithms(False)
             save(label + "_control", errors(ref(), gold))
-            for fma in (False, True):
+            for fma in (False,):
                 run = lambda: backward(*args, fma=fma, m=16 if cross else 64)
                 save(f"{label}_fma_{fma}", [errors(run(), gold), timing(run)])
-            for m, n, w, stages in ([(16, 128, 4, 1), (16, 64, 2, 1), (16, 128, 2, 1)] if cross else
-                                     [(64, 128, 4, 1), (64, 128, 8, 2), (64, 64, 4, 2)]):
+            if cross:
+                table = torch.randn(len(args[1]), 128, device="cuda")
+                def pack(res):
+                    buf = res[1].new_empty((len(table), 2, 4, 64))
+                    for a, out_slice in zip(res[1:], buf.unbind(1)):
+                        apply_rotation(a, table, False, True, out_slice)
+                    return res[0], buf.view(len(table), -1)
+                gpack = pack(gold)
+                save("native_cross_packed", timing(lambda: pack(ref())))
+                for w in (2, 4, 8):
+                    run = lambda: cross_backward(*args, warps=w)
+                    save(f"cross_raw{w}", [errors(run(), gold), timing(run)])
+                    run = lambda: cross_backward(*args, table=table, warps=w)
+                    save(f"cross_packed{w}", [errors(run(), gpack), timing(run)])
+                continue
+            for m, n, w, stages in ((64, 128, 4, 2), (64, 128, 8, 2), (32, 128, 4, 2),
+                                    (32, 128, 4, 3), (32, 128, 8, 2), (64, 64, 4, 3)):
                 try:
-                    run = lambda: backward(*args, separate=False, m=m, n=n, warps=w, stages=stages)
-                    save(f"{label}_atomic_{m}_{n}_{w}", [errors(run(), gold), timing(run)])
+                    run = lambda: backward(*args, separate=False, m=m, n=n, warps=w,
+                                           stages=stages, trans=True)
+                    save(f"{label}_atomic_{m}_{n}_{w}_{stages}", [errors(run(), gold), timing(run)])
                 except Exception:
                     save(f"{label}_error_{n}_{w}", traceback.format_exc()[-500:])
         except Exception:
