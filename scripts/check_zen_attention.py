@@ -1,0 +1,107 @@
+"""Numerical and performance probes for ZEN on the RTX 5090."""
+import json
+import traceback
+
+import torch
+import triton
+
+from scripts.zen_attention_triton import activation_tables, backward, drop_gelu
+from scripts.zen_blocks_triton import activation_backward
+
+
+def errors(xs, ys):
+    diffs = []
+    for a, b in zip(xs, ys, strict=True):
+        if a.dtype != b.dtype or a.shape != b.shape:
+            raise ValueError((a.dtype, b.dtype, a.shape, b.shape))
+        if torch.equal(a, b):
+            diffs.append(0)
+        else:
+            err = (a.float() - b.float()).abs()
+            diffs.append([int((err != 0).sum()), err.max().item(),
+                          (err.norm() / b.float().norm().clamp_min(1.e-20)).item()])
+    return diffs
+
+
+def timing(run):
+    return round(triton.testing.do_bench(run, warmup=10, rep=55, return_mode="median"), 5)
+
+
+def sample(cross, large=True):
+    lengths = [4 * (125 + i * 97 % 580) for i in range(128)] if large else [4, 127, 200, 512, 1552, 29]
+    lengths[3] = 3932 if large else 512
+    qlens = [1] * len(lengths) if cross else lengths
+    def cu(lens):
+        return torch.tensor([0] + lens, dtype=torch.int32, device="cuda").cumsum(0, dtype=torch.int32)
+    def rand(n):
+        return torch.randn(sum(n), 4, 64, device="cuda", dtype=torch.bfloat16)
+    q, k, v, g = rand(qlens), rand(lengths), rand(lengths), rand(qlens)
+    cq, ck, mq, mk = cu(qlens), cu(lengths), max(qlens), max(lengths)
+    o, ls, *_ = torch.ops.aten._flash_attention_forward(
+        q, k, v, cq, ck, mq, mk, 0., False, return_debug_mask=False)
+    return q, k, v, o, g, ls, cq, ck, mq, mk
+
+
+def native(q, k, v, o, g, ls, cq, ck, mq, mk):
+    rng = torch.zeros(2, dtype=torch.uint64, device=q.device)
+    return torch.ops.torch_attn._varlen_attn_backward(g, q, k, v, o, ls, cq, ck, mq, mk, False, rng)
+
+
+def probe(out):
+    import torch.nn.attention.varlen  # register the installed reference operator
+    torch.manual_seed(42)
+    data = {}
+
+    def save(key, val):
+        data[key] = val
+        print(key, val, flush=True)
+        (out / "probe.json").write_text(json.dumps(data, indent=2))
+
+    try:
+        tables = activation_tables()
+        for rows in (5, 211456):
+            x = torch.randn(rows, 1024, dtype=torch.bfloat16, device="cuda")
+            g = torch.randn_like(x)
+            def base():
+                act, mask = torch.ops.aten.native_dropout(x, .1, True)
+                return torch.nn.functional.gelu(act), mask, act
+            before = torch.cuda.get_rng_state()
+            y0, mask0, z0 = base()
+            after = torch.cuda.get_rng_state()
+            dx0 = torch.ops.aten.native_dropout_backward(torch.ops.aten.gelu_backward(g, z0), mask0, 1./.9)
+            torch.cuda.set_rng_state(before)
+            y, mask = drop_gelu(x, tables[0])
+            dx = activation_backward(x, mask, g, .1, tables[1])
+            save(f"drop{rows}", [errors([y, mask, dx], [y0, mask0, dx0]),
+                                  torch.equal(after, torch.cuda.get_rng_state())])
+            if rows > 100:
+                save("drop_ms", [timing(base)] + [timing(lambda: drop_gelu(x, tables[0], b))
+                                                  for b in (512, 1024, 2048, 4096)])
+            del x, g, y, mask, y0, mask0, z0, dx0, dx
+    except Exception:
+        save("drop_error", traceback.format_exc()[-1400:])
+    for cross in (True, False):
+        label = "cross" if cross else "self"
+        try:
+            args = sample(cross)
+            ref = lambda: native(*args)
+            save(label + "_ms", [len(args[0]), len(args[1]), timing(ref)])
+            torch.use_deterministic_algorithms(True)
+            gold = ref()
+            torch.use_deterministic_algorithms(False)
+            save(label + "_control", errors(ref(), gold))
+            for fma in (False, True):
+                run = lambda: backward(*args, fma=fma, m=16 if cross else 64)
+                save(f"{label}_fma_{fma}", [errors(run(), gold), timing(run)])
+            for m, n, w, stages in ([(16, 128, 4, 1), (16, 64, 2, 1), (16, 128, 2, 1)] if cross else
+                                     [(64, 128, 4, 1), (64, 128, 8, 2), (64, 64, 4, 2)]):
+                try:
+                    run = lambda: backward(*args, separate=False, m=m, n=n, warps=w, stages=stages)
+                    save(f"{label}_atomic_{m}_{n}_{w}", [errors(run(), gold), timing(run)])
+                except Exception:
+                    save(f"{label}_error_{n}_{w}", traceback.format_exc()[-500:])
+        except Exception:
+            save(label + "_error", traceback.format_exc()[-1600:])
+        finally:
+            torch.use_deterministic_algorithms(False)
+    print("Probe complete", flush=True)

@@ -184,6 +184,7 @@ def main():
     parser.add_argument("--rotary", choices=["reference", "check", "triton"], default="reference")
     parser.add_argument("--python-include", type=Path)
     parser.add_argument("--blocks", choices=["off", "probe", "fused"], default="off")
+    parser.add_argument("--attention-probe", action="store_true")
     args = parser.parse_args()
     if args.blocks != "off" and args.rotary == "reference":
         parser.error("Block benchmarks require --rotary check or triton")
@@ -208,6 +209,10 @@ def main():
     if torch.cuda.device_count() != 1:
         raise RuntimeError("Expected a single visible GPU")
     torch.cuda.set_device(0)
+    if args.attention_probe:
+        from scripts.check_zen_attention import probe
+        probe(out)
+        return
     if args.blocks == "probe":
         from scripts.check_zen_blocks import probe
         probe(out)
