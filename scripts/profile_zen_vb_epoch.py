@@ -185,6 +185,8 @@ def main():
     parser.add_argument("--python-include", type=Path)
     parser.add_argument("--blocks", choices=["off", "probe", "fused"], default="off")
     parser.add_argument("--attention-probe", action="store_true")
+    parser.add_argument("--paired-replay", action="store_true",
+                        help="Alternate kernel selections on matched batches without training")
     parser.add_argument("--fast-reward", action="store_true",
                         help="Fused dropout/GELU and single-query attention backward")
     args = parser.parse_args()
@@ -239,7 +241,10 @@ def main():
         start = perf_counter()
         trainer = instantiate(cfg.trainer, cfg=cfg)
         print(f"Trainer setup {perf_counter() - start:.3f} s", flush=True)
-        if args.rotary == "check":
+        if args.paired_replay:
+            from scripts.check_zen_attention import paired_replay
+            paired_replay(trainer, out)
+        elif args.rotary == "check":
             from scripts.check_zen_rotary import check
             check(trainer, out, blocks=args.blocks == "fused", fast=args.fast_reward)
         elif args.rotary == "triton":

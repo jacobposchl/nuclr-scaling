@@ -174,3 +174,57 @@ def warmup():
             raise ValueError(f"{name} mismatch: {errors([got], [expected])}")
     check_cross(args, rot, dq, dkv, audit)
     return True
+
+
+def paired_replay(trainer, out):
+    """Within-process comparison. No optimizer, data wait, EMA or validation."""
+    from time import perf_counter
+    from scripts.zen_rotary_triton import fused_rotations
+    from scripts.zen_blocks_triton import block_kernels
+    from src.metrics.metrics import LOSS_DICT
+    from src.utils.util import move_to_device
+
+    trainer.set_model_mode("train")
+    trainer.train_loader.sampler.set_epoch(0)
+    loader = iter(trainer.train_loader)
+    results = []
+    names = ("previous", "drop", "cross", "both")
+    # Balanced order over groups of four batches. Every arm appears in every
+    # position, and every ordered pair of distinct arms occurs once.
+    for index in range(18):
+        x, y = move_to_device(next(loader), trainer.device)
+        cpu, gpu = torch.get_rng_state(), torch.cuda.get_rng_state()
+        item = dict(batch=index+1, neurons=len(x["decoder_input"]["bins"]),
+                    warmup=index < 2, timings={})
+        ref = None
+        for pos in (0, 1, 3, 2):
+            arm = (index + pos) % 4
+            trainer.optimizer.zero_grad(set_to_none=True)
+            torch.set_rng_state(cpu)
+            torch.cuda.set_rng_state(gpu)
+            with fused_rotations(trainer), block_kernels(
+                    trainer, fast=bool(arm & 1), fast_cross=bool(arm & 2)):
+                start, mid, end = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
+                torch.cuda.synchronize()
+                wall = perf_counter()
+                start.record()
+                with torch.autocast("cuda", dtype=trainer.precision.dtype):
+                    pred = trainer.forward(x, y)
+                    loss = LOSS_DICT[trainer.train_dataset.loss_name](pred, y["values"])
+                mid.record()
+                loss.backward()
+                end.record()
+                end.synchronize()
+                elapsed = (perf_counter() - wall) * 1.e3
+                item["timings"][names[arm]] = dict(
+                    forward=start.elapsed_time(mid), backward=mid.elapsed_time(end),
+                    total=start.elapsed_time(end), wall=elapsed)
+                observed = [pred.detach(), loss.detach(), torch.get_rng_state(), torch.cuda.get_rng_state()]
+                if ref is None:
+                    ref = observed
+                elif not all(torch.equal(a, b) for a, b in zip(ref, observed)):
+                    raise ValueError(f"Replay mismatch: {index}, {names[arm]}")
+                del pred, loss
+        results.append(item)
+        print(json.dumps(item), flush=True)
+    (out / "paired.json").write_text(json.dumps(results, indent=2, allow_nan=False))

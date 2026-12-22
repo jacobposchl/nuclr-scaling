@@ -313,7 +313,7 @@ def _mlp(net, table, audit, x):
 
 
 @contextmanager
-def block_kernels(trainer, audit=None, fast=False):
+def block_kernels(trainer, audit=None, fast=False, fast_cross=None):
     """Opt in only inside fused_rotations. Leave small query operations alone."""
     if fast:
         from scripts.zen_attention_triton import activation_tables
@@ -331,5 +331,5 @@ def block_kernels(trainer, audit=None, fast=False):
                 use(attn, _self_forward)
             for cross, _, _ in model.query_cattns:
                 use(cross.norm_context, _norm)
-                use(cross, _cross_forward, fast)
+                use(cross, _cross_forward, fast if fast_cross is None else fast_cross)
         yield
