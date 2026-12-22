@@ -161,6 +161,11 @@ def main():
     else:
         with initialize_config_dir(config_dir=str(Path.cwd() / "configs"), version_base="1.2"):
             cfg = compose(config_name=args.config, overrides=args.override)
+        if cfg.get("views", {}).get("same_stimulus_datasets"):
+            # Use the selected revision's split and repaired VC registry, even
+            # when the shared artifact root belongs to another checkout.
+            for key in ("registry", "split_manifest"):
+                cfg.dataset[key] = str(Path(cfg.dataset[key]).resolve())
         freeze_data_inputs(cfg, output, artifact_root)
     # Legacy frozen configs may not have the shared run-directory field.
     OmegaConf.update(cfg, "output_dir", str(output), force_add=True)
@@ -196,6 +201,9 @@ def main():
     publish()
     try:
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        if cfg.get("views", {}).get("same_stimulus_datasets"):
+            publish(triton_kernels=cfg.get("triton_kernels", "stock"),
+                    positive_pair_policy=OmegaConf.to_container(trainer.cfg.data_provenance.positive_pair_policy))
         if args.resume:
             status['inherited_epoch_checkpoints'] = preserve_completed_checkpoints(
                 cfg.ckpt.load_from, trainer.ckpt_dir, trainer.epoch, artifact_root,

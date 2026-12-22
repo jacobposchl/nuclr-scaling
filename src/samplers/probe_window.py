@@ -16,7 +16,7 @@ class ProbeWindowSampler(torch.utils.data.Sampler):
     apportioned across effective batches using their cumulative deficits.
     """
 
-    def __init__(self, *, sampling_intervals, window_length, batch_size, seed):
+    def __init__(self, *, sampling_intervals, window_length, batch_size, seed, stimulus_domains=None):
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
         if not math.isfinite(window_length) or window_length <= 0:
@@ -35,7 +35,15 @@ class ProbeWindowSampler(torch.utils.data.Sampler):
             fits = end - start >= window_length
             if not fits.any():
                 raise ValueError(f"Probe {probe} has no complete window")
-            self.domains[probe] = (start[fits], end[fits] - window_length)
+            # Restrict starts only. Keep the baseline exposure and batch quotas
+            # even when some time is unlabeled or straddles a stimulus change.
+            if stimulus_domains and probe in stimulus_domains:
+                domain = stimulus_domains[probe]
+                if domain.duration != window_length:
+                    raise ValueError(f"Stimulus duration mismatch for {probe}")
+                self.domains[probe] = domain.bounds
+            else:
+                self.domains[probe] = (start[fits], end[fits] - window_length)
             self.probe_capacities[probe] = int(np.floor((end - start) / window_length).sum())
         capacities = Counter()
         for probe, capacity in self.probe_capacities.items():

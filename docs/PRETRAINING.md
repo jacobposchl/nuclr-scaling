@@ -36,6 +36,7 @@ The following presets describe the current held-out/QC experiment family:
 | `train_nuclr_vb_pretrain_parcc_50k` | VB-only inductive, unchanged 88 pretraining sessions, 10.5M encoder, approximately 50,000 optimizer updates. |
 | `train_nuclr_vc_pretrain_parcc_50k` | VC-only inductive, published 42-animal pretraining cohort, 10.5M encoder, approximately 50,000 optimizer updates. |
 | `train_nuclr_joint_inductive_probe_window_150k` | Inductive VB88/VC42/IBL391 with [probe-window sampling](#joint-probe-window-pretraining), batch 126, 41 epochs and 149,978 updates. |
+| `train_nuclr_joint_stimulus_150k` | Same joint cohort and exposure with [stimulus-matched positives](#stimulus-matched-positives) in VB and VC. |
 | `train_nuclr_ibl_pretrain_qc_10m_parcc_50epochs` | Neural-QC IBL pretraining population, 10.5M encoder, 50 epochs. |
 
 Resolve each preset and inspect its registry and split manifest before choosing
@@ -116,6 +117,49 @@ contributes equally to the positive and negative loss terms. The final 47 pairs
 retain their actual weight. This gives 3,657 full updates plus one partial
 update per epoch, or **149,978 updates over 41 epochs**. The schedule has one
 warmup epoch. Retained checkpoints and rolling resume state are saved every epoch.
+
+#### Stimulus-matched positives
+
+The [stimulus preset](../configs/train_nuclr_joint_stimulus_150k.yaml) keeps
+the split, original per-probe capacities, augmentations, same-neuron positives,
+equal-probe loss and schedule above. Only VB and VC override the 120-second
+limit. Each first view is uniform over the continuous starts where a complete
+20-second window fits inside one labeled epoch and the valid recording.
+The second start is independently uniform across all such starts with the
+same label on the same insertion, including repeated blocks. The views may
+overlap. Labels describe stimulus types, without matching individual images
+or trials. Removing the cap also changes the distribution of time differences.
+
+Gabors take precedence over the overlapping VB spontaneous annotation.
+Post-Gabor gray screen is distinct from other spontaneous intervals. Separate
+movie and grating labels, active behavior and passive replay stay distinct.
+Unlabeled time, gaps and straddling windows are ineligible. The registry reads
+native VC epochs or verified sidecars and selects the private repaired session
+816200189 on Betty. IBL keeps the original two-view sampler and its 120-second cap.
+
+The full-B200 preset enables Triton recomputation for all six temporal attention
+layers (`triton_kernels=temporal`). The optional `temporal_ffn` mode also fuses
+the feed-forward projections, GEGLU and dropout. The `stock` control keeps the
+original compiled kernels with the same sampling policy. These modes preserve
+checkpoint keys. The source kernels come from revisions `5ce7cc5` and `7475e9c`.
+Use the same implementation for a matched time-only control by overriding
+`views.same_stimulus_datasets=null` and choosing a distinct tracking name.
+
+Run checks only on authorized resources from the selected checkout. Each
+validation requires its own output path and saves no training weights.
+
+- CPU — `python -m scripts.validate_stimulus_pairs --output <path>`
+  checks a full epoch of timestamps, exact IBL replay and one tokenized
+  optimizer batch. Add `--workstation` for the workstation data root.
+- Full B200 — `python -m scripts.validate_probe_window_pretraining --config train_nuclr_joint_stimulus_150k --output <new-path> --artifact-root <store> --warmup-updates 3 --timed-updates 8`.
+  Add `--triton-kernels temporal_ffn` to check the optional mode. Inspect
+  `kernel_check` for fixed-input loss, output and gradient errors and timing.
+  The check requires absolute loss difference below 0.02, relative L2 output
+  error below 3% and gradient error below 5%. Fixed micro-batch timing excludes
+  data loading and optimizer work. Use the timed live updates for throughput.
+- For authorized training, pass `--config train_nuclr_joint_stimulus_150k` to
+  `scripts.run_allen_pretraining`. Match the validated mode with
+  `--override triton_kernels=<mode>`. Use the original frozen config on resume.
 
 #### Execution and tracking
 

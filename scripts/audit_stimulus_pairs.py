@@ -10,55 +10,16 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 import numpy as np
 
+from src.datasets.stimulus_pairs import GAP, POST, annotations, timeline
+
 
 REG = "configs/registries/allen_full_non_opto_ibl.json"
 SPLIT = "configs/splits/allen_ibl_inductive_pretrain_probe_qc.json"
 JOINT = "configs/train_nuclr_joint_inductive_probe_window_150k.yaml"
 BASE = "configs/train_nuclr_allen_ibl_full.yaml"
 ALLEN = {"allen_visual_behavior": "VB", "allen_visual_coding": "VC"}
-GAP = "unlabeled"
-POST = "post_gabor_spontaneous"
 DUR, LIMIT = 20., 120.
 QUAD = {n: np.polynomial.legendre.leggauss(n) for n in (12, 24)}
-
-
-def annotations(f, dataset):
-    """Return stimulus epochs, preserving repeats and protocol-specific labels."""
-    if dataset == "VB":
-        return [(float(a), float(b), name)
-                for name, group in f["intervals/blocks"].items()
-                if name not in ("domain", "optotagging") and "start" in group and "end" in group
-                for a, b in zip(group["start"][:], group["end"][:], strict=True)]
-    from src.datasets.allen_sessions import text
-    g = f["stimulus_epochs"]
-    return [(float(a), float(b), text(k)) for a, b, k in
-            zip(g["start"][:], g["end"][:], g["type"][:], strict=True)
-            if text(k) not in ("optotagging", "domain")]
-
-
-def timeline(valid, raw):
-    """Use actual valid time. Stimulus overrides the overlapping VB gray-screen label."""
-    labels = {"gabor": "gabors", "flash": "flashes"}
-    raw = [(a, b, labels.get(k, k)) for a, b, k in raw]
-    gabor_end, = [b for a, b, k in raw if k == "gabors"]
-    flash_start, = [a for a, b, k in raw if k == "flashes"]
-    assert 280 < flash_start - gabor_end < 300
-    result = []
-    for lo, hi in valid:
-        cuts = sorted({lo, hi} | {t for a, b, _ in raw for t in (a, b) if lo < t < hi})
-        for a, b in zip(cuts, cuts[1:]):
-            active = [(k, j) for j, (l, h, k) in enumerate(raw) if l < b and h > a]
-            named = [(k, j) for k, j in active if k != "spontaneous"]
-            if len(named) > 1:
-                raise ValueError(f"Overlapping named stimuli: {named}")
-            k, j = (named or active or [(GAP, -1)])[0]
-            if k == "spontaneous" and a >= gabor_end and b <= flash_start:
-                k = POST
-            if result and result[-1][1:] == (a, k, j):
-                result[-1] = (result[-1][0], b, k, j)
-            else:
-                result.append((a, b, k, j))
-    return [(a, b, k) for a, b, k, _ in result]
 
 
 def cells(valid, epochs):
@@ -193,7 +154,6 @@ def write(path, rows):
         w.writerows(rows)
 
 def run(out, data, sampler, ds):
-    import h5py
     from src.artifacts.store import write_json
 
     per_session, timeline_rows, meta = [], [], {}
@@ -210,8 +170,7 @@ def run(out, data, sampler, ds):
         dataset, sid, desc = data._recordings[rid]
         name = ALLEN[dataset]
         valid = desc["intervals"]
-        with h5py.File(data.registry.path(dataset, sid), "r") as f:
-            raw = annotations(f, name)
+        raw = annotations(data.registry, dataset, sid)
         protocol = name if name == "VB" else ("BO" if any(k=="natural_scenes" for _,_,k in raw) else "FC")
         epochs = timeline(valid, raw)
         catalog[rid] = ([a for a,_,_ in epochs], epochs)

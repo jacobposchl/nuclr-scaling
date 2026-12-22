@@ -73,9 +73,19 @@ class ProbeUnitDropout:
 
 
 class ProbeContrastiveDatasetWrapper(ContrastiveDatasetWrapper):
-    def enable_two_views(self, max_distance, seed):
+    def enable_two_views(self, max_distance, seed, *, stimulus_domains=None):
         super().enable_two_views(max_distance, seed)
+        self._stimulus_domains = stimulus_domains or {}
         self._worker_seed = None
+
+    def _get_second_view(self, v):
+        domain = self._stimulus_domains.get(v.recording_id)
+        if domain is None:
+            return super()._get_second_view(v)
+        other = deepcopy(v)
+        other.start = domain.partner(v.start, v.end, self._rng)
+        other.end = other.start + domain.duration
+        return other
 
     def __getitem__(self, index):
         if not self._two_view:

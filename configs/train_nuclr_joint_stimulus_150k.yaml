@@ -1,0 +1,14 @@
+defaults:
+  - train_nuclr_joint_inductive_probe_window_150k
+  - _self_
+
+# These sources override the inherited 120 s cap. IBL retains that cap.
+views:
+  same_stimulus_datasets: [allen_visual_behavior, allen_visual_coding]
+
+# Full B200. Keep the original compiled spatial and feed-forward path by
+# default. temporal_ffn additionally fuses GEGLU projections and dropout.
+triton_kernels: temporal
+wandb:
+  name: nuclr-joint-stimulus-150k-${triton_kernels}
+  tags: [nuclr, pretraining, joint, inductive, probe_window, same_stimulus]

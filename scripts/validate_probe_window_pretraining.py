@@ -56,6 +56,66 @@ def check_sampler():
             raise AssertionError("Invalid sampling domain accepted")
 
 
+def check_kernels(trainer, batch):
+    """Compare the installed kernels with compiled PyTorch on the same real inputs."""
+    from statistics import median
+    import torch
+    from src.utils import instantiate, move_to_device
+
+    x = move_to_device(batch, trainer.device)
+    model, objective = trainer.model, trainer.ssl_loss
+    reference = instantiate(trainer.cfg.model).to(trainer.device).train()
+    reference.load_state_dict(model.state_dict(), strict=True)
+    reference.enable_compiled_kernels()
+    rng = torch.cuda.get_rng_state()
+
+    def run(encoder):
+        encoder.zero_grad(set_to_none=True)
+        objective.zero_grad(set_to_none=True)
+        torch.cuda.set_rng_state(rng)
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            z = encoder(**x["model_inputs"])
+            loss, logs = objective(x=z, seqlen=x["unit_seqlen"], unit_ids=x["unit_ids"],
+                                   probe_ids=x["probe_ids"], prefix="train/")
+        if logs["train/loss_weight"] != len(x["unit_seqlen"]) // 2:
+            raise ValueError("Wrong probe count in kernel check")
+        loss.backward()
+        return z.detach().float(), float(loss.detach())
+
+    def measure(encoder):
+        # Warm compilation and compare with dropout active and the RNG reset.
+        z, loss = run(encoder)
+        gradients = torch.cat([p.grad.detach().flatten().float() for module in (encoder, objective)
+                               for p in module.parameters() if p.requires_grad])
+        if not (math.isfinite(loss) and torch.isfinite(z).all() and torch.isfinite(gradients).all()):
+            raise ValueError("Nonfinite output, gradient or loss in kernel check")
+        torch.cuda.synchronize()
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            run(encoder)
+            torch.cuda.synchronize()
+            times.append(time.perf_counter() - start)
+        encoder.zero_grad(set_to_none=True)
+        objective.zero_grad(set_to_none=True)
+        return z, loss, gradients, median(times)
+
+    def relative(a, b):
+        return float((a - b).norm() / b.norm().clamp_min(1e-12))
+
+    expected, baseline, grad, seconds = measure(reference)
+    actual, fused, candidate, fused_seconds = measure(model)
+    torch.cuda.set_rng_state(rng)
+    checks = dict(mode=trainer.cfg.triton_kernels, reference_loss=baseline, fused_loss=fused,
+                  output_relative_l2=relative(actual, expected), gradient_relative_l2=relative(candidate, grad),
+                  reference_seconds=seconds, fused_seconds=fused_seconds,
+                  fixed_microbatch_speedup=seconds/fused_seconds)
+    if not (abs(fused - baseline) < .02 and checks["output_relative_l2"] < .03
+            and checks["gradient_relative_l2"] < .05):
+        raise ValueError(f"Fixed-input BF16 kernel comparison failed: {checks}")
+    return checks
+
+
 def main():
     from src.nuclr_runtime import configure_nuclr_allocator
     configure_nuclr_allocator()
@@ -64,6 +124,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--artifact-root", required=True)
     parser.add_argument("--config", default="train_nuclr_joint_inductive_probe_window_150k")
+    parser.add_argument("--triton-kernels", choices=["stock", "temporal", "temporal_ffn"])
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--timed-updates", type=int, default=100)
     args = parser.parse_args()
@@ -99,6 +160,12 @@ def main():
         result["synthetic_sampler_checks"] = "passed"
         with initialize_config_dir(config_dir=str(Path("configs").resolve()), version_base="1.2"):
             cfg = compose(config_name=args.config)
+        if args.triton_kernels:
+            cfg.triton_kernels = args.triton_kernels
+        if cfg.get("triton_kernels", "stock") != "stock":
+            gpu = torch.cuda.get_device_properties(0)
+            if "B200" not in gpu.name or gpu.total_memory < 160 * 2**30:
+                raise ValueError("Joint Triton validation expects a full B200")
         assert cfg.model.dim == 256 and not cfg.model.get("rate_separation", False)
         assert cfg.batch_size > 0 and cfg.batch_size % cfg.micro_batch_size == 0
         assert cfg.num_epochs > 0
@@ -124,6 +191,10 @@ def main():
         assert sessions == {"allen_visual_behavior": 88, "allen_visual_coding": 42, "ibl_brain_wide_bench_2026": 391}
         assert len(sampler) == 460829
         assert trainer.optimizer_steps_per_epoch == math.ceil(len(sampler) / cfg.batch_size)
+        if cfg.views.get("same_stimulus_datasets"):
+            from scripts.validate_stimulus_pairs import check_epoch
+            result["stimulus_check"] = check_epoch(trainer)
+            save()
         indices = list(sampler)
         assert Counter(x.recording_id for x in indices) == sampler.probe_capacities
         batch_ranges = {d: [cfg.batch_size, 0] for d in sampler.dataset_shares}
@@ -163,8 +234,14 @@ def main():
             assert all(torch.isfinite(p.grad).all() for group in trainer.optimizer.param_groups
                        for p in group["params"] if p.grad is not None)
 
-        torch.cuda.reset_peak_memory_stats()
         iterator = iter(trainer.train_loader)
+        if cfg.get("triton_kernels", "stock") != "stock":
+            from itertools import chain
+            first = next(iterator)
+            result["kernel_check"] = check_kernels(trainer, first)
+            save()
+            iterator = chain([first], iterator)
+        torch.cuda.reset_peak_memory_stats()
         measured_start = None
         for update in range(args.warmup_updates + args.timed_updates):
             if update == args.warmup_updates:
