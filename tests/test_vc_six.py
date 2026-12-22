@@ -9,6 +9,23 @@ from scripts import run_vc_six as vc
 from src.trainers.gradient_accumulation import GradientAccumulator
 
 
+def test_compiler_headers(tmp_path, monkeypatch):
+    import os
+    import sys
+    monkeypatch.setenv('CPATH', 'other')
+    with pytest.raises(FileNotFoundError):
+        vc.compiler_headers(tmp_path)
+    (tmp_path / 'Python.h').touch()
+    version = tmp_path / 'patchlevel.h'
+    version.write_text('#define PY_MAJOR_VERSION 2\n')
+    with pytest.raises(ValueError):
+        vc.compiler_headers(tmp_path)
+    version.write_text(f'#define PY_MAJOR_VERSION {sys.version_info.major}\n'
+                       f'#define PY_MINOR_VERSION {sys.version_info.minor}\n')
+    vc.compiler_headers(tmp_path)
+    assert os.environ['CPATH'] == str(tmp_path.resolve()) + os.pathsep + 'other'
+
+
 def test_composed_config_and_exact_region_policy(tmp_path):
     with hydra.initialize_config_dir(config_dir=str(Path('configs').resolve()), version_base='1.2'):
         cfg = hydra.compose(config_name=vc.PRESET,

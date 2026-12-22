@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -22,6 +23,18 @@ EXPECTED_COUNTS = {'released': (167, 293, 195), 'strict': (165, 270, 190)}
 
 def read(path):
     return Path(path).read_text(encoding='utf-8')
+
+
+def compiler_headers(path):
+    """Point this job's compiler at an existing matching CPython header tree."""
+    path = path.resolve(strict=True)
+    if not (path / 'Python.h').is_file():
+        raise FileNotFoundError(path / 'Python.h')
+    version = read(path / 'patchlevel.h')
+    for key, number in zip(('MAJOR', 'MINOR'), sys.version_info[:2]):
+        if not re.search(rf'^#define\s+PY_{key}_VERSION\s+{number}\b', version, re.M):
+            raise ValueError('CPython header version mismatch')
+    os.environ['CPATH'] = os.pathsep.join(filter(None, (str(path), os.getenv('CPATH'))))
 
 
 def registry_for(source, data_root, *, broad=False):
@@ -211,7 +224,11 @@ def main():
     for key in ('store', 'work', 'repaired-session', 'repair-sha', 'labels', 'plan'):
         parser.add_argument('--' + key, required=True)
     parser.add_argument('--stage', choices=['audit', 'train', 'evaluate', 'all'], required=True)
+    parser.add_argument('--python-include', type=Path)
     args = parser.parse_args()
+    if args.python_include:
+        compiler_headers(args.python_include)
+    os.environ.setdefault('TORCHINDUCTOR_COMPILE_THREADS', '1')
     from src.artifacts.store import ArtifactStore, write_json
     from src.artifacts.lifecycle import working_path
     from src.utils.run_resources import require_idle_gpu
