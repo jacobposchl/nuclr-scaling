@@ -31,9 +31,14 @@ class GradientAccumulator:
     reproduces the loss over the combined window pairs.
     """
 
-    def __init__(self, optimizer, *, weighted):
+    def __init__(self, optimizer, *, weighted, max_grad_norm=None):
+        if max_grad_norm is not None:
+            import math
+            if not math.isfinite(max_grad_norm) or max_grad_norm <= 0:
+                raise ValueError("max_grad_norm must be finite and positive")
         self.optimizer = optimizer
         self.weighted = weighted
+        self.max_grad_norm = max_grad_norm
         self.weight = 0.0
         self.logs = {}
         self.optimizer.zero_grad()
@@ -58,6 +63,11 @@ class GradientAccumulator:
                         parameter.grad.div_(self.weight)
         logs = {key: value if key == "train/loss_weight" else value / self.weight
                 for key, value in self.logs.items()}
+        if self.max_grad_norm is not None:
+            # Clip the normalized gradient once per optimizer update.
+            from torch.nn.utils import clip_grad_norm_
+            parameters = [p for g in self.optimizer.param_groups for p in g["params"]]
+            clip_grad_norm_(parameters, self.max_grad_norm, error_if_nonfinite=True)
         self.optimizer.step()
         self.optimizer.zero_grad()
         self.weight = 0.0

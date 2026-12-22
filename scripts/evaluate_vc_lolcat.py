@@ -114,17 +114,19 @@ def inventory(store, path, run_id, expected, encoder):
     return entries
 
 
-def vc_evaluation_sessions(records, sessions):
+def vc_evaluation_sessions(records, sessions, *, eval_only=False):
     vc = [s for s in records if s['dataset_id'] == 'allen_visual_coding']
     selected = [s for s in vc if s['split'] == 'eval']
-    if (len(vc) != 58 or len({s['session_id'] for s in vc}) != 58
-            or sum(s['split'] == 'pretrain' for s in vc) != 42 or len(sessions) != 16
+    expected = 16 if eval_only else 58
+    if (len(vc) != expected or len({s['session_id'] for s in vc}) != expected
+            or sum(s['split'] == 'pretrain' for s in vc) != expected - 16 or len(sessions) != 16
+            or (eval_only and len(records) != expected)
             or sorted(s['session_id'] for s in selected) != sessions):
         raise ValueError('Unexpected VC evaluation cohort')
     return sorted(selected, key=lambda s: s['session_id'])
 
 
-def read_features(store, cid, tagged):
+def read_features(store, cid, tagged, *, eval_only=False):
     import h5py
     from src.artifacts.store import file_digest
     root = store.path('collections', cid)
@@ -141,7 +143,7 @@ def read_features(store, cid, tagged):
         raise ValueError('Unexpected encoder width')
     sessions = sorted({r['session_id'] for r in tagged.values()})
     vectors, animals, meta = {}, {}, []
-    for s in vc_evaluation_sessions(index['sessions'], sessions):
+    for s in vc_evaluation_sessions(index['sessions'], sessions, eval_only=eval_only):
         sid, shard = s['session_id'], s['shard']
         units = json.loads(checked(shard+'/units.json').read_text())
         windows = json.loads(checked(shard+'/windows.json').read_text())
@@ -195,7 +197,7 @@ def evaluate(x, y, groups, folds, pool, fit):
     return calls, macro(y, calls), inner, scores
 
 
-def run(store, stage, entries, tagged, plan, workers):
+def run(store, stage, entries, tagged, plan, workers, *, eval_only=False):
     from scripts.decode_pretrain_eval_cosmos import fit_logreg
     from src.artifacts.store import write_json
     from sklearn.linear_model import LogisticRegression  # Load numerical libraries before setting limits.
@@ -212,7 +214,7 @@ def run(store, stage, entries, tagged, plan, workers):
     ref = None
     with threadpool_limits(limits=1), ThreadPoolExecutor(max_workers=workers) as pool:
         for e in entries:
-            x, meta = read_features(store, e['collection_id'], tagged)
+            x, meta = read_features(store, e['collection_id'], tagged, eval_only=eval_only)
             if ref is not None and ref != meta:
                 raise ValueError('Units or windows changed between checkpoints')
             ref = meta

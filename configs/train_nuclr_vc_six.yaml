@@ -1,0 +1,35 @@
+# Six named Visual Coding areas. The launcher writes the exact registry and
+# computes the nearest whole-epoch budget to 50k updates from the train split.
+defaults:
+  - train_nuclr_allen_ibl_full
+  - _self_
+
+dataset:
+  registry: null
+  split_manifest: configs/splits/vc_pretrain_only.json
+
+num_epochs: null
+batch_size: 128
+micro_batch_size: 16
+num_workers: 16
+pin_memory: true
+compile_kernels: true
+views:
+  duration: 10.0
+  max_distance: 30.0
+
+model:
+  ctx_duration: 10.0
+  t_layers: 2
+  st_layers: 2
+  lin_dropout: 0.2
+
+max_grad_norm: 1.0
+ckpt:
+  every_n_epochs: 5
+  save_last: true
+  resume: false
+
+wandb:
+  name: vc-six-areas-50k
+  tags: [nuclr, pretraining, vc_only, inductive, visual_cortex]

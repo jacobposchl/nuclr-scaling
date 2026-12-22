@@ -48,7 +48,7 @@ class NuCLRPreTrainer(Trainer):
         if ckpt is not None:
             self.ckpt_cfg = DictConfig(ckpt["cfg"])
             if self.cfg.ckpt.resume:
-                for key in ("batch_size", "micro_batch_size"):
+                for key in ("batch_size", "micro_batch_size", "max_grad_norm"):
                     if self.cfg.get(key) != self.ckpt_cfg.get(key):
                         raise ValueError(f"Cannot change {key} when resuming optimizer state; "
                                          "use ckpt.resume=false for a new run")
@@ -77,7 +77,8 @@ class NuCLRPreTrainer(Trainer):
             self.train_collector.reset()
 
         accumulator = GradientAccumulator(
-            self.optimizer, weighted=self.cfg.get("micro_batch_size") is not None
+            self.optimizer, weighted=self.cfg.get("micro_batch_size") is not None,
+            max_grad_norm=self.cfg.get("max_grad_norm"),
         )
         for batch_index, X in enumerate(self.logger.get_pbar(self.train_loader, prefix="train"), 1):
             # All ranks must agree before entering DDP forward/backward.
