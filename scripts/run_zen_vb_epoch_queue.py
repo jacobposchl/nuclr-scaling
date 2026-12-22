@@ -17,7 +17,7 @@ sys.path.insert(0, str(PROJECT))
 from src.artifacts.lifecycle import atomic_json
 
 
-def publish_selected_checkpoint(folder, artifact_root, label=None):
+def publish_selected_checkpoint(folder, artifact_root, label=None, *, link_selected=False):
     import torch
     from omegaconf import OmegaConf
     from src.artifacts.store import ArtifactStore
@@ -47,8 +47,15 @@ def publish_selected_checkpoint(folder, artifact_root, label=None):
     if ccf is not None:
         provenance["ccf"] = ccf
         provenance["parents"].append(dict(kind="analyses", id=ccf["artifact_id"]))
+    if link_selected:
+        # The training subprocess has exited. Finalize its selected weights
+        # before linking them. The rolling last.pt is always independent.
+        if source.is_symlink() or source.stat().st_nlink != 1:
+            raise ValueError("Expected newly written decoder weights")
+        source.chmod(source.stat().st_mode & ~0o222)
     artifact_id = ArtifactStore(artifact_root).publish_checkpoint(
         source, provenance, label=label or f"ZEN VB E{folder.name[1:]}{' + CCF' if ccf else ''} selected decoder", remove_source=False,
+        link_finalized=link_selected,
         provenance_files=[source.parent / name for name in ("commit_id.txt", "diff.patch")
                           if (source.parent / name).exists()])
     metric = "r2" if config.get("task") == "running_speed" else "balanced_accuracy"

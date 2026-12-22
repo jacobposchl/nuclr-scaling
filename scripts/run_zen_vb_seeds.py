@@ -132,7 +132,7 @@ def extract(args):
         raise
 
 
-def baseline(folder, store, data_root, item):
+def baseline(folder, store, data_root, item, *, link_selected=False):
     """Validate and train the reference no-CCF decoder on one collection."""
     def stage(name, command):
         with stage_environment() as env, (folder / f'{name}.log').open('x') as log:
@@ -163,7 +163,8 @@ def baseline(folder, store, data_root, item):
                     f"wandb.name=zen-vb-reward-nuclr-s{item['seed']}-e{item['epoch']}-zen-s{DECODER_SEED}-noccf",
                     'ckpt.every_n_epochs=null', 'ckpt.publish_best=false'])
     result = publish_selected_checkpoint(folder, str(store.root),
-        f"ZEN VB reward NuCLR-VB10M s{item['seed']} E{item['epoch']} ZEN-s{DECODER_SEED} no-CCF selected decoder")
+        f"ZEN VB reward NuCLR-VB10M s{item['seed']} E{item['epoch']} ZEN-s{DECODER_SEED} no-CCF selected decoder",
+        link_selected=link_selected)
     (folder / 'exit_code').write_text('0\n')
     return result
 
@@ -206,6 +207,8 @@ def reused_baseline(store, seed, run_id, epoch, folder):
 def fits(args):
     # Local metrics only, as in the earlier reference and CCF decoders.
     os.environ['WANDB_MODE'] = 'disabled'
+    if args.require_optimized:
+        os.environ['ZEN_RUNTIME'] = 'optimized'
     store = ArtifactStore(args.artifact_root)
     entries = [dict(e, baseline=None) for e in read(args.collections)]
     entries += [reused_baseline(store, int(s), r, int(e), b) for s, r, e, b in args.ccf_only]
@@ -228,6 +231,10 @@ def fits(args):
     queue = root / 'queue.json'
     request = dict(commit=commit, collections=entries, ccf_artifact=args.ccf_artifact, ccf_wavelengths_um=grid,
                    decoder_seed=DECODER_SEED)
+    if args.require_optimized:
+        request['zen_runtime'] = 'optimized'
+    if args.link_selected:
+        request['link_selected'] = True
     if queue.exists() and {k: v for k, v in read(queue).items() if k != 'commit'} != \
             {k: v for k, v in request.items() if k != 'commit'}:
         raise ValueError('Queue request changed; choose a new root')
@@ -247,7 +254,7 @@ def fits(args):
             folder = root / f"s{entry['seed']}-e{entry['epoch']}"
             folder.mkdir()  # An incomplete earlier attempt must be inspected, never overwritten.
             print(f"s{entry['seed']} E{entry['epoch']}: no-CCF baseline", flush=True)
-            plain = baseline(folder, store, data_root, entry)
+            plain = baseline(folder, store, data_root, entry, link_selected=args.link_selected)
         else:
             # Reuse the completed reference fit; only its CCF partner is new.
             folder = Path(entry['baseline'])
@@ -286,6 +293,10 @@ def main():
     first.add_argument('--python-include', type=Path)
     first.add_argument('--workers', type=int, default=4)
     second = commands.add_parser('fits')
+    second.add_argument('--require-optimized', action='store_true',
+                        help='Fail if either new fit cannot use the workstation ZEN runtime')
+    second.add_argument('--link-selected', action='store_true',
+                        help='Share finalized best.pt bytes with the artifact store, keeping both paths')
     second.add_argument('--collections', type=Path, required=True, help='collections.json written by extract')
     second.add_argument('--ccf-artifact', required=True)
     second.add_argument('--ccf-wavelengths', nargs='+', type=float, required=True)

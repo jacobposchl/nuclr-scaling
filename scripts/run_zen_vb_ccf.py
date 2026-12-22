@@ -245,7 +245,8 @@ def run_pair(args, root, baseline, commit, expected_epoch=None, expected_analysi
                 label = f"ZEN VB {task} paper seed-42 + CCF selected decoder" if paper else None
             if label is None and task == "running_speed":
                 label = f"ZEN VB running speed E{encoder_epoch} + CCF selected decoder"
-            state.update(publish_selected_checkpoint(output, artifact_root, label=label))
+            state.update(publish_selected_checkpoint(output, artifact_root, label=label,
+                                                      link_selected=getattr(args, "link_selected", False)))
             (output / "exit_code").write_text("0\n")
             state.update(state="complete")
             (root / "exit_code").write_text("0\n")

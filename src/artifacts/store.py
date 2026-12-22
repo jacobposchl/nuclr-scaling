@@ -314,13 +314,14 @@ class ArtifactStore:
         return artifact_id
 
     def publish_checkpoint(self, path, training_provenance, label="", remove_source=False,
-                           provenance_files=()):
+                           provenance_files=(), *, link_finalized=False):
         """Publish retained checkpoint bytes and their provenance atomically.
 
         New products own their weights. Re-registering a legacy reference keeps
         its ID and manifest intact and materializes its bytes separately. Use
         remove_source only for a retained, completed write, never rolling resume
-        state. A retry after interruption is idempotent.
+        state. A retry after interruption is idempotent. link_finalized is for
+        completed, read-only weights whose original name must also be kept.
         """
         # A producer may deliberately rewrite a working filename which already
         # has a historical relocation. Publish the bytes it just wrote.
@@ -328,13 +329,18 @@ class ArtifactStore:
         if remove_source and direct.is_symlink():
             raise ValueError("Cannot retire a checkpoint through a symbolic link")
         source = (direct if direct.exists() else self.resolve_path(path)).resolve(strict=True)
+        if link_finalized and (remove_source or direct.is_symlink() or not direct.is_file()
+                               or source.stat().st_mode & 0o222):
+            raise ValueError("Only a finalized read-only checkpoint can share published storage")
         checksum = file_digest(source)
         recipe = {"checkpoint_sha256": checksum, "training": training_provenance}
         with self.build("checkpoints", recipe, label,
                         parents=training_provenance.get("parents", ())) as (stage, artifact_id):
             if stage is not None:
                 destination = stage / "checkpoint.pt"
-                if remove_source:
+                if link_finalized:
+                    os.link(source, destination)
+                elif remove_source:
                     try:
                         os.link(source, destination)
                     except OSError:
