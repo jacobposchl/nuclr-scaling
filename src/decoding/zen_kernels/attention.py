@@ -1,4 +1,4 @@
-"""Experimental attention backward and dropout/GELU for one ZEN profile.
+"""Attention backward and dropout/GELU for ZEN reward.
 
 Only dense, unmasked, ragged BF16 attention at D=64, H=4. The native
 forward supplies the exact output and logsumexp. No attention dropout.
@@ -319,7 +319,7 @@ class RewardCross(torch.autograd.Function):
     def forward(ctx, q, kv, table, cq, ck, mq, mk, audit):
         from torch.nn.attention.varlen import AuxRequest
         from torch_brain.nn import RotaryTimeEmbedding
-        from scripts.zen_rotary_triton import apply_rotation
+        from src.decoding.zen_kernels.rotary import apply_rotation
         from src.nn import rotary_attention
 
         if (mq != 1 or q.shape != (len(cq) - 1, 4, 64) or len(cq) != len(ck)
@@ -347,6 +347,6 @@ class RewardCross(torch.autograd.Function):
         args = (q, k, v, out, grad, lse, cq, ck, 1, ctx.mk)
         dq, dkv = cross_backward(*args, table=table)
         if ctx.audit is not None:
-            from scripts.check_zen_attention import check_cross
+            from src.decoding.zen_kernels.check_attention import check_cross
             check_cross(args, table, dq, dkv, ctx.audit)
         return dq, dkv, None, None, None, None, None, None

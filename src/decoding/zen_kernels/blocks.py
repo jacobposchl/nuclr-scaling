@@ -1,4 +1,4 @@
-"""Experimental kernels only for ZEN's packed 256-wide BF16 context path.
+"""Kernels for ZEN's packed 256-wide BF16 context path.
 
 Match the FP32 arithmetic order in PyTorch v2.10.0 ATen CUDA
 layer_norm_kernel.cu and ActivationGeluKernel.cu, including the casts on
@@ -14,7 +14,7 @@ import triton.language as tl
 from torch.autograd.function import once_differentiable
 from torch_brain.nn import RotaryTimeEmbedding
 
-from scripts.zen_rotary_triton import _Inverse, apply_rotation
+from src.decoding.zen_kernels.rotary import _Inverse, apply_rotation
 from src.nn import rotary_attention
 
 
@@ -207,7 +207,7 @@ class _DropGelu(torch.autograd.Function):
             raise ValueError("Expected BF16 FFN preactivation")
         ctx.fused = isinstance(table, tuple)
         if ctx.fused:
-            from scripts.zen_attention_triton import drop_gelu
+            from src.decoding.zen_kernels.attention import drop_gelu
             if audit is not None:
                 state = torch.cuda.get_rng_state()
             y, mask = drop_gelu(x, table[0], 512)
@@ -287,7 +287,7 @@ def _cross_forward(layer, fast, audit, x_q, x_ctx, rotary_q, rotary_ctx, seqlen_
     q = layer.rotate(q, rotary_q, 1)
     kv = layer.to_kv(layer.norm_context(x_ctx))
     if fast and torch.is_grad_enabled():
-        from scripts.zen_attention_triton import RewardCross
+        from src.decoding.zen_kernels.attention import RewardCross
         cq, mq = rotary_attention._seqlen_to_cuseq(seqlen_q)
         ck, mk = rotary_attention._seqlen_to_cuseq(seqlen_ctx)
         y = RewardCross.apply(q, kv, rotary_ctx, cq, ck, mq, mk, audit)
@@ -316,7 +316,7 @@ def _mlp(net, table, audit, x):
 def block_kernels(trainer, audit=None, fast=False, fast_cross=None):
     """Opt in only inside fused_rotations. Leave small query operations alone."""
     if fast:
-        from scripts.zen_attention_triton import activation_tables
+        from src.decoding.zen_kernels.attention import activation_tables
         table = activation_tables()
     else:
         table = derivative_table()

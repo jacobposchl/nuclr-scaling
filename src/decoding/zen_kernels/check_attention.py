@@ -5,9 +5,9 @@ import traceback
 import torch
 import triton
 
-from scripts.zen_attention_triton import activation_tables, backward, cross_backward, drop_gelu
-from scripts.zen_rotary_triton import apply_rotation
-from scripts.zen_blocks_triton import activation_backward
+from src.decoding.zen_kernels.attention import activation_tables, backward, cross_backward, drop_gelu
+from src.decoding.zen_kernels.rotary import apply_rotation
+from src.decoding.zen_kernels.blocks import activation_backward
 
 
 def errors(xs, ys):
@@ -149,7 +149,7 @@ def check_cross(args, table, dq, dkv, audit):
 
 
 def warmup():
-    from scripts.zen_blocks_triton import activation_backward
+    from src.decoding.zen_kernels.blocks import activation_backward
     tables = activation_tables()
     for rows in (5, 211456):
         x = torch.randn(rows, 1024, dtype=torch.bfloat16, device="cuda")
@@ -179,8 +179,8 @@ def warmup():
 def paired_replay(trainer, out):
     """Within-process comparison. No optimizer, data wait, EMA or validation."""
     from time import perf_counter
-    from scripts.zen_rotary_triton import fused_rotations
-    from scripts.zen_blocks_triton import block_kernels
+    from src.decoding.zen_kernels.rotary import fused_rotations
+    from src.decoding.zen_kernels.blocks import block_kernels
     from src.metrics.metrics import LOSS_DICT
     from src.utils.util import move_to_device
 

@@ -1,4 +1,4 @@
-"""Experimental rotary operation for the packed BF16 VB decoder only.
+"""Rotary operation for the packed BF16 VB decoder only.
 
 The supplied cos/sin table is fixed. Keep the eager BF16 casts on both
 products, including the transpose used for the input gradient. A token can

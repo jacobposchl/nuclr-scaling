@@ -6,65 +6,18 @@ The optional evaluation cache is RAM-only. Never reuse training examples.
 """
 import hashlib
 import json
-import math
 import os
 import statistics
 from itertools import islice
 from time import perf_counter
 from unittest.mock import patch
 
-import numpy as np
 import torch
-from torch.utils.data import DataLoader
+
+from src.decoding.zen_loaders import evaluation_loader, fingerprint, private_copy
 
 SPLITS = ("train", "val", "test")
 COUNTS = dict(train=156, val=36, test=13)
-
-
-def fingerprint(batch):
-    """Digest every input, target, shape, dtype and ordered trial identifier."""
-    sha = hashlib.sha256()
-    size = 0
-
-    def visit(x):
-        nonlocal size
-        if isinstance(x, torch.Tensor):
-            x = x.detach().cpu().contiguous().numpy()
-        if isinstance(x, np.ndarray) and not x.dtype.hasobject:
-            sha.update(str((x.shape, x.dtype.str)).encode())
-            sha.update(memoryview(np.ascontiguousarray(x)).cast("B"))
-            size += x.nbytes
-        elif isinstance(x, dict):
-            sha.update(b"{")
-            for k in sorted(x):
-                visit(k)
-                visit(x[k])
-            sha.update(b"}")
-        elif isinstance(x, (tuple, list, np.ndarray)):
-            sha.update(b"[")
-            for v in x:
-                visit(v)
-            sha.update(b"]")
-        else:
-            sha.update(repr(x).encode() + b"\0")
-
-    visit(batch)
-    return sha.hexdigest(), size
-
-
-def _private(x):
-    # Release worker-owned shared memory and file descriptors as we go.
-    if isinstance(x, torch.Tensor):
-        return x.clone()
-    if isinstance(x, dict):
-        return {k: _private(v) for k, v in x.items()}
-    if isinstance(x, tuple):
-        return tuple(_private(v) for v in x)
-    if isinstance(x, list):
-        return [_private(v) for v in x]
-    if isinstance(x, np.ndarray):
-        return x.copy()
-    return x
 
 
 class _AuditCollate:
@@ -79,17 +32,6 @@ class _AuditCollate:
         end = perf_counter()
         return batch, dict(pid=os.getpid(), digest=digest, size=size,
                            collate=audit-start, audit=end-audit, ready=end)
-
-
-def _eval_loader(original, workers):
-    if (original.sampler.sampler.shuffle or original.drop_last or original.pin_memory
-            or original.batch_size != 128):
-        raise ValueError("Unexpected VB evaluation sampler")
-    # Queue the entire fixed split once. There are 36 and 13 batches.
-    return DataLoader(original.dataset, batch_size=original.batch_size, sampler=original.sampler,
-                      collate_fn=original.collate_fn, num_workers=workers,
-                      multiprocessing_context=original.multiprocessing_context,
-                      persistent_workers=True, prefetch_factor=math.ceil(len(original)/workers))
 
 
 def _rng():
@@ -112,7 +54,7 @@ def measure_loaders(trainer, out, mode):
     if reuse:
         # Training keeps its exact worker count and NumPy unit-dropout streams.
         for s, n in (("val", 3), ("test", 2)):
-            loaders[s] = _eval_loader(loaders[s], n)
+            loaders[s] = evaluation_loader(loaders[s], n)
             setattr(trainer, s + "_loader", loaders[s])
 
     events = []
@@ -162,7 +104,7 @@ def measure_loaders(trainer, out, mode):
             received = perf_counter()
             waits.append(received - tick)
             if prefetch and s != "train":
-                batch = _private(batch)
+                batch = private_copy(batch)
                 cache[s].append((batch, meta))
             copies.append(perf_counter() - received if prefetch and s != "train" else 0.)
             if i == 1:

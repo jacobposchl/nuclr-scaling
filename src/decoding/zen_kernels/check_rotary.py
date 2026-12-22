@@ -7,7 +7,7 @@ import torch
 import triton
 from torch_brain.nn import RotaryTimeEmbedding
 
-from scripts.zen_rotary_triton import fused_rotations, rotate, _Inverse
+from src.decoding.zen_kernels.rotary import fused_rotations, rotate, _Inverse
 from src.metrics.metrics import LOSS_DICT
 from src.utils.util import move_to_device
 
@@ -74,14 +74,14 @@ def check(trainer, out, blocks=False, fast=False):
     with torch.random.fork_rng(devices=[0]):
         report["synthetic_cases"] = test_rotations()
         if blocks:
-            from scripts.check_zen_blocks import synthetic
-            from scripts.zen_blocks_triton import block_kernels
+            from src.decoding.zen_kernels.check_blocks import synthetic
+            from src.decoding.zen_kernels.blocks import block_kernels
             report["blocks"] = synthetic(True)
             write()
             if not report["blocks"]["passed"]:
                 raise ValueError("Block verification failed")
             if fast:
-                from scripts.check_zen_attention import warmup
+                from src.decoding.zen_kernels.check_attention import warmup
                 report["fast_reward"] = warmup()
     write()
     torch.cuda.empty_cache()

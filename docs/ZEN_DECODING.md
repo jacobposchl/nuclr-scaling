@@ -4,6 +4,28 @@ Dated results below retain their original path labels. Resolve those historical
 paths through `artifacts/catalog/locations.json`; current launch examples write
 under `artifacts/.working/`.
 
+## Workstation default for VB reward
+
+New `train_zen_vb` and `train_zen_vb_ccf` fits use `zen_runtime=auto`.
+On the Penn workstation RTX 5090, the standard frozen VB reward decoder uses
+the optimized runtime with or without CCF. This applies to both arms of
+`scripts/run_zen_vb_seeds.py fits`. Other hosts, Slurm jobs, running speed,
+and unsupported configurations keep the reference implementation.
+
+The optimized path checks Triton kernels before training, uses native
+FlashAttention for context attention, overlaps next-epoch training input
+preparation with evaluation, and caches only fixed validation and test inputs
+in CPU memory. Worker counts are 25/3/2. Evaluation still runs on each
+scheduled epoch with the original EMA dropout and validation selection.
+Tracking, checkpoint retention and publication follow the chosen launcher.
+
+The result configuration and training checkpoints record the resolved
+`zen_runtime`. To reproduce the older implementation, set
+`zen_runtime=reference` in Hydra or `ZEN_RUNTIME=reference` for a queue.
+Training resumes keep the saved runtime. Older checkpoints without the field
+use the reference path. A requested optimized run fails on incompatible
+hardware. Standalone evaluation retains the reference implementation.
+
 ## Current reference replication (December 11)
 
 `train_zen_vb` now reproduces the original Allen reward task: **0 to +0.8

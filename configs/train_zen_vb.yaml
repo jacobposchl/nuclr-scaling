@@ -7,6 +7,8 @@ defaults:
   - _self_
 
 task: reward
+# New compatible VB reward fits on the lab RTX 5090 use the checked kernels and loaders.
+zen_runtime: ${oc.env:ZEN_RUNTIME,auto}
 # Reproduce the reference's EMA dropout and metric dtype, including its eval bug.
 zen_reference_behavior: true
 data_root: ${oc.env:VB_DATA_ROOT,/vast/projects/dyer1/lab/shared/neural_data}

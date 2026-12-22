@@ -225,11 +225,11 @@ def main():
         raise RuntimeError("Expected a single visible GPU")
     torch.cuda.set_device(0)
     if args.attention_probe:
-        from scripts.check_zen_attention import probe
+        from src.decoding.zen_kernels.check_attention import probe
         probe(out)
         return
     if args.blocks == "probe":
-        from scripts.check_zen_blocks import probe
+        from src.decoding.zen_kernels.check_blocks import probe
         probe(out)
         return
     stop = "null" if args.full_fit else (3 if args.loader_study else 1)
@@ -237,7 +237,8 @@ def main():
         f"artifact_root={args.artifact_root.resolve()}", f"data_root={args.data_root.resolve()}",
         f"output_dir={out}", f"unit_encoder.collection_id={args.collection}",
         f"ccf.artifact_id={args.ccf}", f"stop_after_epochs={stop}",
-        "disable_pbar=true",
+        # Profiling selects its kernels and loaders independently of production.
+        "disable_pbar=true", "zen_runtime=reference",
         "ckpt.every_n_epochs=null", "ckpt.publish_best=false",
         "decoder.ccf_wavelengths_um=[32000,16000,8000,4000,2000,1000,500,250,125,62.5,31.25,15.625]",
     ]
@@ -257,24 +258,24 @@ def main():
         trainer = instantiate(cfg.trainer, cfg=cfg)
         print(f"Trainer setup {perf_counter() - start:.3f} s", flush=True)
         if args.paired_replay:
-            from scripts.check_zen_attention import paired_replay
+            from src.decoding.zen_kernels.check_attention import paired_replay
             paired_replay(trainer, out)
         elif args.rotary == "check":
-            from scripts.check_zen_rotary import check
+            from src.decoding.zen_kernels.check_rotary import check
             check(trainer, out, blocks=args.blocks == "fused", fast=args.fast_reward)
         elif args.rotary == "triton":
-            from scripts.zen_rotary_triton import fused_rotations
-            from scripts.check_zen_rotary import test_rotations
+            from src.decoding.zen_kernels.rotary import fused_rotations
+            from src.decoding.zen_kernels.check_rotary import test_rotations
             start = perf_counter()
             with torch.random.fork_rng(devices=[0]):
                 cases = test_rotations()
                 if args.blocks == "fused":
-                    from scripts.check_zen_blocks import synthetic
-                    from scripts.zen_blocks_triton import block_kernels
+                    from src.decoding.zen_kernels.check_blocks import synthetic
+                    from src.decoding.zen_kernels.blocks import block_kernels
                     if not synthetic()["passed"]:
                         raise ValueError("Block verification failed")
                     if args.fast_reward:
-                        from scripts.check_zen_attention import warmup
+                        from src.decoding.zen_kernels.check_attention import warmup
                         warmup()
             torch.cuda.synchronize()
             torch.cuda.empty_cache()

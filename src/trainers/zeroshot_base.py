@@ -60,6 +60,10 @@ class ZeroshotBehaviorTrainer(Trainer):
             raise ValueError("This comparison requires frozen unit embeddings")
         if self.cfg.dataset.get("split_pretrain_across_trials", False):
             raise ValueError("ZEN uses disjoint recording splits, not pretrain trial splits")
+        if "zen_runtime" in self.cfg:
+            from src.decoding.zen_runtime import resolve_runtime
+            self.cfg.zen_runtime = resolve_runtime(self.cfg, ckpt)
+            self.logger.info(f"ZEN runtime: {self.cfg.zen_runtime}")
         if not 0 <= self.cfg.lr.rise < self.cfg.num_epochs:
             raise ValueError("lr.rise must be >= 0 and less than num_epochs")
         self.protocol = decoder_protocol(self.cfg)
@@ -112,6 +116,13 @@ class ZeroshotBehaviorTrainer(Trainer):
                 self._publish_results(evaluation_only=True)
             self.logger.finish()
             return result
+        if self.cfg.get("zen_runtime") == "optimized" and self.epoch < self.cfg.num_epochs:
+            from src.decoding.zen_runtime import optimized_fit
+            with optimized_fit(self):
+                return self._fit()
+        return self._fit()
+
+    def _fit(self):
         if self.cfg.val.first:
             self.val_epoch()
         end_epoch = self.cfg.num_epochs
@@ -120,11 +131,16 @@ class ZeroshotBehaviorTrainer(Trainer):
             if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
                 raise ValueError("stop_after_epochs must be a positive integer or null")
             end_epoch = min(end_epoch, self.epoch + limit)
-        for epoch in range(self.epoch, end_epoch):
+        start_epoch = self.epoch
+        for epoch in range(start_epoch, end_epoch):
             self.epoch = epoch
             self.logger.info(f"Decoder epoch {epoch + 1}/{self.cfg.num_epochs}")
             started = time.perf_counter()
             self.train_epoch()
+            if self.cfg.get("zen_runtime") == "optimized" and epoch + 1 < end_epoch:
+                # Start the next shuffled epoch during validation. Early stopping
+                # can discard the pending iterator without applying any updates.
+                self.train_loader.prefetch(epoch + 1)
             trained = time.perf_counter()
             stop = False
             if epoch % self.cfg.val.every_n_epochs == 0 or epoch == end_epoch - 1:
@@ -142,6 +158,9 @@ class ZeroshotBehaviorTrainer(Trainer):
             if stop:
                 self.logger.info(f"Early stopping after epoch {epoch + 1}")
                 break
+        if self.cfg.get("zen_runtime") == "optimized" and start_epoch < end_epoch:
+            self.val_loader.verify_cache()
+            self.test_loader.verify_cache()
         if self.cfg.get("artifact_root") is not None:
             self._publish_results()
         self.logger.finish()

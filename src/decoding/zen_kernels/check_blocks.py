@@ -5,7 +5,7 @@ from time import perf_counter
 import torch
 import triton
 
-from scripts.zen_blocks_triton import (
+from src.decoding.zen_kernels.blocks import (
     norm_forward, norm_backward, activation_backward, derivative_table, _Packed,
 )
 
