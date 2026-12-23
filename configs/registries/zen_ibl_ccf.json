@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "root": "/home/jposchl/data/processed",
+  "datasets": {
+    "ibl_brain_wide_bench_2026": {
+      "directory": "ibl_brain_wide_bench_2026",
+      "subdirectories": [
+        "pretrain",
+        "eval"
+      ],
+      "session_id_format": "uuid",
+      "subject_namespace": "ibl",
+      "domain": "domain",
+      "probe_key": "probe_id",
+      "region_key": "region_allen",
+      "unit_policy": "all_units_retained_by_source_preprocessing",
+      "notes": "Build the ZEN CCF table from coordinate and QC metadata in pretrain and eval. Model training uses separate split definitions."
+    }
+  }
+}
