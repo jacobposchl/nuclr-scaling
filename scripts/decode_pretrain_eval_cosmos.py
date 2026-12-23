@@ -22,7 +22,7 @@ PARENT='fa86f77d727ae9375b21f3c793897cd79402e039917cb377b6190a0a2b937f5f'
 CLASSES=('CB','CNU','CTXsp','HB','HPF','HY','Isocortex','MB','OLF','TH')
 
 
-def fit_logreg(features,labels,classes):
+def fit_logreg(features,labels,classes,*,C=1.0):
     """Match src/utils/emb_evaluator/classifiers.py with balanced=True."""
     from sklearn.exceptions import ConvergenceWarning
     from sklearn.linear_model import LogisticRegression
@@ -31,7 +31,7 @@ def fit_logreg(features,labels,classes):
     if set(labels)!=set(classes) or len(classes)<2 or not np.isfinite(features).all():
         raise ValueError('Invalid training data')
     model=Pipeline([('scaler',StandardScaler()),('classifier',LogisticRegression(
-        max_iter=1000,solver='newton-cg',class_weight='balanced'))])
+        C=C,max_iter=1000,solver='newton-cg',class_weight='balanced'))])
     with warnings.catch_warnings():
         warnings.simplefilter('error',ConvergenceWarning)
         model.fit(np.asarray(features,dtype=np.float64),labels)
