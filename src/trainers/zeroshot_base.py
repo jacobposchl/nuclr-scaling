@@ -8,7 +8,7 @@ import shutil
 import time
 
 from omegaconf import OmegaConf
-from src.decoding.protocol import decoder_protocol
+from src.decoding.protocol import IBL_TARGET, decoder_protocol
 
 from hydra.utils import instantiate
 import numpy as np
@@ -51,8 +51,10 @@ class ZeroshotBehaviorTrainer(Trainer):
         if self.cfg.get("zen_reference_behavior", False):
             if self.accumulation_steps != 1:
                 raise ValueError("Reference ZEN behavior requires direct batches, without accumulation")
-            if (self.cfg.dataset.get("reward_protocol") != "change_aligned"
-                    or float(self.cfg.dataset.get("context_window", 0)) != .8):
+            if self.cfg.dataset.get("_target_") != IBL_TARGET and (
+                self.cfg.dataset.get("reward_protocol") != "change_aligned"
+                or float(self.cfg.dataset.get("context_window", 0)) != .8
+            ):
                 raise ValueError("Reference ZEN behavior requires the 0.8s change-aligned reward protocol")
         if self.cfg.finetune_rid is not None:
             raise ValueError("Use the fixed ZEN split; finetuning is a separate protocol")

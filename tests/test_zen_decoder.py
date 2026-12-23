@@ -8,11 +8,13 @@ import unittest
 from unittest.mock import patch
 
 import h5py
+from hydra import compose, initialize_config_dir
+from hydra.utils import instantiate
 import numpy as np
 from omegaconf import OmegaConf
 import torch
 from torch_brain.batching import collate
-from torch_brain.data import Data, Interval
+from torch_brain.data import Data, Interval, IrregularTimeSeries
 
 from src.artifacts.store import ArtifactStore
 from src.decoding.protocol import split_manifest
@@ -74,6 +76,8 @@ class ZenDecoderTests(unittest.TestCase):
         ds = IBLBrainWideBench2026.__new__(IBLBrainWideBench2026)
         ds.schema, ds.regime, ds.task = "bwb_v0.1.0", "eval", "reward"
         ds.split_pretrain_across_trials = False
+        ds.enable_behavior()
+        self.assertFalse(ds.normalize_behavior)
         rec = Data(domain=Interval(0., 10.),
                    ts1_test_domain=Interval(6., 10.), ts2_test_domain=Interval(0., 4.),
                    task_aligned_intervals=Data(domain=Interval(0., 10.),
@@ -84,6 +88,43 @@ class ZenDecoderTests(unittest.TestCase):
         ds.regime = "pretrain"
         intervals = ds._get_behavior_sampling_domain(rec, "train")
         np.testing.assert_array_equal(intervals.start, [1., 7.])
+
+    def test_release_normalizes_per_recording_with_reference_domains(self):
+        # Wheel statistics come from movement windows only. The target session
+        # has a validation window with a large value that must not affect them.
+        def recording(rid, offset):
+            domain = Interval(0., 8.)
+            times = np.array([.1, .6, 1.5, 3.1, 7.1])
+            movement = Interval(start=np.array([0., 3., 7.]), end=np.array([1., 4., 8.]))
+            return Data(
+                domain=domain, session=Data(id=rid),
+                ts1_train_domain=Interval(0., 2.), ts1_test_domain=Interval(7., 8.),
+                task_aligned_intervals=Data(domain=domain, movement_window=movement),
+                wheel=IrregularTimeSeries(timestamps=times, domain=domain,
+                                          wheel_speed=np.array([1., 3., 100., 40., 5.]) + offset),
+                whisker=IrregularTimeSeries(timestamps=times, domain=domain,
+                                            whisker_motion_energy=np.array([1., 2., 3., 4., 9.]) + offset),
+                ts1_normalize=Data(whisker=Data(whisker_motion_energy=Data(mean=3. + offset, std=2.))),
+                pretrain_normalize=Data(whisker=Data(whisker_motion_energy=Data(mean=5. + offset, std=4.))))
+
+        recordings = {"a": recording("a", 0.), "b": recording("b", 12.)}
+        for regime, split in [("eval", "test"), ("pretrain", "train"), ("pretrain", "val")]:
+            for task in ("wheel_speed", "whisker"):
+                with self.subTest(regime=regime, split=split, task=task):
+                    ds = IBLBrainWideBench2026.__new__(IBLBrainWideBench2026)
+                    ds.schema, ds.regime, ds.task = "bwb_v0.1.0", regime, task
+                    ds.split_pretrain_across_trials = False
+                    ds.split, ds._recording_ids = split, list(recordings)
+                    ds.get_recording = recordings.__getitem__
+                    ds.enable_behavior()
+                    if task == "wheel_speed":
+                        vals = [1., 3.] if regime == "eval" else [1., 3., 40., 5.]
+                        expected = (5. - np.mean(vals)) / np.std(vals)
+                    else:
+                        expected = 3. if regime == "eval" else 1.
+                    for rec in recordings.values():
+                        y = collate([ds.get_target(rec.slice(7., 8.))])
+                        torch.testing.assert_close(y["values"], torch.tensor([[expected]], dtype=torch.float32))
 
     def test_one_epoch_pilot_preserves_full_schedule_and_saves(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -143,6 +184,36 @@ class ZenDecoderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaisesRegex(ValueError, "Duplicate"):
                 self.legacy_table(folder, ids=("same", "same"))
+
+    def test_ibl_cache_pads_missing_ids_and_nan_coordinates_even_for_unmatched_split(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cache.pt"
+            meta = {"dataset": "IBLBrainWideBench2026", "domains": "train+val",
+                    "window_length": 20., "step": 10.}
+            torch.save({"train_embs": torch.tensor([[float("nan"), 2.]], dtype=torch.float64),
+                        "eval_embs": torch.tensor([[3., 4.]], dtype=torch.float64),
+                        "train_uids": ["a/u1"], "eval_uids": ["b/u1"], "meta": meta}, path)
+            config_dir = Path(__file__).resolve().parents[1] / "configs"
+            with initialize_config_dir(version_base="1.2", config_dir=str(config_dir)):
+                cfg = compose(config_name="train_zen_ibl",
+                              overrides=[f"unit_encoder.embs_path='{path.as_posix()}'"])
+            table = instantiate(cfg.unit_encoder)
+            self.assertFalse(table.embs.requires_grad)
+            rec = SimpleNamespace(units=SimpleNamespace(id=np.array(["c/u1", "c/u2"]),
+                                                        qc_neural=np.array(["PASS", "FAIL"])))
+            ds = SimpleNamespace(split="test", recording_ids=["c"], get_recording=lambda rid: rec)
+            table.connect_datasets(ds)
+            self.assertEqual(table.provenance["coverage"]["test"]["missing_units"], 1)
+            self.assertEqual(json.loads(json.dumps(table.provenance))["extraction_metadata"], meta)
+            data = SimpleNamespace(units=SimpleNamespace(id=np.array(["b/u1", "c/u1", "a/u1"])))
+            indices = collate([table.tokenize(data)])["unit_idx"]
+            torch.testing.assert_close(table(indices), torch.tensor([[3., 4.], [0., 0.], [0., 2.]]))
+            for dataset in ("ibl_brain_wide_bench_2026", "allen_visual_behavior"):
+                with self.assertRaisesRegex(ValueError, "no QC-retained neurons matched"):
+                    EmbTable(embs_path=path, missing_policy="zero", dataset_id=dataset).connect_datasets(ds)
+            with self.assertRaisesRegex(ValueError, "Reference IBL"):
+                EmbTable(embs_path=path, reference_ibl_cache=True, missing_policy="zero",
+                         dataset_id="allen_visual_behavior")
 
     def test_collection_means_and_namespace(self):
         with tempfile.TemporaryDirectory() as folder:

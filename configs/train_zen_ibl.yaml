@@ -3,10 +3,13 @@ defaults:
   - trainer: nuclr_behavior
   - decoder: patched_transformer_v2a
   - dataset: ibl_brain_wide_bench_2026
-  - unit_encoder: zen_nuclr_ibl_e10
+  - unit_encoder: zen_ibl_cache
   - _self_
 
 task: whisker  # whisker, wheel_speed, reward
+# ZEN eval uses dropout on the EMA copy and the decoder's original output dtype.
+# To reproduce the old E10 port set unit_encoder=zen_nuclr_ibl_e10 zen_reference_behavior=false.
+zen_reference_behavior: true
 data_root: ${oc.env:IBL_DATA_ROOT,/vast/projects/dyer1/lab/shared/ibl-benchmark/data/processed/v0.1.0/selected_units}
 artifact_root: artifacts
 output_dir: ${artifact_root}/.working/pretraining/zen-ibl/${task}/${now:%Y%m%d-%H%M%S-%f}

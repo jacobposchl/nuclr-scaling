@@ -16,11 +16,31 @@ PROJECT = Path(__file__).resolve().parents[1]
 
 
 class ZenConfigTests(unittest.TestCase):
+    def test_ibl_defaults_use_explicit_cache_and_reference_evaluation(self):
+        with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):
+            for name in ("train_zen_ibl", "train_zen_ibl_ccf"):
+                cfg = compose(config_name=name)
+                self.assertTrue(OmegaConf.is_missing(cfg.unit_encoder, "embs_path"))
+                cfg = compose(config_name=name, overrides=["unit_encoder.embs_path=ibl.pt"])
+                self.assertEqual(cfg.unit_encoder.embs_path, "ibl.pt")
+                self.assertEqual(cfg.unit_encoder.missing_policy, "zero")
+                self.assertTrue(cfg.unit_encoder.reference_ibl_cache)
+                self.assertEqual(cfg.unit_encoder.ctx_duration, 20.)
+                self.assertFalse(cfg.unit_encoder_train.enable)
+                self.assertTrue(cfg.zen_reference_behavior)
+                self.assertTrue(cfg.model_ema.enable)
+                self.assertIsNone(cfg.micro_batch_size)
+                self.assertEqual(cfg.dataset.schema, "bwb_v0.1.0")
+                legacy = compose(config_name=name, overrides=[
+                    "unit_encoder=zen_nuclr_ibl_e10", "zen_reference_behavior=false"])
+                self.assertFalse(legacy.zen_reference_behavior)
+                self.assertEqual(legacy.unit_encoder.missing_policy, "error")
+
     def test_all_tasks_and_embedding_presets_match_reference_protocol(self):
         references = json.loads((PROJECT / "configs/references/zen_ibl_may01.json").read_text())["runs"]
         with initialize_config_dir(version_base="1.2", config_dir=str(PROJECT / "configs")):
             for task, run in references.items():
-                for embeddings in ("zen_reference", "zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10",
+                for embeddings in ("zen_ibl_cache", "zen_reference", "zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10",
                                    "zen_nuclr_42m_deep_e5", "zen_nuclr_42m_deep_e10"):
                     cfg = OmegaConf.to_container(compose(config_name="train_zen_ibl", overrides=[
                         f"task={task}", f"unit_encoder={embeddings}"]), resolve=True)

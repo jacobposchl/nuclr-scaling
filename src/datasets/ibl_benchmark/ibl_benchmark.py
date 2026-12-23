@@ -222,6 +222,12 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
             self._set_normalization_coeffs()
 
     def _set_normalization_coeffs(self):
+        """Use each recording's own ZEN statistics, including held-out recordings.
+
+        Wheel uses motion-aligned train intervals (the full recording for
+        pretrain/validation, causal train for evaluation). Whisker uses the
+        corresponding stored statistics. Reward bypasses normalization.
+        """
         self.normalization_coeffs = {}
 
         desc = "Computing Normalization Coeffs"
@@ -249,8 +255,6 @@ class IBLBrainWideBench2026(BehaviorDatasetMixin, SpikingDatasetMixin, Dataset):
                     vals = np.concat(vals, axis=0)
 
                     ans = (vals.mean(axis=0), vals.std(axis=0))
-                    # rms = np.sqrt(np.mean(np.square(vals), axis=0))
-                    # ans = (0, rms)
                 case _:
                     raise NotImplementedError(f"Not impl for {self.task}")
 
