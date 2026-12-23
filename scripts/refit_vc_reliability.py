@@ -1,5 +1,6 @@
 """Refit C=1 VC probes after filtering both sides of each original mouse fold.
 
+Sweep 0–30% at the nearest checkpoint to 50k, or use 5% at all checkpoints.
 The eligibility input is one byte per released neuron in sorted unit-ID order.
 Each byte is the largest passing integer reliability threshold from 0 to 30.
 """
@@ -24,7 +25,7 @@ THRESHOLDS = list(range(31))
 EXCLUDED = 255
 
 
-def inputs(store):
+def inputs(store, *, all_checkpoints=False):
     tagged = lolcat.read_labels(store, VC_LABELS)  # Verifies the released session/unit/class hash.
     units = sorted(tagged)
     sessions = sorted({row['session_id'] for row in tagged.values()})
@@ -45,16 +46,22 @@ def inputs(store):
             raise ValueError('Unexpected VC labels or mouse folds')
         cohort['plan'] = lolcat.parse_plan(text)
         entries = recipe['entries']
-        i = min(range(len(entries)), key=lambda j: abs(entries[j]['steps'] - 50_000))
-        entry = entries[i]
-        if entry['epoch'] != EPOCHS[name]:
-            raise ValueError(f'Unexpected nearest checkpoint for {name}')
         with np.load(checked(store, parent, 'predictions.npz')) as saved:
             for key, value in cohort.items():
                 np.testing.assert_array_equal(saved[key], value)
-            baseline.append(saved['predictions'][i])
-        points.append(dict(pretraining=name, run='9203680a702b' if vis else recipe['run'],
-                           source=JOINT_STORE if name == 'Joint' else '.', eval_only=vis, **entry))
+            archived = saved['predictions']
+        if archived.shape != (len(entries), len(units)):
+            raise ValueError(f'Incomplete saved predictions for {name}')
+        indices = range(len(entries))
+        if not all_checkpoints:
+            nearest = min(indices, key=lambda j: abs(entries[j]['steps'] - 50_000))
+            if entries[nearest]['epoch'] != EPOCHS[name]:
+                raise ValueError(f'Unexpected nearest checkpoint for {name}')
+            indices = [nearest]
+        for i in indices:
+            baseline.append(archived[i])
+            points.append(dict(pretraining=name, run='9203680a702b' if vis else recipe['run'],
+                               source=JOINT_STORE if name == 'Joint' else '.', eval_only=vis, **entries[i]))
     return tagged, dict(**cohort, animals=animals, baseline=np.stack(baseline)), points
 
 
@@ -82,20 +89,26 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def run(store, stage, tagged, cohort, points, cutoff):
+def run(store, stage, tagged, cohort, points, cutoff, thresholds=THRESHOLDS):
     y, groups = cohort['labels'], cohort['groups']
     # Make the original folds first. A stricter cutoff can remove an entire test mouse.
     folds = [(i, tr, te) for i, k, tr, te in lolcat.splits(groups, cohort['plan']) if k == 0]
-    eligible = cutoff[None, :] >= np.asarray(THRESHOLDS)[:, None]
+    eligible = cutoff[None, :] >= np.asarray(thresholds)[:, None]
+    if thresholds == [5]:
+        np.testing.assert_array_equal(np.bincount(y[eligible[0]]), [92, 139, 90])
+        if len({p['collection_id'] for p in points}) != 117 or len(set(groups[eligible[0]])) != 16:
+            raise ValueError('Expected 117 VC checkpoints and 16 retained mice')
     predictions = np.full((len(points), *eligible.shape), EXCLUDED, dtype=np.uint8)
     scores, fits = [], []
+    reference = {}
     for j, point in enumerate(points):
         source = ArtifactStore(store.root / point['source'])
-        x, _ = lolcat.read_features(source, point['collection_id'], tagged, eval_only=point['eval_only'])
-        for t, keep in enumerate(eligible):
+        x, meta = lolcat.read_features(source, point['collection_id'], tagged, eval_only=point['eval_only'])
+        if reference.setdefault(point['pretraining'], meta) != meta:
+            raise ValueError('VC units or windows changed between checkpoints')
+        for t, keep, calls in zip(thresholds, eligible, predictions[j], strict=True):
             key = dict(dataset='VC', pretraining=point['pretraining'], run=point['run'], epoch=point['epoch'],
                        optimizer_steps=point['steps'], C=1, min_trial_reliability_pct=t)
-            calls = predictions[j, t]
             for i, tr, te in folds:
                 train, test = tr[keep[tr]], te[keep[te]]
                 if not len(test):
@@ -123,17 +136,19 @@ def run(store, stage, tagged, cohort, points, cutoff):
                 row[f'mice_{label}'] = len(set(groups[mask]))
             row.update({f'f1_{label}_pct': 100 * value for label, value in zip(TYPES, per_class)})
             scores.append(dict(**row, collection_id=point['collection_id'], checkpoint_id=point['checkpoint_id']))
-        print('Verified baseline and refit 31 thresholds for', point['pretraining'], flush=True)
-    if len(scores) != 93 or len(fits) != 1431:
+        print(f"Refit {len(thresholds)} cutoff(s) at {point['pretraining']} E{point['epoch']}", flush=True)
+    expected = (117, 1872) if thresholds == [5] else (93, 1431)
+    if (len(scores), len(fits)) != expected:
         raise ValueError('Incomplete VC reliability sweep')
     write_csv(stage / 'metrics.csv', scores)
     write_csv(stage / 'folds.csv', fits)
-    np.savez_compressed(stage / 'predictions.npz', **cohort, thresholds=THRESHOLDS,
+    np.savez_compressed(stage / 'predictions.npz', **cohort, thresholds=thresholds,
                         eligibility_pct=cutoff, eligible=eligible, predictions=predictions,
                         pretraining=[p['pretraining'] for p in points],
                         collections=[p['collection_id'] for p in points],
                         checkpoints=[p['checkpoint_id'] for p in points])
-    write_json(stage / 'summary.json', dict(C=1., fits=len(fits), scores=len(scores), exact_C1_replays=3,
+    write_json(stage / 'summary.json', dict(C=1., fits=len(fits), scores=len(scores),
+               exact_C1_replays=len(points) if 0 in thresholds else 0,
                max_iterations=max(r['iterations'] for r in fits), excluded_prediction=EXCLUDED))
 
 
@@ -142,15 +157,18 @@ def main():
     parser.add_argument('--store', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--eligibility-hex', required=True)
+    parser.add_argument('--all-checkpoints-at-5pct', action='store_true',
+                        help='Refit every checkpoint using only cells with at least 5%% reliability')
     args = parser.parse_args()
     raw = bytes.fromhex(args.eligibility_hex)
     if len(raw) != 655 or hashlib.sha256(raw).hexdigest() != ELIGIBILITY_SHA:
         parser.error('Expected the verified 655 released VC reliability cutoffs')
     store = ArtifactStore(args.store)
-    tagged, cohort, points = inputs(store)
+    thresholds = [5] if args.all_checkpoints_at_5pct else THRESHOLDS
+    tagged, cohort, points = inputs(store, all_checkpoints=args.all_checkpoints_at_5pct)
     recipe = dict(
         operation='refit_vc_reliability', VC=VC, VC_labels=VC_LABELS, points=points,
-        cohort_sha256=lolcat.COHORT_SHA, plan_sha256=lolcat.PLAN_SHA, thresholds_pct=THRESHOLDS,
+        cohort_sha256=lolcat.COHORT_SHA, plan_sha256=lolcat.PLAN_SHA, thresholds_pct=thresholds,
         eligibility_hex=raw.hex(), eligibility_sha256=ELIGIBILITY_SHA,
         source='artifacts/.working/vc-trial-reliability-01a29afb/measure.py, evaluation rows',
         audit_run_info_sha256='9f3b7c465f00821120dc9a23afc6e815ec42d02b46553a7a2c635ceb702731d0',
@@ -166,10 +184,12 @@ def main():
     parents = [dict(kind='analyses', id=aid) for aid in (VC_LABELS, *VC.values())]
     args.output.mkdir(exist_ok=True, parents=True)
     write_json(args.output / 'resolved.json', recipe)
-    with store.build('analyses', recipe, 'VC reliability sweep with fresh C=1 probes', parents) as (stage, aid):
+    label = ('VC checkpoints at 5% reliability with fresh C=1 probes' if args.all_checkpoints_at_5pct
+             else 'VC reliability sweep with fresh C=1 probes')
+    with store.build('analyses', recipe, label, parents) as (stage, aid):
         if stage is not None:
             with threadpool_limits(limits=1):
-                run(store, stage, tagged, cohort, points, np.frombuffer(raw, dtype=np.uint8))
+                run(store, stage, tagged, cohort, points, np.frombuffer(raw, dtype=np.uint8), thresholds)
     manifest = store.read('analyses', aid, verify=True)
     for name in manifest['files']:
         (args.output / name).write_bytes((store.path('analyses', aid) / name).read_bytes())
