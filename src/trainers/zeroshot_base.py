@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader
 from torch import Tensor
 
 from src.metrics.metrics import METRIC_DICT
+from src.utils.run_resources import init_tensor_worker
 from src.utils.stitcher import BehaviorStitcher
 from src.samplers import DistributedSamplerWrapper
 from src.samplers.trial_sampler import TrialSampler
@@ -432,6 +433,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             collate_fn=ds.collate_fn,
             batch_size=self.micro_batch_size,
             num_workers=self.cfg.num_workers,
+            worker_init_fn=init_tensor_worker,
             multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
             persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
             pin_memory=self.cfg.pin_memory,
@@ -477,6 +479,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             collate_fn=ds.collate_fn,
             batch_size=self.micro_batch_size,
             num_workers=self.cfg.num_workers,
+            worker_init_fn=init_tensor_worker,
             multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
             persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
             pin_memory=self.cfg.pin_memory,
@@ -515,6 +518,7 @@ class ZeroshotBehaviorTrainer(Trainer):
             collate_fn=ds.collate_fn,
             batch_size=self.micro_batch_size,
             num_workers=self.cfg.num_workers,
+            worker_init_fn=init_tensor_worker,
             multiprocessing_context=mp.get_context("fork") if multi_wrkrs else None,
             persistent_workers=multi_wrkrs and self.cfg.persistent_workers,
             pin_memory=self.cfg.pin_memory,

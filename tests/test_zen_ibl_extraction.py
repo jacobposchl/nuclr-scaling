@@ -18,6 +18,7 @@ from scripts.extract_zen_ibl import extract, sampling_intervals, zen_tokenize
 from src.artifacts.store import file_digest
 from src.models.unit_encoders.emb_table import EmbTable
 from src.models.unit_encoders.nuclr import NuCLR
+from src.utils.run_resources import init_tensor_worker
 
 
 def recording(rid, regime):
@@ -47,6 +48,14 @@ def tiny_model():
 
 
 class ZenIBLExtractionTests(unittest.TestCase):
+    def test_long_job_tmpdir_falls_back_for_linux_worker_sockets(self):
+        with patch("sys.platform", "linux"), patch.object(tempfile, "tempdir", "/tmp/job"):
+            init_tensor_worker(0)
+            self.assertEqual(tempfile.gettempdir(), "/tmp/job")
+            tempfile.tempdir = "/home/jposchl/eden-runs/nuclr-scaling/" + "a" * 32 + "/output"
+            init_tensor_worker(0)
+            self.assertEqual(tempfile.gettempdir(), "/tmp")
+
     def test_original_schema_clips_to_spikes_and_rejects_test_overlap(self):
         rec = SimpleNamespace(
             session=SimpleNamespace(id="r"), spikes=SimpleNamespace(domain=Interval(1., 11.)),

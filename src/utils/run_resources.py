@@ -2,9 +2,20 @@
 
 import csv
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import tempfile
+
+
+def init_tensor_worker(worker_id):
+    """Keep the multiprocessing resource sharer's Unix socket under 108 bytes."""
+    # Eden job output directories can be too long for pymp-*/listener-*.
+    # Only change tempfile's cache in the loader worker, never the parent job.
+    if sys.platform == "linux" and len(os.fsencode(tempfile.gettempdir())) > 68:
+        tempfile.tempdir = "/tmp"
 
 
 def check_free_storage(path, minimum_gib):

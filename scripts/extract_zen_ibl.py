@@ -33,6 +33,7 @@ from src.models.unit_encoders.nuclr import NuCLR
 from src.transforms.drop_qc_neural import DropQCNeuralFailProbes
 from src.utils import move_to_device
 from src.utils.emb_evaluator import EmbeddingCollector
+from src.utils.run_resources import init_tensor_worker
 
 
 ZEN_REVISION = "5090787b6fe099109dddbd8dd484d4db109ed22a"
@@ -88,6 +89,7 @@ def extract_regime(model, regime, args, device):
     loader = DataLoader(
         wrapped, sampler=sampler, collate_fn=partial(wrapped.collate, two_view=False),
         batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=False,
+        worker_init_fn=init_tensor_worker,
     )
     # Enumerate untransformed units just as ZEN does. The QC transform applies
     # to each window only. A unit with zero observations keeps a NaN row.
