@@ -30,9 +30,10 @@ def main():
     parser.add_argument("--task", choices=["whisker", "wheel_speed", "reward"])
     parser.add_argument("--embeddings", choices=["zen_nuclr_ibl_e10", "zen_nuclr_scaled_e10", "zen_nuclr_42m_e10",
                                                "zen_nuclr_42m_deep_e5", "zen_nuclr_42m_deep_e10", "zen_reference",
-                                               "zen_vb_collection", "zen_vb_paper"])
+                                               "zen_ibl_cache", "zen_vb_collection", "zen_vb_paper"])
+    parser.add_argument("--schema", choices=("bwb_v0.1.0", "zen"), help="IBL data layout")
     parser.add_argument("--collection-id", help="Override the frozen embedding collection")
-    parser.add_argument("--embedding-cache", help="Paper VB embedding cache path")
+    parser.add_argument("--embedding-cache", help="Path to frozen IBL or VB embedding table")
     parser.add_argument("--data-root")
     parser.add_argument("--artifact-root")
     parser.add_argument("--after-extraction", help="Require this supervisor JSON to say completed")
@@ -47,15 +48,24 @@ def main():
     if args.batch_size < 1 or args.num_workers < 0:
         parser.error("batch-size must be positive and num-workers nonnegative")
     args.task = args.task or ("reward" if args.dataset == "vb" else "whisker")
-    args.embeddings = args.embeddings or ("zen_vb_collection" if args.dataset == "vb" else "zen_nuclr_ibl_e10")
     if args.dataset == "vb":
+        if args.schema:
+            parser.error("--schema is only valid for IBL")
+        args.embeddings = args.embeddings or "zen_vb_collection"
         collection = args.embeddings == "zen_vb_collection" and args.collection_id and not args.embedding_cache
         paper = args.embeddings == "zen_vb_paper" and args.embedding_cache and not args.collection_id
         if args.task != "reward" or not (collection or paper):
             parser.error("VB requires reward and either zen_vb_collection/--collection-id "
                          "or zen_vb_paper/--embedding-cache")
-    elif args.embeddings in {"zen_vb_collection", "zen_vb_paper"} or args.embedding_cache:
-        parser.error("VB embedding sources require --dataset vb")
+    else:
+        args.embeddings = args.embeddings or ("zen_nuclr_ibl_e10" if args.collection_id else "zen_ibl_cache")
+        if args.embeddings in {"zen_vb_collection", "zen_vb_paper"}:
+            parser.error("VB embedding sources require --dataset vb")
+        if ((args.embeddings == "zen_ibl_cache") != bool(args.embedding_cache)
+                or (args.embedding_cache and args.collection_id)):
+            parser.error("Use --embedding-cache PATH for zen_ibl_cache, or specify a historical preset alone")
+    if args.embedding_cache:
+        args.embedding_cache = Path(args.embedding_cache).expanduser().resolve(strict=True)
     if args.collection_id and args.embeddings == "zen_reference":
         parser.error("Cannot combine a collection with the legacy ZEN cache")
     require_completed_extraction(args.after_extraction, args.artifact_root)
@@ -75,12 +85,16 @@ def main():
     overrides = [f"task={args.task}", f"unit_encoder={args.embeddings}",
                  f"batch_size={args.batch_size}", f"num_workers={args.num_workers}", "wandb.mode=disabled",
                  "ckpt.enable=false", "disable_pbar=true"]
+    if args.dataset == "ibl":
+        overrides.append(f"zen_reference_behavior={str(args.embeddings == 'zen_ibl_cache').lower()}")
+        if args.schema:
+            overrides.append(f"dataset.schema={args.schema}")
     if args.ccf_artifact:
         overrides.append(f"ccf.artifact_id={args.ccf_artifact}")
     if args.collection_id:
         overrides.append(f"unit_encoder.collection_id={args.collection_id}")
     if args.embedding_cache:
-        overrides.append(f"unit_encoder.embs_path={Path(args.embedding_cache).expanduser().resolve()}")
+        overrides.append(f"unit_encoder.embs_path={json.dumps(args.embedding_cache.as_posix(), ensure_ascii=False)}")
     with initialize_config_dir(version_base="1.2", config_dir=str(project / "configs")):
         config_name = f"train_zen_{args.dataset}" + ("_ccf" if args.ccf_artifact else "")
         cfg = compose(config_name=config_name, overrides=overrides)
@@ -156,6 +170,7 @@ def main():
                 torch.testing.assert_close(predictions, repeated, rtol=0, atol=0)
             report["batches"][phase] = {
                 "loss": loss.item(), "queries": len(predictions),
+                "prediction_dtype": str(predictions.dtype), "target_dtype": str(Y["values"].dtype),
                 "samples": len(Y["seqlen"]), "units": len(X["encoder_input"]["unit_idx"]),
             }
             if args.ccf_artifact:
@@ -173,12 +188,17 @@ def main():
                             torch.cuda.set_rng_state(rng_before_forward, trainer.device)
                         masked = trainer.forward(altered, Y)
                     torch.testing.assert_close(predictions, masked, rtol=0, atol=0)
-        # Both classes are present, unlike a potentially one-class small reward batch.
-        logits = torch.tensor([[-2.], [-1.], [1.], [2.]], device=trainer.device)
-        labels = torch.tensor([[0.], [0.], [1.], [1.]], device=trainer.device)
-        for name in ("binary_bacc", "binary_macro_aurpc", "auroc", "binary_macrof1"):
+        # Guarantee variation for regression and both classes for reward.
+        # Use the same dtypes as the held-out metric path.
+        logits = predictions.new_tensor([[-2.], [-1.], [1.], [2.]])
+        labels = Y["values"].new_tensor([[0.], [0.], [1.], [1.]])
+        if not cfg.get("zen_reference_behavior", False):
+            logits, labels = logits.float(), labels.float()
+        checks = trainer.test_dataset.metric_names
+        for name in checks:
             if not torch.isfinite(METRIC_DICT[name](logits, labels)):
-                raise RuntimeError(f"Invalid reward metric: {name}")
+                raise RuntimeError(f"Invalid {args.task} metric: {name}")
+        report["metrics_checked"] = list(checks)
         report["status"] = "passed"
         report["peak_gpu_bytes"] = torch.cuda.max_memory_allocated()
         output = Path(args.output).expanduser().resolve()

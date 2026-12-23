@@ -100,7 +100,8 @@ class RegionComponentsTests(unittest.TestCase):
             self.assertEqual(derived["recipe"]["sampling"], recipe["sampling"])
             self.assertEqual(derived["recipe"]["parent_collection"], parent)
             for filename in ("index.json", "session-0/units.json", "session-0/windows.json"):
-                self.assertEqual(original["files"][filename], derived["files"][filename])
+                key = str(Path(filename))  # ArtifactStore uses the writing host's path separators.
+                self.assertEqual(original["files"][key], derived["files"][key])
             with h5py.File(store.path("collections", child) / "session-0/embeddings.h5") as f:
                 np.testing.assert_array_equal(f["observation_count"][:], np.arange(1, 25))
                 np.testing.assert_allclose(f["unit_mean"][:], values * .5, rtol=1e-6)

@@ -384,7 +384,7 @@ recorded in the validation summary:
 ```bash
 .venv/bin/python train.py --config-name train_zen_ibl_ccf \
   ccf.artifact_id=COORDINATE_ARTIFACT_ID task=reward \
-  unit_encoder=zen_nuclr_ibl_e10
+  unit_encoder=zen_nuclr_ibl_e10 zen_reference_behavior=false
 ```
 
 Full training is a separate action. An additional batch-512 CCF check passed
@@ -412,7 +412,37 @@ decoder tests passed. For the fixed ZEN splits, usable anatomical inputs are:
 
 Warning alignments remain included. No additional neurons were dropped.
 
-This ports the decoder workflow behind the lab's three reference runs:
+## IBL decoding with frozen ZEN embeddings
+
+The default `train_zen_ibl` workflow follows workstation ZEN `main` at
+`5090787b6fe099109dddbd8dd484d4db109ed22a`. Extract one new cache for each
+encoder checkpoint and reuse it for whisker motion energy, wheel speed and
+reward. Existing full-recording means include activity from the test period.
+They are unsuitable for this comparison.
+
+- `scripts/extract_zen_ibl.py` follows ZEN's `scripts/ibl_benchmark/extract_unit_embs.py`.
+  For both recording groups it intersects the union of train and validation
+  intervals with the spike domain. It preserves gaps and rejects any overlap
+  with test intervals in evaluation recordings. The v0.1.0 mapping uses
+  `pretrain_*` and causal `ts1_*` intervals, respectively.
+- With the 20 s NuCLR checkpoints, the sequential sampler steps by 10 s,
+  drops short intervals and includes the final window ending at the interval
+  boundary. Extraction applies neural QC, uses bfloat16 autocast and averages
+  observations per neuron in float64. The `.pt.json` file records intervals,
+  observation counts and checkpoint and cache hashes.
+- The frozen lookup uses neuron IDs. Missing IDs and NaN coordinates map
+  to zero. The decoder reports coverage and warns about absent IDs, even
+  if a whole split is unmatched. Check these counts before interpreting scores.
+- Validation and test keep **EMA decoder dropout active**. Repeated evaluation
+  can give different scores. Metrics receive stitched predictions and targets
+  in their original dtypes. Training uses direct batches of 512.
+- Normalization is recording-specific. Wheel speed uses the recording's
+  train-domain movement samples. Whisker motion energy uses the stored
+  `pretrain_normalize` or `ts1_normalize` statistics. Reward is binary and
+  unnormalized. The continuous tasks therefore use calibration information
+  from each held-out recording.
+
+The lab's three reference runs document the decoder settings.
 
 - [Whisker motion](https://forge.coreweave.com/wandb/nuclr_zeroshot/final_may01_whisker/runs/x9wfiirx)
 - [Wheel speed](https://forge.coreweave.com/wandb/nuclr_zeroshot/final_may01_wheel_speed/runs/1y4kil8m)
@@ -482,7 +512,7 @@ the release pipeline's documented schema. `dataset.schema=zen` retains the
 original names for older files. Matching architecture and run settings does
 not establish exact reproduction across these processed-data releases.
 
-**Interpretation of our current encoders:** both E10 encoders were pretrained
+Both historical E10 encoders were pretrained
 using all IBL sessions, including the decoder test recordings. Their existing
 collections average full-recording neural windows, including evaluation-time
 activity. Thus this compares held-out behavioral decoding with unsupervised
@@ -492,18 +522,18 @@ encoder-pretraining and embedding-extraction restrictions. The original cache's
 extraction domains have not been audited, so its exact provenance should not be
 inferred from newer extraction scripts in ZEN.
 
-## Configurable embedding sources
+## Historical embedding sources
 
-Use `train_zen_ibl` with `task=whisker`, `task=wheel_speed`, or `task=reward`.
-Change only the `unit_encoder` preset for the initial comparison:
+To reproduce the earlier E10 runs, specify the corresponding `unit_encoder`
+preset and `zen_reference_behavior=false`. The queue and validator apply this
+setting automatically for historical presets.
 
 | Preset | Encoder pretraining | Cache |
 | --- | --- | --- |
-| `zen_nuclr_ibl_e10` (default) | NuCLR, IBL only, E10 | Collection `6611b70c9da3c6c5cd5bd77e8950d0309f2fcb34544b76293a2585480193678e` |
+| `zen_nuclr_ibl_e10` | NuCLR, IBL only, E10 | Collection `6611b70c9da3c6c5cd5bd77e8950d0309f2fcb34544b76293a2585480193678e` |
 | `zen_nuclr_scaled_e10` | NuCLR, VB + VC + IBL, E10 | Collection `59658f60a138831d9ae27777b278d8f5557d8caab2e9abf208c41f20f753d914` |
-| `zen_reference` | Original ZEN NuCLR encoder | Shared `nwrhk6zp.pt` cache |
 
-Both current collections contain all 357 decoder recordings. Runtime preflight
+Both historical collections contain all 357 decoder recordings. Runtime preflight
 also checks every QC-retained neuron, not just the recording IDs. Collection
 rows are matched by recording and original unit ID, never by row position.
 Only the IBL unit means are read from the scaled collection; the much larger
@@ -511,12 +541,9 @@ per-window embedding arrays are not loaded or hashed. Metadata hashes and a
 fingerprint of the consumed means are recorded. This does not verify the whole
 collection's window payloads.
 
-Missing collection embeddings fail before training. The explicit
-`zen_reference` preset reproduces the original cache's zero padding for missing
-neurons and records/warns about its coverage; a completely unmatched split
-always fails. Its compatibility with this particular data release still needs
-runtime validation. The cache itself is read-only. Embeddings remain frozen
-and are not duplicated in every decoder checkpoint.
+Missing collection embeddings fail before training. The original lab cache
+is unavailable for the planned comparison. All embedding sources stay frozen
+and are omitted from decoder checkpoints.
 
 ## Running later, inside an authorized compute step
 
@@ -533,7 +560,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 For an explicitly authorized workstation run, the queue and validation scripts
 accept `--local`. The queue requires an idle GPU and at least 15 GiB free storage.
-Use `--collection-id`, `--artifact-root`, and `--data-root` to select local inputs;
+Use `--embedding-cache`, `--artifact-root`, and `--data-root` to select local inputs;
 the queue forwards those same inputs to its mandatory local GPU preflight.
 `--num-workers` changes the queue's loader concurrency without changing the
 reference batch size or optimization schedule. The queue still requires a frozen
@@ -550,35 +577,44 @@ step; fresh environments should use the consolidated requirements instead:
 export PYTHONPATH="$PWD/.validation-deps/zen-venv:$PWD${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-First run the numeric tests and a bounded real-data check:
+Use absolute paths for the NuCLR checkpoint, processed data root and a fresh
+cache path. For an authorized workstation check, run the following commands.
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -p test_zen_decoder.py -v
-.venv/bin/python scripts/validate_zen_decoder.py \
-  --task whisker --embeddings zen_nuclr_ibl_e10 \
-  --batch-size 2 --output artifacts/.working/validation/zen-validation/ibl-whisker
+.venv/bin/python -m unittest discover -s tests -p 'test_zen*.py' -v
+.venv/bin/python scripts/extract_zen_ibl.py "$checkpoint" \
+  --data-root "$data_root" --out "$cache"
+for task in whisker wheel_speed reward; do
+  .venv/bin/python scripts/validate_zen_decoder.py --local \
+    --task "$task" --embedding-cache "$cache" --data-root "$data_root" \
+    --batch-size 2 --output "$run_root/validation/$task"
+done
 ```
 
-The validation script checks full neuron-ID coverage, takes one optimizer step,
+The validation script reports neuron-ID coverage, takes one optimizer step,
 checks gradients, and runs one validation and test batch. It writes
 `validation.json`; it does not run a full epoch or save training checkpoints.
 Repeat for the other tasks/embedding source before starting comparisons. A
 two-sample check establishes functionality, not batch-512 memory fit or speed.
 
-Examples of full runs, once validated:
+For a full fit after validation, set `task` to one of the three task names.
+The storage-saving overrides below keep local `best.pt` and `last.pt` and
+disable archiving each epoch and each improvement. Preserve the selected
+checkpoint separately when using these overrides.
 
 ```bash
 .venv/bin/python train.py --config-name train_zen_ibl \
-  task=whisker unit_encoder=zen_nuclr_ibl_e10 \
-  output_dir=artifacts/.working/pretraining/zen-ibl/whisker/nuclr-ibl-e10-seed42
-
-.venv/bin/python train.py --config-name train_zen_ibl \
-  task=whisker unit_encoder=zen_nuclr_scaled_e10 \
-  output_dir=artifacts/.working/pretraining/zen-ibl/whisker/nuclr-scaled-e10-seed42
+  task="$task" unit_encoder.embs_path="$cache" data_root="$data_root" \
+  output_dir="$run_root/$task" ckpt.every_n_epochs=null +ckpt.publish_best=false
 ```
 
-Use identical decoder settings for each pair. E10 refers to the **encoder's**
-pretraining checkpoint; the decoder has its own epoch counter. Equal encoder
+The frozen-runtime queue accepts `--embedding-cache "$cache" --tasks whisker wheel_speed reward`
+and runs batch-512 validation before fitting. It uses the standard checkpoint
+retention policy, so budget space for every epoch. Older data files require
+`--schema zen` for extraction and validation or the queue, and
+`dataset.schema=zen` for direct training.
+
+Use identical decoder settings across encoders. Equal encoder
 epoch numbers do not imply equal pretraining updates across differently sized
 datasets. New runs log online to `nuclr-scaling/pretraining` by default. Use
 `WANDB_MODE=offline` or `wandb.mode=offline` for an explicitly offline run;
@@ -644,10 +680,9 @@ preserving early-stopping state on resume, handling fully rejected batches,
 single-GPU enforcement, and releasing workers between phases. The reference
 architecture, loss definitions, split selection, task normalization, unit
 dropout, optimizer settings, and EMA ordering are preserved.
-The pilot also exposed and corrected an upstream evaluation-mode issue: the
-EMA copy must explicitly enter evaluation mode so dropout is disabled. This
-is a deliberate correction to the inherited code, not a claim of identical
-scores to runs evaluated with stochastic dropout.
+The historical pilot explicitly disabled EMA dropout and converted stitched
+predictions and targets to float32. The current IBL cache workflow follows
+ZEN's stochastic evaluation and native metric precision.
 
 The initial port passed syntax and metadata checks without executing a model.
 On November 26, the requested reward pilot additionally passed fourteen numerical

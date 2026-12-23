@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.artifacts.lifecycle import resolve_path, working_path
+from src.artifacts.lifecycle import working_path
 import time
 
 
@@ -27,6 +27,12 @@ COLLECTIONS = {
     "zen_reference": None,
 }
 REFERENCE_CACHE = Path("/vast/projects/dyer1/lab/user/vinam/ibl-benchmark/embs/nwrhk6zp.pt")
+CACHE_PRESET = "zen_ibl_cache"
+
+
+def path_override(key, path):
+    # Quote spaces and Hydra grammar characters such as ~ in Windows temp paths.
+    return f"{key}={json.dumps(path.as_posix(), ensure_ascii=False)}"
 
 
 def now():
@@ -76,7 +82,9 @@ def main():
     location.add_argument("--allocation-id")
     location.add_argument("--local", action="store_true")
     parser.add_argument("--tasks", nargs="+", choices=TASKS, default=["reward"])
-    parser.add_argument("--embeddings", choices=COLLECTIONS, default="zen_nuclr_ibl_e10")
+    parser.add_argument("--embeddings", choices=[CACHE_PRESET, *COLLECTIONS])
+    parser.add_argument("--embedding-cache", type=Path, help="IBL cache produced by extract_zen_ibl.py")
+    parser.add_argument("--schema", choices=("bwb_v0.1.0", "zen"), default="bwb_v0.1.0")
     parser.add_argument("--collection-id", help="Override the preset's frozen embedding collection")
     parser.add_argument("--data-root", type=Path)
     parser.add_argument("--num-workers", type=int, default=25)
@@ -90,10 +98,19 @@ def main():
         parser.error("This queue requires the existing 28-CPU allocation")
     if args.num_workers < 0:
         parser.error("num-workers must be nonnegative")
+    if args.embeddings is None:
+        args.embeddings = "zen_nuclr_ibl_e10" if args.collection_id else CACHE_PRESET
+    use_cache = args.embeddings == CACHE_PRESET
+    if use_cache != bool(args.embedding_cache) or (args.embedding_cache and args.collection_id):
+        parser.error("Use --embedding-cache PATH for zen_ibl_cache, or specify a historical preset alone")
     if args.collection_id and args.embeddings == "zen_reference":
         parser.error("The reference cache cannot be replaced with a collection")
-
-    collection_id = args.collection_id or COLLECTIONS[args.embeddings]
+    cache = REFERENCE_CACHE if args.embeddings == "zen_reference" else None
+    if use_cache:
+        cache = args.embedding_cache.expanduser().resolve(strict=True)
+        if not cache.is_file():
+            parser.error("--embedding-cache must be a file")
+    collection_id = args.collection_id or COLLECTIONS.get(args.embeddings)
     preflight_tasks = [task for task in args.tasks if args.local or args.collection_id
                        or task != "reward" or args.embeddings != "zen_nuclr_ibl_e10"]
 
@@ -111,7 +128,8 @@ def main():
         "job_id": args.allocation_id, "step_id": os.environ.get("SLURM_STEP_ID"),
         "execution": "local" if args.local else "slurm",
         "embedding_collection": collection_id, "unit_encoder": args.embeddings,
-        "embedding_cache": str(REFERENCE_CACHE) if args.embeddings == "zen_reference" else None,
+        "embedding_cache": str(cache) if cache else None,
+        "zen_reference_behavior": use_cache, "data_schema": args.schema,
         "batch_size": 512, "num_workers": args.num_workers, "seed": 42,
         "num_epochs": 30, "early_stopping": {"enable": True, "patience": 10,
                                               "min_epochs": None, "ties_reset_patience": True},
@@ -162,18 +180,21 @@ def main():
         for task in args.tasks:
             overrides = [
                 f"task={task}", f"unit_encoder={args.embeddings}",
-                f"artifact_root={args.artifact_root.resolve()}", f"output_dir={root / task}",
+                f"zen_reference_behavior={str(use_cache).lower()}", f"dataset.schema={args.schema}",
+                path_override("artifact_root", args.artifact_root.resolve()), path_override("output_dir", root / task),
                 "stop_after_epochs=null", "ckpt.load_from=null", "early_stopping.enable=true",
                 "early_stopping.patience=10", "num_epochs=30", "batch_size=512",
                 f"num_workers={args.num_workers}",
                 "seed=42",
-                f"wandb.name={root.name if args.collection_id else args.embeddings}-{task}-seed42-full",
+                f"wandb.name={root.name if args.collection_id or use_cache else args.embeddings}-{task}-seed42-full",
                 "disable_pbar=true",
             ]
+            if use_cache:
+                overrides.append(path_override("unit_encoder.embs_path", cache))
             if args.collection_id:
                 overrides.append(f"unit_encoder.collection_id={args.collection_id}")
             if args.data_root:
-                overrides.append(f"data_root={args.data_root.resolve()}")
+                overrides.append(path_override("data_root", args.data_root.resolve()))
             with initialize_config_dir(config_dir=str(runtime / "configs"), version_base="1.2"):
                 cfg = compose(config_name="train_zen_ibl", overrides=overrides)
             resolved = OmegaConf.to_container(cfg, resolve=True)
@@ -185,10 +206,10 @@ def main():
                     actual = {name: actual[name] for name in value}
                 if actual != value:
                     raise ValueError(f"Reference mismatch for {task}.{key}")
-            if args.embeddings == "zen_reference":
-                if (Path(cfg.unit_encoder.embs_path).resolve(strict=True) != REFERENCE_CACHE.resolve(strict=True)
+            if cache:
+                if (Path(cfg.unit_encoder.embs_path).resolve(strict=True) != cache.resolve(strict=True)
                         or cfg.unit_encoder.missing_policy != "zero"):
-                    raise ValueError("Unexpected original ZEN cache or missing-unit policy")
+                    raise ValueError("Unexpected ZEN cache or missing-unit policy")
             elif cfg.unit_encoder.collection_id != collection_id:
                 raise ValueError("Unexpected embedding collection")
             if (cfg.unit_encoder_train.enable or cfg.stop_after_epochs is not None or cfg.ckpt.load_from is not None
@@ -199,11 +220,10 @@ def main():
         write_json(root / "plan.json", {"created_at": now(), "tasks": args.tasks,
                     "commands": commands, "reference": reference,
                     "unit_encoder": args.embeddings, "embedding_collection": collection_id,
-                    "embedding_cache": str(REFERENCE_CACHE) if args.embeddings == "zen_reference" else None,
+                    "embedding_cache": state["embedding_cache"], "zen_reference_behavior": use_cache,
+                    "data_schema": args.schema,
                     "preflight_tasks": preflight_tasks,
-                    "encoder_exposure": ("Original cache extraction domains have not been audited"
-                                         if args.embeddings == "zen_reference" else
-                                         "Encoder and mean embeddings include decoder-held-out recordings"),
+                    "encoder_exposure": "Check the encoder split and the specific embedding extraction record",
                     "source_manifest": str(runtime / "source.sha256")})
 
         for task in preflight_tasks:
@@ -214,6 +234,9 @@ def main():
                      "--artifact-root", str(args.artifact_root.resolve()), "--output", str(output)]
             if args.local:
                 validation_command.append("--local")
+            validation_command.extend(["--schema", args.schema])
+            if use_cache:
+                validation_command.extend(["--embedding-cache", str(cache)])
             if args.collection_id:
                 validation_command.extend(["--collection-id", args.collection_id])
             if args.data_root:
@@ -222,6 +245,10 @@ def main():
             report = read_json(output / "validation.json")
             if not report or report.get("status") != "passed":
                 raise RuntimeError(f"Missing successful {task} validation")
+            if use_cache and (not report.get("zen_reference_behavior")
+                              or report["embedding_source"].get("missing_policy") != "zero"
+                              or report["embedding_source"].get("path") != str(cache)):
+                raise RuntimeError(f"Validated a different IBL cache or evaluation mode for {task}")
             state["runs"][task]["validation"] = str(output / "validation.json")
             state["runs"][task]["embedding_coverage"] = report["embedding_source"].get("coverage", {})
             state["runs"][task]["embedding_dimension"] = report["embedding_source"]["dimension"]

@@ -26,8 +26,8 @@ def verify_baseline(root, output, baseline_summary, embeddings, path):
     results = resolve_path(baseline["runs"]["reward"]["results"], root=root / "artifacts")
     saved_cfg = OmegaConf.load(results / "config.yaml")
     with initialize_config_dir(version_base="1.2", config_dir=str(root / "configs")):
-        ccf_cfg = compose(config_name="train_zen_ibl_ccf", overrides=[f"ccf.artifact_id={path.name}",
-                                                                     f"unit_encoder={embeddings}"])
+        ccf_cfg = compose(config_name="train_zen_ibl_ccf", overrides=[
+            "zen_reference_behavior=false", f"ccf.artifact_id={path.name}", f"unit_encoder={embeddings}"])
     previous, current = [OmegaConf.to_container(cfg, resolve=True) for cfg in (saved_cfg, ccf_cfg)]
     for cfg in (previous, current):
         for key in ("artifact_root", "embs_path"):

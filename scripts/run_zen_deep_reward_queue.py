@@ -109,7 +109,7 @@ def main():
             training = store.read('checkpoints', model['recipe']['checkpoint_id'])['recipe']['training']
             if training['family'] != 'NuCLR-42M-deep-standard' or training['completed_epochs'] != case['epoch']:
                 raise ValueError('Wrong encoder family or epoch')
-            overrides = ['task=reward', f"unit_encoder={case['preset']}",
+            overrides = ['task=reward', 'zen_reference_behavior=false', f"unit_encoder={case['preset']}",
                          f'artifact_root={project / "artifacts"}', f'output_dir={folder / "reward"}',
                          'batch_size=512', 'num_workers=25', 'num_epochs=30', 'seed=42',
                          'stop_after_epochs=null', 'ckpt.load_from=null', 'early_stopping.enable=false',

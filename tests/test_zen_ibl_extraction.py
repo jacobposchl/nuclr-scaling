@@ -16,6 +16,7 @@ from torch_brain.data import ArrayDict, Data, Interval, IrregularTimeSeries
 
 from scripts.extract_zen_ibl import extract, sampling_intervals, zen_tokenize
 from src.artifacts.store import file_digest
+from src.models.unit_encoders.emb_table import EmbTable
 from src.models.unit_encoders.nuclr import NuCLR
 
 
@@ -102,12 +103,18 @@ class ZenIBLExtractionTests(unittest.TestCase):
             with torch.inference_mode():
                 z = model(bins.reshape(-1, 8), torch.tensor([1, 2] * 5))
             expected = z.double().reshape(5, 3, -1).mean(0)[[1, 2, 0]]
+            table = EmbTable(embs_path=args.out, missing_policy="zero", reference_ibl_cache=True)
+            self.assertEqual(table.provenance["sha256"], report["cache_sha256"])
             for regime, key in [("pretrain", "train"), ("eval", "eval")]:
                 rows = cache[key + "_embs"]
                 self.assertEqual(cache[key + "_uids"].tolist(), [f"{regime}/{u}" for u in "abcd"])
                 self.assertEqual(rows.dtype, torch.float64)
                 self.assertTrue(torch.isnan(rows[3]).all())
                 torch.testing.assert_close(rows[:3], expected, rtol=1e-5, atol=1e-6)
+                units = ArrayDict(id=np.array([f"{regime}/b", f"{regime}/d", "absent"]))
+                lookup = table(**collate([table.tokenize(Data(units=units))]))
+                torch.testing.assert_close(lookup[0], rows[1].float())
+                self.assertEqual(int(lookup[1:].count_nonzero()), 0)
                 self.assertEqual(report["regimes"][regime]["observations_per_row"], [5, 5, 5, 0])
             with self.assertRaises(FileExistsError):
                 extract(args, torch.device("cpu"))

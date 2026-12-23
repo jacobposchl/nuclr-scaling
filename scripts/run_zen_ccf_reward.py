@@ -41,7 +41,8 @@ def main():
     artifact_id = Path(validation["coordinate_artifact"]).name
     early_stopping = not args.disable_early_stopping
     command = [sys.executable, "-u", "train.py", "--config-name", "train_zen_ibl_ccf",
-               "task=reward", f"unit_encoder={args.embeddings}", f"ccf.artifact_id={artifact_id}",
+               "task=reward", "zen_reference_behavior=false",
+               f"unit_encoder={args.embeddings}", f"ccf.artifact_id={artifact_id}",
                f"artifact_root={args.artifact_root.resolve()}", f"output_dir={output}",
                "batch_size=512", "num_workers=25", "num_epochs=30", "seed=42",
                "stop_after_epochs=null", "ckpt.load_from=null", f"early_stopping.enable={str(early_stopping).lower()}",
