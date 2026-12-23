@@ -53,8 +53,9 @@ class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
             case "eval":
                 self.unit_encoder.eval()
                 self.decoder.eval()
-                if self.cfg.model_ema.enable and not self.cfg.get("zen_reference_behavior", False):
-                    self.ema_decoder.eval()
+                if self.cfg.model_ema.enable:
+                    # ZEN leaves its EMA copy in training mode, including for standalone evaluation.
+                    self.ema_decoder.train(self.cfg.get("zen_reference_behavior", False))
             case _:
                 raise ValueError(f"Unknown mode {mode}")
 
@@ -145,7 +146,7 @@ class NuCLRBehaviorTrainer(ZeroshotBehaviorTrainer):
             dataset.unit_enc_tokenizer = self.unit_encoder.tokenizer
         for split, coverage in self.unit_encoder.provenance.get("coverage", {}).items():
             if coverage["missing_units"]:
-                self.logger.warn(f"{split}: using legacy zero padding for {coverage['missing_units']} "
+                self.logger.warn(f"{split}: using ZEN zero padding for {coverage['missing_units']} "
                                  f"of {coverage['required_units']} QC-retained units")
         self.add_checkpoint_items(embedding_provenance=self.unit_encoder.provenance,
                                   decoder_protocol=self.protocol)

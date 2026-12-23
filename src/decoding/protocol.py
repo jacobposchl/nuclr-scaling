@@ -8,11 +8,13 @@ from pathlib import Path
 
 SPLIT_SHA256 = "c528f239aa4bb9b381069c7247559c81aa49c731b4f71805e30f2c6ba06534db"
 IBL_SOURCE = Path(__file__).resolve().parents[1] / "datasets" / "ibl_benchmark"
+IBL_TARGET = "src.datasets.ibl_benchmark.IBLBrainWideBench2026"
 
 
 def recording_splits():
     path = IBL_SOURCE / "zs_behavior_rid_split.py"
-    if hashlib.sha256(path.read_bytes()).hexdigest() != SPLIT_SHA256:
+    # Git can check out the same pinned split with CRLF on Windows.
+    if hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != SPLIT_SHA256:
         raise ValueError("IBL recording splits changed from the reference ZEN protocol")
     values = {node.targets[0].id: ast.literal_eval(node.value)
               for node in ast.parse(path.read_text()).body if isinstance(node, ast.Assign)}
@@ -52,7 +54,7 @@ def split_manifest(data_root=None):
 def decoder_protocol(cfg):
     """Dispatch explicit dataset protocols without changing saved IBL manifests."""
     target = cfg.dataset.get("_target_")
-    if target == "src.datasets.ibl_benchmark.IBLBrainWideBench2026":
+    if target == IBL_TARGET:
         if cfg.dataset.get("recording_level_qc") != "behavior":
             raise ValueError("ZEN IBL decoding requires recording_level_qc=behavior")
         if (cfg.dataset.get("pretrain_subject_factor") is not None

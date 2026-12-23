@@ -10,11 +10,47 @@ from omegaconf import OmegaConf
 import torch
 
 from src.trainers.nuclr_behavior import NuCLRBehaviorTrainer
+from src.trainers.zeroshot_base import ZeroshotBehaviorTrainer
+from src.decoding.protocol import IBL_TARGET
 from src.utils.ema import get_model_copy
 from tests.test_zen_accumulation import make_batch, make_trainer
 
 
 class ZenReferenceBehaviorTests(unittest.TestCase):
+    def test_ibl_reference_accepts_fixed_split_and_evaluates_ema_with_dropout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            trainer = make_trainer([make_batch(0, 4)], folder)
+            trainer.cfg.dataset = {"_target_": IBL_TARGET}
+            trainer.cfg.zen_reference_behavior = True
+            trainer.cfg.precision = "bf16"
+            trainer.cfg.debug = None
+            trainer.cfg.test = {"enable": True}
+            trainer.cfg.ckpt.load_from = "epoch_1.pt"
+            trainer.cfg.eval_only = True
+            with (patch("src.trainers.zeroshot_base.decoder_protocol", return_value={}),
+                  patch.object(trainer, "setup_train_loader"),
+                  patch.object(trainer, "setup_val_loader"),
+                  patch.object(trainer, "setup_test_loader")):
+                ZeroshotBehaviorTrainer.setup(trainer, None)
+            trainer.ema_decoder = torch.nn.Dropout(.5)
+            trainer.val_loader, trainer.test_loader = "val", "test"
+            visited = []
+
+            def check_eval(loader, split):
+                visited.append(split)
+                self.assertFalse(trainer.decoder.training)
+                self.assertTrue(trainer.ema_decoder.training)
+                return .5, {split: .5}
+
+            trainer.inference_epoch = check_eval
+            trainer.should_early_stop = lambda *args: False
+            trainer.ema_decoder.eval()
+            trainer.val_epoch()
+            trainer.epoch = 1
+            trainer.ema_decoder.eval()
+            self.assertTrue(trainer.train()["dropout_enabled"])
+            self.assertEqual(visited, ["val", "test", "val", "test"])
+
     def test_reference_keeps_ema_dropout_active_but_other_runs_remain_deterministic(self):
         with tempfile.TemporaryDirectory() as folder:
             trainer = make_trainer([make_batch(0, 4)], folder)

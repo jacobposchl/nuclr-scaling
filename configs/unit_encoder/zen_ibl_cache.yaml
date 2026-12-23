@@ -1,0 +1,8 @@
+# Frozen, per-neuron means produced by the ZEN IBL extractor.
+_target_: src.models.unit_encoders.emb_table.EmbTable
+embs_path: ???  # pass unit_encoder.embs_path=/path/to/cache.pt
+artifact_root: ${artifact_root}
+dataset_id: ibl_brain_wide_bench_2026
+ctx_duration: 20.0
+missing_policy: zero
+reference_ibl_cache: true

@@ -1,4 +1,4 @@
-"""Frozen neuron identities for ZEN, from a legacy cache or a collection.
+"""Frozen neuron identities for ZEN, from a cache or a collection.
 
 Collection row order is never assumed to match a recording's unit order. The
 behavior datasets expose session/unit IDs, whereas collections include a dataset
@@ -41,35 +41,40 @@ class UnitTableTokenizer:
 class EmbTable(nn.Module):
     """Exactly one source is required. Missing collection units fail by default.
 
-    ``missing_policy=zero`` reproduces the legacy ZEN lookup behavior, but is
-    intentionally an explicit choice. Collection payload verification reads
+    ``missing_policy=zero`` pads absent IDs. Only the reference IBL preset also
+    permits a completely unmatched split. Collection payload verification reads
     metadata and unit means, never the much larger window-embedding arrays.
     """
 
     def __init__(self, embs_path=None, collection_id=None, artifact_root="artifacts",
                  dataset_id="ibl_brain_wide_bench_2026", ctx_duration=20.0,
-                 missing_policy="error"):
+                 missing_policy="error", reference_ibl_cache=False):
         super().__init__()
         if (embs_path is None) == (collection_id is None):
             raise ValueError("Specify exactly one of embs_path and collection_id")
         if missing_policy not in {"error", "zero"}:
             raise ValueError("missing_policy must be error or zero")
+        if reference_ibl_cache and (embs_path is None or missing_policy != "zero"
+                                    or dataset_id != "ibl_brain_wide_bench_2026"):
+            raise ValueError("Reference IBL requires an IBL embedding cache with zero padding")
         self.ctx_duration = float(ctx_duration)
         self.missing_policy = missing_policy
         if embs_path is not None:
             path = resolve_path(embs_path, root=artifact_root).resolve(strict=True)
             data = torch.load(path, map_location="cpu", weights_only=False)
-            values = torch.cat([data["train_embs"], data["eval_embs"]]).float()
+            values = torch.cat([data["train_embs"], data["eval_embs"]]).detach().float()
             ids = [str(x) for x in list(data["train_uids"]) + list(data["eval_uids"])]
             # Original cache lookup replaced NaNs with zero.
             if torch.isinf(values).any():
-                raise ValueError("Legacy cache contains infinite embeddings")
+                raise ValueError("ZEN cache contains infinite embeddings")
             values = torch.nan_to_num(values, nan=0.0)
             self.provenance = {"kind": "zen_cache", "path": str(path),
                                "sha256": file_digest(path)}
-            if dataset_id == "allen_visual_behavior":
+            if dataset_id == "allen_visual_behavior" or reference_ibl_cache:
                 self.provenance.update(dataset_id=dataset_id,
                                        extraction_metadata=data.get("meta", {}))
+            if reference_ibl_cache:
+                self.provenance["reference_ibl_cache"] = True
         else:
             ids, values, self.provenance = self._load_collection(
                 artifact_root, collection_id, dataset_id
@@ -97,9 +102,11 @@ class EmbTable(nn.Module):
 
         def payload(relative, verify=False):
             path = (folder / relative).resolve()
-            if not path.is_relative_to(folder) or relative not in manifest["files"]:
+            # ArtifactStore records native path separators on the writing host.
+            key = relative if relative in manifest["files"] else str(Path(relative))
+            if not path.is_relative_to(folder) or key not in manifest["files"]:
                 raise ValueError(f"Invalid collection payload: {relative}")
-            if verify and file_digest(path) != manifest["files"][relative]:
+            if verify and file_digest(path) != manifest["files"][key]:
                 raise ValueError(f"Corrupt collection metadata: {relative}")
             return path
 
@@ -143,6 +150,7 @@ class EmbTable(nn.Module):
 
     def connect_datasets(self, *datasets):
         """Check every QC-retained unit before any optimizer steps."""
+        reference_ibl_cache = self.provenance.get("reference_ibl_cache", False)
         report = {}
         for ds in datasets:
             required = set()
@@ -150,15 +158,14 @@ class EmbTable(nn.Module):
                 units = ds.get_recording(rid).units
                 if hasattr(units, "qc_neural"):
                     keep = units.qc_neural.astype(str) != "FAIL"
-                elif self.provenance.get("dataset_id") == "allen_visual_behavior":
-                    # VB lacks the IBL neural-QC field. Match the existing
-                    # DropQCNeuralFailProbes transform: retain its source units.
+                elif self.provenance.get("dataset_id") == "allen_visual_behavior" or reference_ibl_cache:
+                    # Match DropQCNeuralFailProbes when the source lacks a QC field.
                     keep = np.ones(len(units.id), dtype=bool)
                 else:
                     raise ValueError(f"{ds.split}/{rid}: missing neural-QC metadata")
                 required.update(str(uid) for uid in units.id[keep])
             missing = sorted(required - self.id_to_idx_map.keys())
-            if not required or len(missing) == len(required):
+            if not required or (not reference_ibl_cache and len(missing) == len(required)):
                 raise ValueError(f"{ds.split}: no QC-retained neurons matched the embedding table")
             report[ds.split] = {"required_units": len(required), "missing_units": len(missing),
                                 "missing_examples": missing[:10]}
