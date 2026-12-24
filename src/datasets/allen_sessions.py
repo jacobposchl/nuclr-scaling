@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import UUID
@@ -110,6 +111,8 @@ class AllenRegistry:
         self._indexed_windows = os.environ.get("NUCLR_INDEXED_WINDOWS") == "1"
         self._indexed_sessions = set()
         self.verified_indexed_windows = 0
+        self._ram_windows = {}
+        self.verified_ram_windows = 0
 
     @property
     def indexed_session_count(self):
@@ -349,12 +352,73 @@ class AllenRegistry:
                     self._indexed_sessions.add((dataset_id, str(session_id)))
             return desc
 
-    def window(self, dataset_id, session_id, start, end, description=None):
-        desc = description or self.describe(dataset_id, session_id)
-        if not (np.isfinite(start) and np.isfinite(end) and end > start):
-            raise ValueError("Window bounds must be finite and increasing")
-        if not any(a <= start and end <= b for a, b in desc["intervals"]):
-            raise ValueError("Window crosses a gap or leaves the selected domain")
+    def preload_windows(self, recordings, max_bytes=120 * 2**30):
+        """Cache just the selected recordings before forking read-only loader workers.
+
+        The byte limit applies to the retained arrays. Only small slices of the
+        original unit indices are staged while validating their compact dtype.
+        """
+        if self._ram_windows:
+            raise RuntimeError("Spike windows have already been preloaded")
+        if not recordings or not isinstance(max_bytes, int) or max_bytes <= 0:
+            raise ValueError("Specify selected recordings and a positive byte limit")
+        started = time.monotonic()
+        plan, dtypes = {}, {}
+        events = required = 0
+        # Validate the entire selection and budget before allocating any payload.
+        for dataset, session, desc in recordings.values():
+            key = (dataset, str(session))
+            if key in plan:
+                raise ValueError(f"Repeated recording: {key}")
+            path = self.path(*key)
+            n = int(desc["num_spikes"])
+            with h5py.File(path, "r") as source:
+                ts, ids = source["spikes/timestamps"], source["spikes/unit_index"]
+                if (ts.shape != (n,) or ids.shape != (n,) or ts.dtype.kind not in "fiu"
+                        or ids.dtype.kind not in "iu" or max(ts.dtype.itemsize, ids.dtype.itemsize) > 8):
+                    raise ValueError(f"Unexpected spike arrays for {key}")
+                plan[key] = (path, desc, n, ts.dtype, ids.dtype)
+                dtypes[ts.dtype.str] = dtypes.get(ts.dtype.str, 0) + 1
+                required += n * (ts.dtype.itemsize + np.dtype(np.uint16).itemsize)
+                events += n
+        if required > max_bytes:
+            raise MemoryError(f"Spike arrays need {required} bytes, above limit {max_bytes}")
+        meminfo = Path("/proc/meminfo")
+        if meminfo.is_file():
+            for line in meminfo.read_text().splitlines():
+                if line.startswith("MemAvailable:") and required > int(line.split()[1]) * 1024:
+                    raise MemoryError(f"Spike arrays need {required} bytes, above available host RAM")
+
+        cache = {}
+        chunk = 1 << 20
+        for key, (path, desc, n, dtype, index_dtype) in plan.items():
+            with h5py.File(path, "r") as source:
+                ts, ids = source["spikes/timestamps"], source["spikes/unit_index"]
+                if ts.shape != (n,) or ids.shape != (n,) or ts.dtype != dtype or ids.dtype != index_dtype:
+                    raise ValueError(f"Spike arrays changed while preloading {key}")
+                times = np.empty(n, dtype=dtype)
+                indices = np.empty(n, dtype=np.uint16)
+                for i in range(0, n, chunk):
+                    section = slice(i, min(n, i + chunk))
+                    ts.read_direct(times, source_sel=section, dest_sel=section)
+                for i in range(0, n, chunk):
+                    section = slice(i, min(n, i + chunk))
+                    block = ids[section]
+                    maximum = int(block.max())
+                    if int(block.min()) < 0 or maximum >= desc["source_unit_count"] or maximum > 65535:
+                        raise ValueError(f"Invalid source unit index for uint16 cache: {key}")
+                    indices[section] = block
+                    del block
+            times.flags.writeable = indices.flags.writeable = False
+            cache[key] = (desc, times, indices)
+            if len(cache) % 100 == 0 or len(cache) == len(plan):
+                print(f"Preloaded {len(cache)}/{len(plan)} recordings into RAM "
+                      f"in {time.monotonic() - started:.1f}s", flush=True)
+        self._ram_windows = cache
+        return dict(sessions=len(cache), events=events, bytes=required, max_bytes=max_bytes,
+                    timestamp_dtypes=dtypes, seconds=time.monotonic() - started)
+
+    def _disk_window(self, dataset_id, session_id, start, end, desc):
         with h5py.File(self.path(dataset_id, session_id), "r") as f:
             ts = f["spikes/timestamps"]
             index = desc.get("_window_index") if self._indexed_windows else None
@@ -370,8 +434,30 @@ class AllenRegistry:
                         raise AssertionError(f"{dataset_id}/{session_id} [{start}, {end}): "
                                              f"indexed {(lo, hi)} != original {expected}")
                     self.verified_indexed_windows += 1
-            timestamps = raw - start
-            original_indices = f["spikes/unit_index"][lo:hi].astype(np.int64)
+            return raw, f["spikes/unit_index"][lo:hi].astype(np.int64)
+
+    def window(self, dataset_id, session_id, start, end, description=None):
+        cached = self._ram_windows.get((dataset_id, str(session_id)))
+        desc = description or (cached[0] if cached is not None else self.describe(dataset_id, session_id))
+        if not (np.isfinite(start) and np.isfinite(end) and end > start):
+            raise ValueError("Window bounds must be finite and increasing")
+        if not any(a <= start and end <= b for a, b in desc["intervals"]):
+            raise ValueError("Window crosses a gap or leaves the selected domain")
+        if cached is None:
+            raw, original_indices = self._disk_window(dataset_id, session_id, start, end, desc)
+        else:
+            _, times, indices = cached
+            lo, hi = lower_bound(times, start), lower_bound(times, end)
+            raw, original_indices = times[lo:hi], indices[lo:hi]
+            if os.environ.get("NUCLR_VERIFY_INDEXED_WINDOWS") == "1":
+                with h5py.File(self.path(dataset_id, session_id), "r") as f:
+                    ts = f["spikes/timestamps"]
+                    expected = lower_bound(ts, start), lower_bound(ts, end)
+                    if ((lo, hi) != expected or not np.array_equal(raw, ts[lo:hi])
+                            or not np.array_equal(original_indices, f["spikes/unit_index"][lo:hi])):
+                        raise AssertionError(f"RAM window differs from {dataset_id}/{session_id} [{start}, {end})")
+                self.verified_ram_windows += 1
+        timestamps = raw - start
         if len(original_indices) and (original_indices.min() < 0 or original_indices.max() >= desc["source_unit_count"]):
             raise ValueError("Spike unit index is outside the unit table")
         # Excluded source neurons map to -1; retained neurons keep probe-sorted indices.

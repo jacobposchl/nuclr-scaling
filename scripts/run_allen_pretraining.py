@@ -209,6 +209,10 @@ def main():
         if cfg.get("indexed_windows", False):
             os.environ["NUCLR_INDEXED_WINDOWS"] = "1"
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        if cfg.get("ram_windows", False):
+            if trainer.ram_table["sessions"] != 521:
+                raise RuntimeError("Unexpected training population for RAM windows")
+            publish(ram_table=trainer.ram_table)
         if cfg.get("indexed_windows", False):
             indexed = sum("_window_index" in desc for _, _, desc
                           in trainer.train_dataset.dataset._recordings.values())

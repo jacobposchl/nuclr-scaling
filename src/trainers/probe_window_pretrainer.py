@@ -30,6 +30,12 @@ class ProbeWindowPreTrainer(NuCLRPreTrainer):
         self.micro_batch_size, self.accumulation_steps = pretraining_batch_settings(self.cfg, self.world_size)
         base = instantiate(self.cfg.dataset, root=self.cfg.data_root, regime="pretrain", split="train+val",
                            transform=instantiate(self.cfg.train_transform))
+        if self.cfg.get("ram_windows", False):
+            if self.cfg.get("indexed_windows", False):
+                raise ValueError("Choose one window source")
+            self.logger.info(f"Preloading spikes from {len(base._recordings)} training recordings")
+            self.ram_table = base.registry.preload_windows(base._recordings)
+            self.logger.info(f"Training spikes in host memory: {self.ram_table}")
         ds = ProbeContrastiveDatasetWrapper(base, self.model.tokenize)
         selected = self.cfg.views.get("same_stimulus_datasets")
         domains = None

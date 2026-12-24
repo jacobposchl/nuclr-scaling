@@ -121,3 +121,75 @@ class IndexedWindowsTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "indexed"):
                     registry.window("data", "1", 12., 32., desc)
             self.assertEqual(registry.verified_indexed_windows, 1)
+
+    def test_preload_preserves_scalar_precision_and_reordered_units_without_disk_reads(self):
+        for dtype in (np.float32, np.float64):
+            del self.source["spikes/timestamps"]
+            self.source["spikes/timestamps"] = self.times.astype(dtype)
+            with patch.dict(os.environ, NUCLR_INDEXED_WINDOWS="0"):
+                registry = self.registry()
+            desc = registry.describe("data", "1")
+            inputs = [(12. + 1e-10, 32. + 1e-10), (np.float64(12. + 1e-10), np.float64(32. + 1e-10)),
+                      (12., 32.), (12.01, 12.02), (self.origin, self.origin + 120)]
+            reference = [registry.window("data", "1", a, b, desc).spikes for a, b in inputs]
+            expected_bytes = len(self.times) * (np.dtype(dtype).itemsize + 2)
+            report = registry.preload_windows({"data/1": ("data", "1", desc)}, max_bytes=expected_bytes)
+            json.dumps(report, allow_nan=False)
+            self.assertEqual((report["sessions"], report["events"], report["bytes"]),
+                             (1, len(self.times), expected_bytes))
+            _, times, indices = registry._ram_windows[("data", "1")]
+            self.assertEqual((times.dtype, indices.dtype), (dtype, np.uint16))
+            self.assertFalse(times.flags.writeable or indices.flags.writeable)
+            with patch.object(h5py, "File", side_effect=AssertionError("unexpected disk read")):
+                for (a, b), expected in zip(inputs, reference):
+                    actual = registry.window("data", "1", a, b).spikes
+                    self.assertEqual(actual.timestamps.dtype, expected.timestamps.dtype)
+                    np.testing.assert_array_equal(actual.timestamps, expected.timestamps)
+                    np.testing.assert_array_equal(actual.unit_index, expected.unit_index)
+            self.assertEqual(registry.verified_ram_windows, 0)
+            with patch.dict(os.environ, NUCLR_VERIFY_INDEXED_WINDOWS="1"):
+                for a, b in inputs:
+                    registry.window("data", "1", a, b, desc)
+            self.assertEqual(registry.verified_ram_windows, len(inputs))
+
+    def test_ram_live_check_rejects_changed_indices_and_bounds(self):
+        registry = self.registry()
+        desc = registry.describe("data", "1")
+        registry.preload_windows({"data/1": ("data", "1", desc)})
+        with patch.dict(os.environ, NUCLR_VERIFY_INDEXED_WINDOWS="1"):
+            registry.window("data", "1", self.origin, self.origin + 1)
+            self.source["spikes/unit_index"][0] = 1
+            with self.assertRaisesRegex(AssertionError, "RAM window"):
+                registry.window("data", "1", self.origin, self.origin + 1)
+            self.source["spikes/unit_index"][0] = 0
+            self.source["spikes/timestamps"][0] = self.origin - 1
+            with self.assertRaisesRegex(AssertionError, "RAM window"):
+                registry.window("data", "1", self.origin, self.origin + 1)
+        self.assertEqual(registry.verified_ram_windows, 1)
+        self.assertEqual(registry.verified_indexed_windows, 0)
+
+    def test_preflight_budget_and_source_index_safety(self):
+        registry = self.registry()
+        desc = registry.describe("data", "1")
+        records = {"data/1": ("data", "1", desc)}
+        with patch.object(h5py.Dataset, "read_direct", side_effect=AssertionError("read before budget check")):
+            with self.assertRaises(MemoryError):
+                registry.preload_windows(records, max_bytes=len(self.times) * 10 - 1)
+        for bad_index, unit_count in [(-1, 2), (2, 2), (65536, 70000)]:
+            desc["source_unit_count"] = unit_count
+            self.source["spikes/unit_index"][-1] = bad_index
+            with self.assertRaisesRegex(ValueError, "source unit index"):
+                registry.preload_windows(records)
+            self.assertFalse(registry._ram_windows)
+
+    def test_partial_cache_keeps_unselected_windows_lazy(self):
+        registry = self.registry()
+        desc = registry.describe("data", "1")
+        registry.preload_windows({"data/1": ("data", "1", desc)})
+        with patch.object(registry, "_disk_window", wraps=registry._disk_window) as disk:
+            cached = registry.window("data", "1", 12., 32., desc)
+            other = registry.window("data", "2", 12., 32., desc)
+            disk.assert_called_once_with("data", "2", 12., 32., desc)
+        np.testing.assert_array_equal(cached.spikes.timestamps, other.spikes.timestamps)
+        with self.assertRaisesRegex(RuntimeError, "already"):
+            registry.preload_windows({"data/1": ("data", "1", desc)})
