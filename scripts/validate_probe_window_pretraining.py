@@ -119,12 +119,17 @@ def check_kernels(trainer, batch):
 def main():
     from src.nuclr_runtime import configure_nuclr_allocator
     configure_nuclr_allocator()
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                 "TORCHINDUCTOR_COMPILE_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[name] = "1"
 
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--output", required=True)
     parser.add_argument("--artifact-root", required=True)
     parser.add_argument("--config", default="train_nuclr_joint_inductive_probe_window_150k")
     parser.add_argument("--triton-kernels", choices=["stock", "temporal", "temporal_ffn"])
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--workers", type=int)
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--timed-updates", type=int, default=100)
     args = parser.parse_args()
@@ -161,7 +166,14 @@ def main():
         with initialize_config_dir(config_dir=str(Path("configs").resolve()), version_base="1.2"):
             cfg = compose(config_name=args.config)
         if args.triton_kernels:
-            cfg.triton_kernels = args.triton_kernels
+            OmegaConf.update(cfg, "triton_kernels", args.triton_kernels, force_add=True)
+        if args.seed is not None:
+            cfg.seed = args.seed
+        if args.workers is not None:
+            cfg.num_workers = args.workers
+        result.update(seed=cfg.seed, workers=cfg.num_workers,
+                      kernels=cfg.get("triton_kernels", "stock"),
+                      stimulus_matched=bool(cfg.views.get("same_stimulus_datasets")))
         if cfg.get("triton_kernels", "stock") != "stock":
             gpu = torch.cuda.get_device_properties(0)
             if "B200" not in gpu.name or gpu.total_memory < 160 * 2**30:
@@ -239,14 +251,18 @@ def main():
             from itertools import chain
             first = next(iterator)
             result["kernel_check"] = check_kernels(trainer, first)
+            print("KERNEL_CHECK", json.dumps(result["kernel_check"]), flush=True)
             save()
             iterator = chain([first], iterator)
         torch.cuda.reset_peak_memory_stats()
         measured_start = None
+        block_start = None
+        blocks = []
         for update in range(args.warmup_updates + args.timed_updates):
             if update == args.warmup_updates:
                 torch.cuda.synchronize()
-                measured_start = time.monotonic()
+                block_start = measured_start = time.monotonic()
+                print("WARMUP_COMPLETE", args.warmup_updates, flush=True)
             for _ in range(trainer.accumulation_steps):
                 backward(next(iterator))
             assert accumulator.weight == cfg.batch_size
@@ -256,13 +272,23 @@ def main():
             trainer.lr_scheduler.step()
             result["updates"].append({**logs, "train/step": update + 1,
                                       "phase": "warmup" if update < args.warmup_updates else "timed"})
+            n = update + 1 - args.warmup_updates
+            if n > 0 and (n % 40 == 0 or n == args.timed_updates):
+                torch.cuda.synchronize()
+                now = time.monotonic()
+                blocks.append((now - block_start) / ((n - 1) % 40 + 1))
+                block_start = now
+                print("BLOCK", n, "seconds/update", blocks[-1], flush=True)
         torch.cuda.synchronize()
         elapsed = time.monotonic() - measured_start
         result.update(timed_updates=args.timed_updates, timed_seconds=elapsed,
+                      seconds_per_update_by_block=blocks,
+                      mixed_reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
                       seconds_per_update=elapsed / args.timed_updates,
                       projected_training_hours=elapsed / args.timed_updates * result["total_steps"] / 3600,
                       mixed_peak_gib=torch.cuda.max_memory_allocated() / 2**30,
                       timing_excludes="startup, sampler setup, warmup, tail and stress checks, report writes")
+        save()
         # Exercise the actual partial optimizer batch and its normalization.
         ds = trainer.train_dataset
         tail_size = len(indices) % cfg.batch_size
