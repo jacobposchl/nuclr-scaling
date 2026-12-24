@@ -163,6 +163,7 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--workers", type=int)
     parser.add_argument("--grouped-loss", action="store_true")
+    parser.add_argument("--indexed-windows", action="store_true")
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--timed-updates", type=int, default=100)
     args = parser.parse_args()
@@ -204,6 +205,9 @@ def main():
             cfg.seed = args.seed
         if args.workers is not None:
             cfg.num_workers = args.workers
+        if args.indexed_windows:
+            os.environ["NUCLR_INDEXED_WINDOWS"] = "1"
+            OmegaConf.update(cfg, "indexed_windows", True, force_add=True)
         if args.grouped_loss:
             if cfg.get("triton_kernels") != "temporal" or cfg.loss.weighting != "equal_probe":
                 raise ValueError("Grouped comparison requires temporal Triton and equal-probe weights")
@@ -247,6 +251,27 @@ def main():
             save()
         indices = list(sampler)
         assert Counter(x.recording_id for x in indices) == sampler.probe_capacities
+        if args.indexed_windows:
+            # Exercise both lookups on real windows before timing or worker creation.
+            checked = set()
+            os.environ["NUCLR_VERIFY_INDEXED_WINDOWS"] = "1"
+            try:
+                for sample in indices:
+                    rid = base.probe_sources[sample.recording_id]
+                    if rid not in checked:
+                        base.get_raw_window(sample)
+                        checked.add(rid)
+                        if len(checked) == len(base.recording_ids):
+                            break
+            finally:
+                os.environ.pop("NUCLR_VERIFY_INDEXED_WINDOWS", None)
+            validated = base.registry.verified_indexed_windows
+            if len(checked) != 521 or not validated:
+                raise ValueError("Incomplete indexed window validation")
+            result.update(indexed_sessions=sum("_window_index" in desc for _, _, desc
+                                               in base._recordings.values()),
+                          window_checks=len(checked), verified_indexed_windows=validated)
+            print("WINDOW_CHECK", len(checked), "verified", validated, flush=True)
         batch_ranges = {d: [cfg.batch_size, 0] for d in sampler.dataset_shares}
         for offset in range(0, len(indices), cfg.batch_size):
             batch = indices[offset:offset + cfg.batch_size]
@@ -299,13 +324,18 @@ def main():
         measured_start = None
         block_start = None
         blocks = []
+        loader_seconds = 0.
         for update in range(args.warmup_updates + args.timed_updates):
             if update == args.warmup_updates:
                 torch.cuda.synchronize()
                 block_start = measured_start = time.monotonic()
                 print("WARMUP_COMPLETE", args.warmup_updates, flush=True)
             for _ in range(trainer.accumulation_steps):
-                backward(next(iterator))
+                before = time.monotonic()
+                batch = next(iterator)
+                if measured_start is not None:
+                    loader_seconds += time.monotonic() - before
+                backward(batch)
             assert accumulator.weight == cfg.batch_size
             if update == 0:
                 check_gradients()
@@ -323,6 +353,7 @@ def main():
         torch.cuda.synchronize()
         elapsed = time.monotonic() - measured_start
         result.update(timed_updates=args.timed_updates, timed_seconds=elapsed,
+                      timed_loader_seconds=loader_seconds,
                       seconds_per_update_by_block=blocks,
                       mixed_reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
                       seconds_per_update=elapsed / args.timed_updates,

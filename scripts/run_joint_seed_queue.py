@@ -31,6 +31,8 @@ def command(args, seed, run):
     ]
     if args.grouped_loss:
         overrides.append(f"loss._target_={GROUPED}")
+    if args.indexed_windows:
+        overrides.append("+indexed_windows=true")
     cmd = [sys.executable, "-u", "-m", "scripts.run_allen_pretraining",
            "--config", PRESET, "--artifact-root", str(args.artifact_root),
            "--output", str(run), "--deadline-unix", str(args.deadline_unix),
@@ -64,6 +66,7 @@ def verify(store, run, seed, args):
             or cfg["triton_kernels"] != "temporal" or cfg["views"].get("same_stimulus_datasets") is not None
             or cfg["views"]["max_distance"] != 120 or cfg["views"]["duration"] != 20
             or cfg["loss"]["weighting"] != "equal_probe"
+            or cfg.get("indexed_windows", False) != args.indexed_windows
             or cfg["loss"]["_target_"] != (GROUPED if args.grouped_loss else STANDARD)):
         raise RuntimeError(f"Seed {seed} checkpoint provenance mismatch")
     return dict(seed=seed, output=str(run), run_id=train["run_id"], epoch=epoch, train_step=step,
@@ -81,7 +84,8 @@ def run_queue(args):
     work = store.root / ".working" / "pretraining" / f"joint-150k-{job}"
     work.mkdir(parents=True, exist_ok=False)
     state = dict(allocation=allocation, deadline_unix=args.deadline_unix, work=str(work),
-                 workers=args.workers, grouped_loss=args.grouped_loss, completed=[],
+                 workers=args.workers, grouped_loss=args.grouped_loss,
+                 indexed_windows=args.indexed_windows, completed=[],
                  pending_seeds=args.seeds.copy(), running=None)
 
     def publish(**updates):
@@ -127,6 +131,7 @@ def main():
     parser.add_argument("--workers", type=int, default=56)
     parser.add_argument("--seeds", type=int, nargs="+", choices=(43, 44), default=[43, 44])
     parser.add_argument("--grouped-loss", action="store_true")
+    parser.add_argument("--indexed-windows", action="store_true")
     parser.add_argument("--deadline-unix", type=int)
     args = parser.parse_args()
     if args.workers < 1 or args.seeds != sorted(set(args.seeds)):

@@ -7,6 +7,8 @@ split is silently inferred from the file's location.
 
 from dataclasses import dataclass
 import json
+import math
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -60,12 +62,59 @@ def lower_bound(dataset, value):
     return left
 
 
+def _read_window_index(source, origin, count):
+    """Read only the small, optional table of offsets at origin + integer seconds."""
+    try:
+        index = source.get("spikes/timestamp_indices_1s")
+        if (not isinstance(index, h5py.Dataset) or index.ndim != 1
+                or not 2 <= len(index) <= 86_401 or index.dtype.kind not in "iu"
+                or not math.isfinite(origin)):
+            return None
+        offsets = index[:]
+    except (KeyError, OSError, RuntimeError):
+        return None  # An unreadable auxiliary index does not invalidate the spikes.
+    if offsets[0] != 0 or offsets[-1] > count or np.any(offsets[1:] < offsets[:-1]):
+        return None
+    return origin, offsets
+
+
+def _indexed_window(ts, start, end, index):
+    """Read a single padded slice, proving it contains both lower bounds."""
+    origin, offsets = index
+    a, b = float(start) - origin, float(end) - origin
+    if not 0 <= a <= b <= len(offsets) - 1:
+        return None
+    n = len(ts)
+    left = max(0, int(offsets[math.floor(a)]) - 1)
+    right = min(n, int(offsets[math.ceil(b)]) + 1)
+    # Never let a stale hint turn a small request into a recording-sized read.
+    if right <= left or right - left > 1_000_000 or right - left == n:
+        return None
+    block = ts[left:right]
+    # For sorted timestamps, the first guard must precede even the earliest
+    # duplicate of start. The final guard may equal end (exclusive bound).
+    if (left and not block[0] < start) or (right < n and block[-1] < end):
+        return None
+    # Reuse the exact numpy scalar comparisons of HDF5 reads. searchsorted
+    # can promote a Python float differently when timestamps are float32.
+    lo, hi = lower_bound(block, start), lower_bound(block, end)
+    return left + lo, left + hi, block[lo:hi]
+
+
 class AllenRegistry:
     def __init__(self, path="configs/data_registry.json", root=None):
         self.config = json.loads(resolve_path(path).read_text())
         if self.config["schema_version"] != 1:
             raise ValueError("Unsupported dataset registry version")
         self.root = Path(root or self.config["root"]).expanduser().resolve()
+        self._indexed_windows = os.environ.get("NUCLR_INDEXED_WINDOWS") == "1"
+        self._indexed_sessions = set()
+        self.verified_indexed_windows = 0
+
+    @property
+    def indexed_session_count(self):
+        """Number of distinct described sessions with a usable index table."""
+        return len(self._indexed_sessions)
 
     def spec(self, dataset_id):
         return self.config["datasets"][dataset_id]
@@ -289,9 +338,16 @@ class AllenRegistry:
                             if end < b:
                                 remaining.append((float(end), b))
                     intervals = remaining
-            return {"rows": rows, "order": order, "source_unit_count": len(local_ids), "intervals": intervals,
+            desc = {"rows": rows, "order": order, "source_unit_count": len(local_ids), "intervals": intervals,
                     "subject_id": subject_id, "subject_uid": subject_uid,
                     "num_spikes": len(f["spikes/timestamps"])}
+            if self._indexed_windows:
+                index = _read_window_index(f, spike_start, desc["num_spikes"])
+                if index is not None:
+                    # Unused session descriptions can release their tables.
+                    desc["_window_index"] = index
+                    self._indexed_sessions.add((dataset_id, str(session_id)))
+            return desc
 
     def window(self, dataset_id, session_id, start, end, description=None):
         desc = description or self.describe(dataset_id, session_id)
@@ -301,8 +357,20 @@ class AllenRegistry:
             raise ValueError("Window crosses a gap or leaves the selected domain")
         with h5py.File(self.path(dataset_id, session_id), "r") as f:
             ts = f["spikes/timestamps"]
-            lo, hi = lower_bound(ts, start), lower_bound(ts, end)
-            timestamps = ts[lo:hi] - start
+            index = desc.get("_window_index") if self._indexed_windows else None
+            indexed = _indexed_window(ts, start, end, index) if index is not None else None
+            if indexed is None:
+                lo, hi = lower_bound(ts, start), lower_bound(ts, end)
+                raw = ts[lo:hi]
+            else:
+                lo, hi, raw = indexed
+                if os.environ.get("NUCLR_VERIFY_INDEXED_WINDOWS") == "1":
+                    expected = lower_bound(ts, start), lower_bound(ts, end)
+                    if (lo, hi) != expected:
+                        raise AssertionError(f"{dataset_id}/{session_id} [{start}, {end}): "
+                                             f"indexed {(lo, hi)} != original {expected}")
+                    self.verified_indexed_windows += 1
+            timestamps = raw - start
             original_indices = f["spikes/unit_index"][lo:hi].astype(np.int64)
         if len(original_indices) and (original_indices.min() < 0 or original_indices.max() >= desc["source_unit_count"]):
             raise ValueError("Spike unit index is outside the unit table")

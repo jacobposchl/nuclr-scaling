@@ -206,7 +206,15 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     publish()
     try:
+        if cfg.get("indexed_windows", False):
+            os.environ["NUCLR_INDEXED_WINDOWS"] = "1"
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        if cfg.get("indexed_windows", False):
+            indexed = sum("_window_index" in desc for _, _, desc
+                          in trainer.train_dataset.dataset._recordings.values())
+            if not indexed:
+                raise RuntimeError("No indexed sessions available")
+            publish(indexed_sessions=indexed)
         temporal_hooks = []
         tracked = trainer.logger.wandb_run
         receipt = None
@@ -256,6 +264,7 @@ def main():
         micro_batches_seen = 0
         epoch_samples = Counter()
         epoch_start = time.monotonic()
+        last_progress = None
         overall_start = time.monotonic()
         start_epoch = trainer.epoch
         def train_epoch(self):
@@ -321,6 +330,7 @@ def main():
             epoch_samples.update(str(kwargs["unit_ids"][int(offset)]).split("/")[0]
                                  for offset in offsets)
         def optimizer_record(optimizer, optimizer_args, optimizer_kwargs):
+            nonlocal last_progress
             if temporal_hooks:
                 counts = [calls[layer] for layer in layers]
                 for handle in temporal_hooks:
@@ -348,7 +358,14 @@ def main():
                 free_gib = check_free_storage(output, args.min_free_gib)
                 elapsed = time.monotonic()-epoch_start
                 eta = (micro_batches-micro_batches_seen)*elapsed/micro_batches_seen
+                now = time.monotonic()
+                window = None if len(epoch_losses) == 1 or last_progress is None else (
+                    (now - last_progress) / (99 if len(epoch_losses) == 100 else 100))
+                last_progress = now
                 publish(epoch_step=len(epoch_losses), micro_batches=micro_batches_seen,
+                        recent_seconds_per_step=window,
+                        peak_allocated_gpu_gib=torch.cuda.max_memory_allocated() / 2**30,
+                        peak_reserved_gpu_gib=torch.cuda.max_memory_reserved() / 2**30,
                         loss=value, epoch_remaining_minutes=eta/60,
                         loss_components=components, free_storage_gib=free_gib,
                         usable_window_pairs_by_dataset=dict(epoch_samples))
