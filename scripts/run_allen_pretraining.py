@@ -28,6 +28,10 @@ from src.utils import instantiate
 from src.utils.run_resources import check_free_storage, require_idle_gpu
 
 
+class EpochDeadline(Exception):
+    """Stop between epochs with the just-written rolling checkpoint."""
+
+
 def preserve_completed_checkpoints(checkpoint, destination, completed_epochs,
                                    artifact_root="artifacts", source_directory=None, run_id=None):
     """Preserve epoch references when resume starts a new working execution."""
@@ -107,6 +111,8 @@ def main():
     parser.add_argument("--require-idle-gpu", action="store_true", help="Refuse to start if the selected GPU is busy")
     parser.add_argument("--min-free-gib", type=float, default=0.,
                         help="Require this much free storage before launch and during training")
+    parser.add_argument("--deadline-unix", type=int,
+                        help="After saving each epoch, check time for one more plus a cleanup margin")
     args = parser.parse_args()
     if not args.local and not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("Requires an existing allocation or explicit --local execution")
@@ -201,6 +207,28 @@ def main():
     publish()
     try:
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        temporal_hooks = []
+        tracked = trainer.logger.wandb_run
+        receipt = None
+        if args.deadline_unix and tracked is not None and os.getenv("EDEN_OUTPUT_DIR"):
+            tracked.config.update({"eden_job_id": os.getenv("EDEN_JOB_ID"), "seed": cfg.seed,
+                                   "triton_kernels": cfg.get("triton_kernels", "stock")})
+            receipt = dict(wandbRunId=tracked.id, wandbSync="pending")
+            if tracked.url:
+                receipt["wandbUrl"] = tracked.url
+            else:
+                receipt["wandbSync"] = "offline"
+            publish(**receipt)
+            atomic_json(Path(os.environ["EDEN_OUTPUT_DIR"]) / "eden-result.json", receipt)
+        if cfg.get("triton_kernels") in ("temporal", "temporal_ffn"):
+            from src.nn.nuclr_temporal import temporal_forward
+            layers = [b[0] for b in trainer.model.t_blocks] + [b[2] for b in trainer.model.st_blocks]
+            if len(layers) != 6 or any(layer.forward.__func__ is not temporal_forward for layer in layers):
+                raise RuntimeError("Expected six temporal Triton layers")
+            calls = Counter()
+            def count_forward(layer, inputs, result):
+                calls[layer] += 1
+            temporal_hooks = [layer.register_forward_hook(count_forward) for layer in layers]
         if cfg.get("views", {}).get("same_stimulus_datasets"):
             publish(triton_kernels=cfg.get("triton_kernels", "stock"),
                     positive_pair_policy=OmegaConf.to_container(trainer.cfg.data_provenance.positive_pair_policy))
@@ -268,6 +296,11 @@ def main():
                     last_epoch=record, estimated_remaining_hours=(cfg.num_epochs-completed)*
                     (time.monotonic()-overall_start)/(completed-start_epoch)/3600)
             print("EPOCH_COMPLETE " + json.dumps(record), flush=True)
+            if (args.deadline_unix and completed < cfg.num_epochs
+                    and args.deadline_unix - time.time() < 1.05 * elapsed + 90):
+                if not self.cfg.ckpt.save_last or not Path(self.last_ckpt_path).is_file():
+                    raise RuntimeError("Missing rolling checkpoint at epoch boundary")
+                raise EpochDeadline
         trainer._save_last_checkpoint = MethodType(checkpoint_complete, trainer)
         def loss_record(module, positional, kwargs, result):
             nonlocal micro_batches_seen
@@ -288,6 +321,15 @@ def main():
             epoch_samples.update(str(kwargs["unit_ids"][int(offset)]).split("/")[0]
                                  for offset in offsets)
         def optimizer_record(optimizer, optimizer_args, optimizer_kwargs):
+            if temporal_hooks:
+                counts = [calls[layer] for layer in layers]
+                for handle in temporal_hooks:
+                    handle.remove()
+                temporal_hooks.clear()
+                if counts != [trainer.accumulation_steps] * 6:
+                    raise RuntimeError(f"Unexpected first update Triton counts: {counts}")
+                publish(triton_kernels=cfg.triton_kernels, first_update_triton_calls=counts)
+                print(f"TRITON {cfg.triton_kernels} first update calls={counts}", flush=True)
             weight = sum(weight for _, weight in pending_losses)
             value = sum(loss * weight for loss, weight in pending_losses) / weight
             pending_losses.clear()
@@ -317,12 +359,22 @@ def main():
                       f"loss={value:.5f}{rate_note} epoch_eta_minutes={eta/60:.1f}", flush=True)
         hook = trainer.ssl_loss.register_forward_hook(loss_record, with_kwargs=True)
         optimizer_hook = trainer.optimizer.register_step_post_hook(optimizer_record)
-        trainer.train()
-        hook.remove()
-        optimizer_hook.remove()
-        publish(state="complete", completed_epochs=cfg.num_epochs,
-                last_completed_checkpoint=str(trainer.last_ckpt_path))
+        try:
+            trainer.train()
+        except EpochDeadline:
+            publish(state="time_limit", deadline_unix=args.deadline_unix,
+                    resume_note="Use --output and --resume last_completed_checkpoint without overrides")
+        else:
+            publish(state="complete", completed_epochs=cfg.num_epochs,
+                    last_completed_checkpoint=str(trainer.last_ckpt_path))
+        finally:
+            hook.remove()
+            optimizer_hook.remove()
         trainer.logger.finish()
+        if receipt and "wandbUrl" in receipt:
+            receipt["wandbSync"] = "synced"
+            publish(**receipt)
+            atomic_json(Path(os.environ["EDEN_OUTPUT_DIR"]) / "eden-result.json", receipt)
     except Exception as error:
         publish(state="failed", error=f"{type(error).__name__}: {error}")
         raise

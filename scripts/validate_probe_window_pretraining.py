@@ -56,6 +56,38 @@ def check_sampler():
             raise AssertionError("Invalid sampling domain accepted")
 
 
+def check_grouped_loss(trainer, batch):
+    """Compare the exact same embedding inputs, weights and gradients in BF16."""
+    import torch
+    from src.losses.nuclr_loss import NuCLRLoss
+    from src.utils import move_to_device
+
+    data = move_to_device(batch, trainer.device)
+    fused = trainer.ssl_loss
+    reference = NuCLRLoss(dim_in=trainer.model.emb_dim, tau=fused.tau, dcl=fused.dcl,
+                          full_denom=fused.full_denom, weighting="equal_probe").to(trainer.device)
+    reference.load_state_dict(fused.state_dict(), strict=True)
+    with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        z = trainer.model(**data["model_inputs"])
+    z = z.detach().requires_grad_()
+
+    def evaluate(objective):
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            loss, info = objective(x=z, seqlen=data["unit_seqlen"], unit_ids=data["unit_ids"],
+                                   probe_ids=data["probe_ids"], prefix="train/")
+        grads = torch.autograd.grad(loss, (z, *objective.parameters()))
+        return info, torch.cat([g.flatten().float() for g in grads])
+
+    expected, ref = evaluate(reference)
+    actual, grad = evaluate(fused)
+    errors = {k: abs(expected[k] - actual[k]) for k in expected}
+    relative = float((grad - ref).norm() / ref.norm().clamp_min(1e-12))
+    if not (errors["train/loss_weight"] == 0 and relative < .03
+            and all(v < .01 for v in errors.values())):
+        raise ValueError(f"Grouped probe loss failed BF16 comparison: {errors}, {relative}")
+    return dict(absolute_errors=errors, gradient_relative_l2=relative)
+
+
 def check_kernels(trainer, batch):
     """Compare the installed kernels with compiled PyTorch on the same real inputs."""
     from statistics import median
@@ -130,6 +162,7 @@ def main():
     parser.add_argument("--triton-kernels", choices=["stock", "temporal", "temporal_ffn"])
     parser.add_argument("--seed", type=int)
     parser.add_argument("--workers", type=int)
+    parser.add_argument("--grouped-loss", action="store_true")
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--timed-updates", type=int, default=100)
     args = parser.parse_args()
@@ -171,7 +204,12 @@ def main():
             cfg.seed = args.seed
         if args.workers is not None:
             cfg.num_workers = args.workers
+        if args.grouped_loss:
+            if cfg.get("triton_kernels") != "temporal" or cfg.loss.weighting != "equal_probe":
+                raise ValueError("Grouped comparison requires temporal Triton and equal-probe weights")
+            cfg.loss._target_ = "src.losses.nuclr_probe_grouped.GroupedProbeLoss"
         result.update(seed=cfg.seed, workers=cfg.num_workers,
+                      loss=cfg.loss._target_,
                       kernels=cfg.get("triton_kernels", "stock"),
                       stimulus_matched=bool(cfg.views.get("same_stimulus_datasets")))
         if cfg.get("triton_kernels", "stock") != "stock":
@@ -252,6 +290,9 @@ def main():
             first = next(iterator)
             result["kernel_check"] = check_kernels(trainer, first)
             print("KERNEL_CHECK", json.dumps(result["kernel_check"]), flush=True)
+            if args.grouped_loss:
+                result["loss_check"] = check_grouped_loss(trainer, first)
+                print("LOSS_CHECK", json.dumps(result["loss_check"]), flush=True)
             save()
             iterator = chain([first], iterator)
         torch.cuda.reset_peak_memory_stats()
