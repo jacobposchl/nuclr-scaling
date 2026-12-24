@@ -165,6 +165,7 @@ def main():
     parser.add_argument("--grouped-loss", action="store_true")
     parser.add_argument("--indexed-windows", action="store_true")
     parser.add_argument("--ram-windows", action="store_true")
+    parser.add_argument("--ram-preload-workers", type=int, default=1)
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--timed-updates", type=int, default=100)
     args = parser.parse_args()
@@ -210,6 +211,7 @@ def main():
             if args.indexed_windows:
                 parser.error("Choose one window source")
             OmegaConf.update(cfg, "ram_windows", True, force_add=True)
+            OmegaConf.update(cfg, "ram_preload_workers", args.ram_preload_workers, force_add=True)
         if args.indexed_windows:
             os.environ["NUCLR_INDEXED_WINDOWS"] = "1"
             OmegaConf.update(cfg, "indexed_windows", True, force_add=True)
@@ -256,7 +258,10 @@ def main():
             save()
         indices = list(sampler)
         assert Counter(x.recording_id for x in indices) == sampler.probe_capacities
-        if args.indexed_windows or args.ram_windows:
+        if args.ram_windows:
+            result.update(ram_table=trainer.ram_table, window_checks=len(base.recording_ids),
+                          verified_ram_windows=trainer.ram_table["verified_windows"])
+        if args.indexed_windows:
             # Exercise both lookups on real windows before timing or worker creation.
             checked = set()
             os.environ["NUCLR_VERIFY_INDEXED_WINDOWS"] = "1"
@@ -270,19 +275,12 @@ def main():
                             break
             finally:
                 os.environ.pop("NUCLR_VERIFY_INDEXED_WINDOWS", None)
-            validated = (base.registry.verified_ram_windows if args.ram_windows
-                         else base.registry.verified_indexed_windows)
+            validated = base.registry.verified_indexed_windows
             if len(checked) != 521 or not validated:
                 raise ValueError("Incomplete indexed window validation")
-            result.update(window_checks=len(checked))
-            if args.ram_windows:
-                if validated != len(checked):
-                    raise ValueError("Not all training sessions used verified RAM windows")
-                result.update(ram_table=trainer.ram_table, verified_ram_windows=validated)
-            else:
-                result.update(indexed_sessions=sum("_window_index" in desc for _, _, desc
-                                                   in base._recordings.values()),
-                              verified_indexed_windows=validated)
+            result.update(indexed_sessions=sum("_window_index" in desc for _, _, desc
+                                               in base._recordings.values()),
+                          window_checks=len(checked), verified_indexed_windows=validated)
             print("WINDOW_CHECK", len(checked), "verified", validated, flush=True)
         batch_ranges = {d: [cfg.batch_size, 0] for d in sampler.dataset_shares}
         for offset in range(0, len(indices), cfg.batch_size):

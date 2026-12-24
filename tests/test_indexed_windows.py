@@ -2,8 +2,12 @@
 
 from contextlib import nullcontext
 import json
+import multiprocessing as mp
 import os
 from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
@@ -193,3 +197,97 @@ class IndexedWindowsTest(unittest.TestCase):
         np.testing.assert_array_equal(cached.spikes.timestamps, other.spikes.timestamps)
         with self.assertRaisesRegex(RuntimeError, "already"):
             registry.preload_windows({"data/1": ("data", "1", desc)})
+
+    def test_shared_arrays_use_exact_budget_and_preserve_mixed_dtypes(self):
+        registry = self.registry()
+        desc = registry.describe("data", "1")
+        n = len(self.times)
+        plan = {("data", str(i)): ("windows.h5", desc, n, np.dtype(dt), np.dtype(np.int64))
+                for i, dt in enumerate((np.float32, np.float64, np.float32))}
+        required = sum(n * (entry[3].itemsize + 2) for entry in plan.values())
+        cache = sessions._shared_spikes(plan, required)
+        for key, entry in plan.items():
+            del self.source["spikes/timestamps"]
+            self.source["spikes/timestamps"] = self.times.astype(entry[3]) + int(key[1])
+            sessions._read_spikes(key, entry, *cache[key][1:])
+        for key, (_, times, ids) in cache.items():
+            self.assertEqual((times.dtype, ids.dtype), (plan[key][3], np.uint16))
+            np.testing.assert_array_equal(times, self.times.astype(times.dtype) + int(key[1]))
+            np.testing.assert_array_equal(ids, np.arange(n) % 2)
+
+    def test_invalid_reader_counts(self):
+        for workers in (0, -1, 1.5, True):
+            with self.assertRaisesRegex(ValueError, "workers"):
+                self.registry().preload_windows({"one": None}, workers=workers)
+
+
+@unittest.skipUnless(sys.platform == "linux", "requires Linux fork")
+class ForkPreloadTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        path = self.root / "registry.json"
+        path.write_text(json.dumps({"schema_version": 1, "root": str(self.root),
+                                    "datasets": {"data": {"directory": "."}}}))
+        self.registry = sessions.AllenRegistry(path)
+        self.records = {}
+        self.required = 0
+        for i in range(7):
+            dtype = np.float32 if i % 2 else np.float64
+            n = 31 + i
+            with h5py.File(self.root / f"{i}.h5", "w") as f:
+                f["spikes/timestamps"] = np.arange(n, dtype=dtype) + i / 4
+                f["spikes/unit_index"] = (np.arange(n) + i) % 3
+            desc = dict(num_spikes=n, source_unit_count=3, intervals=[(0., 40.)],
+                        order=np.array([2, 0]), rows=[dict(unit_uid=str(j), probe_uid="a") for j in (2, 0)])
+            self.records[str(i)] = ("data", str(i), desc)
+            self.required += n * (np.dtype(dtype).itemsize + 2)
+        self.before = {p.pid for p in mp.active_children()}
+
+    def tearDown(self):
+        self.assertFalse({p.pid for p in mp.active_children()} - self.before)
+
+    def test_real_hdf5_and_later_forked_loader(self):
+        with patch.object(sessions, "_shared_spikes", side_effect=AssertionError("early allocation")):
+            with self.assertRaises(MemoryError):
+                self.registry.preload_windows(self.records, self.required - 1, workers=3)
+        expected = {s: self.registry.window(ds, s, 3.125, 25.01, desc).spikes
+                    for ds, s, desc in self.records.values()}
+        report = self.registry.preload_windows(self.records, self.required, workers=3)
+        self.assertEqual((report["workers"], report["bytes"]), (3, self.required))
+
+        def compare():
+            with patch.object(h5py, "File", side_effect=AssertionError("unexpected disk read")):
+                for s, ref in expected.items():
+                    actual = self.registry.window("data", s, 3.125, 25.01).spikes
+                    self.assertEqual(actual.timestamps.dtype, ref.timestamps.dtype)
+                    np.testing.assert_array_equal(actual.timestamps, ref.timestamps)
+                    np.testing.assert_array_equal(actual.unit_index, ref.unit_index)
+                    _, ts, ids = self.registry._ram_windows["data", s]
+                    self.assertFalse(ts.flags.writeable or ids.flags.writeable)
+
+        with patch.dict(os.environ, NUCLR_VERIFY_INDEXED_WINDOWS="0"):
+            compare()
+            loader = mp.get_context("fork").Process(target=compare)
+            loader.start()
+            loader.join(timeout=10)
+            if loader.is_alive():
+                loader.kill()
+                loader.join()
+            self.assertEqual(loader.exitcode, 0)
+
+    def test_failed_child_read_rejects_entire_cache(self):
+        with h5py.File(self.root / "2.h5", "r+") as source:
+            source["spikes/unit_index"][-1] = 3
+        with self.assertRaisesRegex(RuntimeError, "Invalid source unit index"):
+            self.registry.preload_windows(self.records, workers=3)
+        self.assertFalse(self.registry._ram_windows)
+
+    def test_dead_and_stalled_readers_are_reaped(self):
+        plan = {("d", "s"): (None, {}, 2, np.dtype("f8"), np.dtype("i4"))}
+        cache = sessions._shared_spikes(plan, 20)
+        for behavior, error in ((lambda *args: os._exit(17), RuntimeError),
+                                (lambda *args: time.sleep(10), TimeoutError)):
+            with patch.object(sessions, "_read_spikes", behavior), self.assertRaises(error):
+                sessions._parallel_preload(plan, cache, 1, lambda key: None, timeout=.5)

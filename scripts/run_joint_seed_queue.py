@@ -34,7 +34,7 @@ def command(args, seed, run):
     if args.indexed_windows:
         overrides.append("+indexed_windows=true")
     if args.ram_windows:
-        overrides.append("+ram_windows=true")
+        overrides.extend(["+ram_windows=true", f"+ram_preload_workers={args.ram_preload_workers}"])
     cmd = [sys.executable, "-u", "-m", "scripts.run_allen_pretraining",
            "--config", PRESET, "--artifact-root", str(args.artifact_root),
            "--output", str(run), "--deadline-unix", str(args.deadline_unix),
@@ -70,6 +70,7 @@ def verify(store, run, seed, args):
             or cfg["loss"]["weighting"] != "equal_probe"
             or cfg.get("indexed_windows", False) != args.indexed_windows
             or cfg.get("ram_windows", False) != args.ram_windows
+            or (args.ram_windows and cfg["ram_preload_workers"] != args.ram_preload_workers)
             or cfg["loss"]["_target_"] != (GROUPED if args.grouped_loss else STANDARD)):
         raise RuntimeError(f"Seed {seed} checkpoint provenance mismatch")
     return dict(seed=seed, output=str(run), run_id=train["run_id"], epoch=epoch, train_step=step,
@@ -132,6 +133,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--artifact-root", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=56)
+    parser.add_argument("--ram-preload-workers", type=int, default=1)
     parser.add_argument("--seeds", type=int, nargs="+", choices=(43, 44), default=[43, 44])
     parser.add_argument("--grouped-loss", action="store_true")
     source = parser.add_mutually_exclusive_group()

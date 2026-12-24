@@ -8,9 +8,15 @@ split is silently inferred from the file's location.
 from dataclasses import dataclass
 import json
 import math
+import mmap
+import multiprocessing as mp
+from multiprocessing.connection import wait
 import os
 from pathlib import Path
+import signal
+import sys
 import time
+import traceback
 from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import UUID
@@ -100,6 +106,116 @@ def _indexed_window(ts, start, end, index):
     # can promote a Python float differently when timestamps are float32.
     lo, hi = lower_bound(block, start), lower_bound(block, end)
     return left + lo, left + hi, block[lo:hi]
+
+
+def _read_spikes(key, entry, times, indices):
+    """Read a recording into its final arrays, with bounded index conversion."""
+    path, desc, n, dtype, index_dtype = entry
+    chunk = 1 << 20
+    with h5py.File(path, "r") as source:
+        ts, ids = source["spikes/timestamps"], source["spikes/unit_index"]
+        if ts.shape != (n,) or ids.shape != (n,) or ts.dtype != dtype or ids.dtype != index_dtype:
+            raise ValueError(f"Spike arrays changed while preloading {key}")
+        for i in range(0, n, chunk):
+            section = slice(i, min(n, i + chunk))
+            ts.read_direct(times, source_sel=section, dest_sel=section)
+        for i in range(0, n, chunk):
+            section = slice(i, min(n, i + chunk))
+            block = ids[section]
+            maximum = int(block.max())
+            if int(block.min()) < 0 or maximum >= desc["source_unit_count"] or maximum > 65535:
+                raise ValueError(f"Invalid source unit index for uint16 cache: {key}")
+            indices[section] = block
+            del block
+
+
+def _shared_spikes(plan, required):
+    # Each view retains the anonymous mapping, including in subsequent forked
+    # DataLoader workers. There is no file, /dev/shm name, or payload in a pipe.
+    memory = mmap.mmap(-1, max(1, required), access=mmap.ACCESS_WRITE)
+    cache = {}
+    left, right = 0, required
+    # Place wider timestamp dtypes first so even mixed sources stay aligned.
+    for key, (_, desc, n, dtype, _) in sorted(plan.items(), key=lambda item: -item[1][3].itemsize):
+        times = np.frombuffer(memory, dtype, n, left)
+        left += times.nbytes
+        right -= n * np.dtype(np.uint16).itemsize
+        indices = np.frombuffer(memory, np.uint16, n, right)
+        cache[key] = (desc, times, indices)
+    assert left == right
+    return cache
+
+
+def _preload_reader(pipe, plan, cache):
+    # Fork may follow GPU initialization. Do not call torch, CUDA, or the
+    # trainer's inherited signal handlers. These reads use no BLAS operations.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ[name] = "1"
+    with pipe:
+        while pipe.poll(300):
+            key = pipe.recv()
+            if key is None:
+                return
+            try:
+                _read_spikes(key, plan[key], *cache[key][1:])
+            except Exception:
+                pipe.send(traceback.format_exc()[-3000:])
+                return
+            pipe.send(None)
+
+
+def _parallel_preload(plan, cache, workers, progress, *, timeout=300):
+    """Assign exclusive slices dynamically. One outstanding recording per child."""
+    ctx = mp.get_context("fork")
+    pending, children = {}, []
+    jobs = iter(sorted(plan, key=lambda k: -plan[k][2] * (plan[k][3].itemsize + plan[k][4].itemsize)))
+
+    def dispatch(pipe):
+        key = next(jobs, None)
+        pipe.send(key)
+        if key is not None:
+            pending[pipe] = key
+
+    try:
+        for _ in range(min(workers, len(plan))):
+            parent, child = ctx.Pipe()
+            process = ctx.Process(target=_preload_reader, args=(child, plan, cache), daemon=True)
+            try:
+                process.start()
+            finally:
+                child.close()
+            children.append((process, parent))
+            dispatch(parent)
+        while pending:
+            ready = wait(pending, timeout=timeout)
+            if not ready:
+                raise TimeoutError(f"No RAM preload progress in {timeout}s, reading {list(pending.values())}")
+            for pipe in ready:
+                key = pending.pop(pipe)
+                try:
+                    error = pipe.recv()
+                except (EOFError, OSError) as exc:
+                    raise RuntimeError(f"RAM preload reader exited while reading {key}") from exc
+                if error:
+                    raise RuntimeError(f"RAM preload failed for {key}: {error}")
+                progress(key)
+                dispatch(pipe)
+        for process, _ in children:
+            process.join(timeout=5)
+            if process.exitcode != 0:
+                raise RuntimeError(f"RAM preload reader {process.pid} failed to exit cleanly: {process.exitcode}")
+    finally:
+        for process, pipe in children:
+            pipe.close()
+            if process.is_alive():
+                process.kill()
+        for process, _ in children:
+            process.join(timeout=5)
+            if process.exitcode is not None:
+                process.close()
 
 
 class AllenRegistry:
@@ -352,16 +468,21 @@ class AllenRegistry:
                     self._indexed_sessions.add((dataset_id, str(session_id)))
             return desc
 
-    def preload_windows(self, recordings, max_bytes=120 * 2**30):
+    def preload_windows(self, recordings, max_bytes=120 * 2**30, *, workers=1):
         """Cache just the selected recordings before forking read-only loader workers.
 
         The byte limit applies to the retained arrays. Only small slices of the
         original unit indices are staged while validating their compact dtype.
+        On Linux, workers > 1 uses forked, CPU-only readers and shared RAM.
         """
         if self._ram_windows:
             raise RuntimeError("Spike windows have already been preloaded")
         if not recordings or not isinstance(max_bytes, int) or max_bytes <= 0:
             raise ValueError("Specify selected recordings and a positive byte limit")
+        if type(workers) is not int or workers < 1:
+            raise ValueError("workers must be a positive integer")
+        if workers > 1 and sys.platform != "linux":
+            raise ValueError("Parallel RAM preload requires Linux fork")
         started = time.monotonic()
         plan, dtypes = {}, {}
         events = required = 0
@@ -389,34 +510,42 @@ class AllenRegistry:
                 if line.startswith("MemAvailable:") and required > int(line.split()[1]) * 1024:
                     raise MemoryError(f"Spike arrays need {required} bytes, above available host RAM")
 
-        cache = {}
-        chunk = 1 << 20
-        for key, (path, desc, n, dtype, index_dtype) in plan.items():
-            with h5py.File(path, "r") as source:
-                ts, ids = source["spikes/timestamps"], source["spikes/unit_index"]
-                if ts.shape != (n,) or ids.shape != (n,) or ts.dtype != dtype or ids.dtype != index_dtype:
-                    raise ValueError(f"Spike arrays changed while preloading {key}")
-                times = np.empty(n, dtype=dtype)
-                indices = np.empty(n, dtype=np.uint16)
-                for i in range(0, n, chunk):
-                    section = slice(i, min(n, i + chunk))
-                    ts.read_direct(times, source_sel=section, dest_sel=section)
-                for i in range(0, n, chunk):
-                    section = slice(i, min(n, i + chunk))
-                    block = ids[section]
-                    maximum = int(block.max())
-                    if int(block.min()) < 0 or maximum >= desc["source_unit_count"] or maximum > 65535:
-                        raise ValueError(f"Invalid source unit index for uint16 cache: {key}")
-                    indices[section] = block
-                    del block
+        completed = loaded = 0
+        last_report = started
+
+        def progress(key):
+            nonlocal completed, loaded, last_report
+            completed += 1
+            _, _, n, dtype, _ = plan[key]
+            loaded += n * (dtype.itemsize + 2)
+            now = time.monotonic()
+            if completed == len(plan) or completed % 50 == 0 or now - last_report >= 15:
+                print(f"Preloaded {completed}/{len(plan)} recordings into RAM "
+                      f"({loaded / 2**30:.2f}/{required / 2**30:.2f} GiB) in {now - started:.1f}s", flush=True)
+                last_report = now
+
+        if workers == 1:
+            cache = {}
+            for key, entry in plan.items():
+                _, desc, n, dtype, _ = entry
+                times, indices = np.empty(n, dtype=dtype), np.empty(n, dtype=np.uint16)
+                _read_spikes(key, entry, times, indices)
+                cache[key] = (desc, times, indices)
+                progress(key)
+        else:
+            if h5py.h5f.get_obj_count(types=h5py.h5f.OBJ_FILE):
+                raise RuntimeError("Close HDF5 files before forking RAM preload readers")
+            cache = _shared_spikes(plan, required)
+            try:
+                _parallel_preload(plan, cache, workers, progress)
+            except BaseException:
+                cache.clear()
+                raise
+        for _, times, indices in cache.values():
             times.flags.writeable = indices.flags.writeable = False
-            cache[key] = (desc, times, indices)
-            if len(cache) % 100 == 0 or len(cache) == len(plan):
-                print(f"Preloaded {len(cache)}/{len(plan)} recordings into RAM "
-                      f"in {time.monotonic() - started:.1f}s", flush=True)
         self._ram_windows = cache
         return dict(sessions=len(cache), events=events, bytes=required, max_bytes=max_bytes,
-                    timestamp_dtypes=dtypes, seconds=time.monotonic() - started)
+                    timestamp_dtypes=dtypes, seconds=time.monotonic() - started, workers=min(workers, len(plan)))
 
     def _disk_window(self, dataset_id, session_id, start, end, desc):
         with h5py.File(self.path(dataset_id, session_id), "r") as f:

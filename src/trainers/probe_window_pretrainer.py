@@ -1,6 +1,7 @@
 """Joint pretraining with duration-proportional, single-probe view pairs."""
 
 from collections import Counter
+import os
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
@@ -11,6 +12,32 @@ from src.datasets.probe_balanced import ProbeContrastiveDatasetWrapper
 from src.datasets.stimulus_pairs import stimulus_domains
 from src.samplers import DistributedSamplerWrapper
 from src.samplers.probe_window import ProbeWindowSampler
+
+
+def verify_training_windows(base, windows):
+    """Validate one raw cache slice from each session before any loader forks."""
+    checked = set()
+    previous = os.environ.get("NUCLR_VERIFY_INDEXED_WINDOWS")
+    os.environ["NUCLR_VERIFY_INDEXED_WINDOWS"] = "1"
+    verified_before = base.registry.verified_ram_windows
+    try:
+        # The sampler reconstructs its epoch from the seed at each iteration.
+        for sample in windows:
+            rid = base.probe_sources[sample.recording_id]
+            if rid not in checked:
+                base.get_raw_window(sample)
+                checked.add(rid)
+                if len(checked) == len(base.recording_ids):
+                    break
+    finally:
+        if previous is None:
+            os.environ.pop("NUCLR_VERIFY_INDEXED_WINDOWS", None)
+        else:
+            os.environ["NUCLR_VERIFY_INDEXED_WINDOWS"] = previous
+    verified = base.registry.verified_ram_windows - verified_before
+    if verified != len(base.recording_ids):
+        raise ValueError("Incomplete verification of preloaded training sessions")
+    return verified
 
 
 class ProbeWindowPreTrainer(NuCLRPreTrainer):
@@ -34,7 +61,10 @@ class ProbeWindowPreTrainer(NuCLRPreTrainer):
             if self.cfg.get("indexed_windows", False):
                 raise ValueError("Choose one window source")
             self.logger.info(f"Preloading spikes from {len(base._recordings)} training recordings")
-            self.ram_table = base.registry.preload_windows(base._recordings)
+            readers = self.cfg.get("ram_preload_workers", 1)
+            if not 1 <= readers <= int(os.getenv("SLURM_CPUS_PER_TASK", "1")):
+                raise ValueError("RAM preload must fit assigned CPU count")
+            self.ram_table = base.registry.preload_windows(base._recordings, workers=readers)
             self.logger.info(f"Training spikes in host memory: {self.ram_table}")
         ds = ProbeContrastiveDatasetWrapper(base, self.model.tokenize)
         selected = self.cfg.views.get("same_stimulus_datasets")
@@ -55,6 +85,9 @@ class ProbeWindowPreTrainer(NuCLRPreTrainer):
         expected = self.cfg.get("expected_probe_window_capacity")
         if expected is not None and dict(expected) != windows.dataset_capacities:
             raise ValueError(f"Probe-window capacity changed: {windows.dataset_capacities}; expected {dict(expected)}")
+        if self.cfg.get("ram_windows", False):
+            self.ram_table["verified_windows"] = verify_training_windows(base, windows)
+            self.logger.info(f"Verified RAM windows: {self.ram_table['verified_windows']}")
         base.provenance.update(
             sampling="probe_window_capacity_proportional_stratified_optimizer_batches",
             samples_per_epoch=len(windows), dataset_window_capacities=windows.dataset_capacities,
