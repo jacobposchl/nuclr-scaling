@@ -290,6 +290,12 @@ class NuCLRPreTrainer(Trainer):
         if self.cfg.get("compile_kernels", False):
             self.model.enable_compiled_kernels()
             self.logger.info("Compiled feed-forward and rotary kernels enabled; first batches include compilation")
+        # ProbeWindowPreTrainer installs its own kernels after this method.
+        mode = self.cfg.get("triton_kernels")
+        if type(self) is NuCLRPreTrainer and mode and mode != "stock":
+            from src.nn.nuclr_kernels import install_kernels
+            install_kernels(self.model, mode, self.cfg.precision)
+            self.logger.info(f"NuCLR Triton kernels enabled: {mode}")
         self.add_checkpoint_items(model=self.model)
 
     def setup_ssl_loss(self, ckpt: dict | None):
@@ -434,6 +440,15 @@ class NuCLRPreTrainer(Trainer):
             split="train+val",
             transform=instantiate(self.cfg.train_transform),
         )
+        if type(self) is NuCLRPreTrainer and self.cfg.get("ram_windows", False):
+            from .ibl_preload import preload_ibl_windows
+            if self.world_size != 1 or self.cfg.get("indexed_windows", False):
+                raise ValueError("IBL RAM windows require one GPU and indexed_windows disabled")
+            self.logger.info("Preloading and verifying IBL training windows")
+            self.ram_table = preload_ibl_windows(
+                base_ds, self.model.ctx_duration, workers=self.cfg.get("ram_preload_workers", 1)
+            )
+            self.logger.info(f"IBL training spikes in host memory: {self.ram_table}")
         if getattr(base_ds, "provenance", None) is not None:
             from omegaconf import OmegaConf
             if quota is not None:
