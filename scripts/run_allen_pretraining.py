@@ -209,8 +209,10 @@ def main():
         if cfg.get("indexed_windows", False):
             os.environ["NUCLR_INDEXED_WINDOWS"] = "1"
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        registry_sessions = Counter(rid.split("/")[0] for rid in trainer.train_dataset.recording_ids)
+        ibl_only = registry_sessions == {"ibl_brain_wide_bench_2026": 391}
         if cfg.get("ram_windows", False):
-            if trainer.ram_table["sessions"] != 521:
+            if trainer.ram_table["sessions"] != (391 if ibl_only else 521):
                 raise RuntimeError("Unexpected training population for RAM windows")
             publish(ram_table=trainer.ram_table)
         if cfg.get("indexed_windows", False):
@@ -253,7 +255,18 @@ def main():
         OmegaConf.save(trainer.cfg, output / "resolved_config.yaml", resolve=True)
         steps = trainer.optimizer_steps_per_epoch
         micro_batches = len(trainer.train_loader)
-        registry_sessions = Counter(rid.split("/")[0] for rid in trainer.train_dataset.recording_ids)
+        if cfg.get("ibl_mig45"):
+            capacity = torch.cuda.get_device_properties(0).total_memory / 2**30
+            if "B200" not in status["gpu"] or not 40 <= capacity <= 46:
+                raise RuntimeError("Expected a B200 MIG45 for IBL training")
+            if (not ibl_only or len(trainer.train_loader.sampler) != 93212
+                    or steps != 1110 or micro_batches * cfg.micro_batch_size != 93212
+                    or trainer.ssl_loss.weighting != "positive_matches"
+                    or cfg.dataset.probe_qc != "exclude_fail" or cfg.samples_per_recording is not None
+                    or cfg.triton_kernels != "temporal" or cfg.batch_size != 84 or cfg.num_epochs != 50):
+                raise RuntimeError("Unexpected IBL population, schedule or loss")
+            publish(seed=cfg.seed, compile_kernels=cfg.compile_kernels, gpu_capacity_gib=capacity,
+                    loss_weighting=trainer.ssl_loss.weighting)
         publish(state="running", run_id=trainer.logger.run_id, steps_per_epoch=steps,
                 micro_batches_per_epoch=micro_batches, accumulation_steps=trainer.accumulation_steps,
                 samples_per_epoch=len(trainer.train_loader.sampler),
@@ -283,6 +296,8 @@ def main():
             epoch_start = time.monotonic()
             publish(current_epoch=self.epoch+1, epoch_step=0)
             original_epoch()
+            if cfg.get("ibl_mig45") and self.train_step != (self.epoch + 1) * steps:
+                raise RuntimeError("Incomplete IBL optimizer epoch")
             # The base trainer saves epoch_N.pt immediately after this method.
             check_free_storage(output, args.min_free_gib)
         trainer.train_epoch = MethodType(train_epoch, trainer)
