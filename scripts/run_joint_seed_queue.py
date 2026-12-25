@@ -136,11 +136,16 @@ def main():
     parser.add_argument("--ram-preload-workers", type=int, default=1)
     parser.add_argument("--seeds", type=int, nargs="+", choices=(43, 44), default=[43, 44])
     parser.add_argument("--grouped-loss", action="store_true")
+    parser.add_argument("--wandb-offline", action="store_true",
+                        help="Keep training metrics on the host when W&B tracking is enabled")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--indexed-windows", action="store_true")
     source.add_argument("--ram-windows", action="store_true")
     parser.add_argument("--deadline-unix", type=int)
     args = parser.parse_args()
+    # The training override and the child environment both inherit this mode.
+    if args.wandb_offline and os.environ.get("WANDB_MODE", "").lower() == "online":
+        os.environ["WANDB_MODE"] = "offline"
     if args.workers < 1 or args.seeds != sorted(set(args.seeds)):
         parser.error("Use positive workers and distinct seeds in ascending order")
     deadlines = [int(v) for v in (args.deadline_unix, os.getenv("SLURM_JOB_END_TIME")) if v is not None]
