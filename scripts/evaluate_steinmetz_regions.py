@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import time
 
 import h5py
 import numpy as np
@@ -166,10 +167,10 @@ def report(y, prediction, classes, subjects):
     return result
 
 
-def evaluate(task):
+def evaluate_steinmetz(task):
     from src.artifacts.store import ArtifactStore, file_digest
 
-    store_path, processed, output, entry = task
+    store_path, processed, entry = task
     spec = json.loads(SPEC.read_text())
     store = ArtifactStore(store_path)
     key = f"{entry['seed']}-{entry['epoch']}"
@@ -196,7 +197,18 @@ def evaluate(task):
     held_calls = np.full(len(y), "", dtype="<U8")
     held_calls[test] = predict(stz, x[test])
     scores["steinmetz_three"] = report(y[test], held_calls[test], FOUR, mice[test])
-    ibl_x, ibl_y, source = source_data(store, entry, spec, key)
+    return entry, x, ids, mice, areas, y, split, calls, held_calls, heads, scores
+
+
+def evaluate_transfer(task):
+    from src.artifacts.store import ArtifactStore
+
+    store_path, output, state = task
+    entry, x, ids, mice, areas, y, split, calls, held_calls, heads, scores = state
+    test = split == "test"
+    key = f"{entry['seed']}-{entry['epoch']}"
+    spec = json.loads(SPEC.read_text())
+    ibl_x, ibl_y, source = source_data(ArtifactStore(store_path), entry, spec, key)
     # Predict once. The published three mice are a strict subset of the ten.
     ibl = fit(ibl_x, ibl_y, FOUR, heads, "ibl_pretrain")
     ibl_calls = predict(ibl, x)
@@ -212,6 +224,21 @@ def evaluate(task):
                 source_id=spec["ibl"][key])
 
 
+def wait_for_source(directory, expected_ids, deadline):
+    """Only accept final extraction receipts. Verify each collection again in source_data."""
+    while True:
+        try:
+            receipts = json.loads((directory / "eden-artifacts.json").read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("IBL source collections were not ready within the CPU step budget")
+            time.sleep(15)
+            continue
+        got = {item["versionId"] for item in receipts["outputs"]}
+        check(len(receipts["outputs"]) == 4 and got == expected_ids, "IBL receipt mismatch")
+        return
+
+
 def main():
     from src.artifacts.store import file_digest, write_json
     from scripts.transfer_steinmetz_vis import DATA_SHA
@@ -219,13 +246,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", required=True, type=Path)
     parser.add_argument("--processed", required=True, type=Path)
+    parser.add_argument("--ibl-output", type=Path, help="Concurrent extraction output to verify")
     args = parser.parse_args()
+    deadline = time.monotonic() + 39 * 60
     output = Path(os.environ["EDEN_OUTPUT_DIR"])
     plan = json.loads(PLAN.read_text())["checkpoints"]
     check({(x["seed"], x["epoch"]) for x in plan} == {(s, e) for s in (42, 43, 44) for e in (14, 41)}
           and len(plan) == 6, "Incomplete checkpoint grid")
     with ProcessPoolExecutor(max_workers=3) as pool:
-        records = list(pool.map(evaluate, [(args.store, args.processed, output, item) for item in plan]))
+        states = list(pool.map(evaluate_steinmetz, [(args.store, args.processed, item) for item in plan]))
+        within = [dict(**state[0], scores=state[-1]) for state in states]
+        write_json(output / "within_progress.json", within)
+        print("All six Steinmetz evaluations complete", flush=True)
+        if args.ibl_output:
+            sources = json.loads(SPEC.read_text())["ibl"]
+            wait_for_source(args.ibl_output, {v for k, v in sources.items() if not k.startswith("42-")},
+                            deadline)
+        records = list(pool.map(evaluate_transfer, [(args.store, output, state) for state in states]))
     check(len({r["ibl_source"]["identity"] for r in records}) == 1, "Different IBL cohorts")
     write_json(output / "summary.json", {"conditions": records, "mapping": json.loads(SPEC.read_text())})
     inputs = [dict(collectionId="nuclr-artifact-steinmetz-2019-sorted-v2", versionId=DATA_SHA)]
