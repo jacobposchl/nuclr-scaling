@@ -25,3 +25,11 @@ This writes `cori_20161214.h5` and one HDF5 file per probe. Probe suffixes `_p0`
 - Cluster indices start at zero and must be contiguous after sorting spikes and slicing to the half-open interval from zero to the maximum spike timestamp.
 - Peak channels are one-based. Subtracting one selects the row in the channel table. `units/brain_area` retains the original `allen_ontology` acronym alongside `ccf_ap`, `ccf_dv` and `ccf_lr`. The loader does not group areas or filter units by anatomy or quality.
 - Probe splitting excludes empty one-second bins and a one-second margin on each side from the sampling domain, then applies the original `coalesce(1.0)` rule. Sample only within valid intervals. The file still contains all spike rows for that probe from the prepared session.
+
+## Full release
+
+Run `python -m scripts.prepare_steinmetz --root /path/to/steinmetz_2019` with the project environment on a compute node. The driver uses curl to resume the archive under `raw/`, verifies its size and Figshare MD5, and unpacks all 39 sessions under `raw/sessions/`. It streams the nested tars without keeping separate copies.
+
+The driver publishes `processed/` after reopening the HDF5s and checking anatomy, sampling intervals, event times and unit mappings against the ALF inputs. The two HDF5 directories are `steinmetz_2019/` and `steinmetz_2019_probes/`. The manifest includes counts by area and hashes. Join the companion `units.csv` by unit ID or by probe filename stem and zero-based local unit index. The Phy annotation column is blank if the source lacks that file. All counts refer to spike-sorted clusters before quality selection.
+
+If interrupted, first inspect the existing job and its outputs. A retry can reuse the verified ZIP and the matching extracted inventory. The driver refuses to replace a published processed directory.
