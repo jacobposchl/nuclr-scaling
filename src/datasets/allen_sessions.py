@@ -8,6 +8,7 @@ split is silently inferred from the file's location.
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import UUID
@@ -95,6 +96,9 @@ class AllenRegistry:
                 valid = False
             if not valid:
                 raise ValueError("IBL session IDs must be canonical UUIDs")
+        elif id_format == "steinmetz_probe":
+            if not re.fullmatch(r"[a-z]+_[0-9]{8}_p[0-9]+", session_id):
+                raise ValueError("Expected a Steinmetz probe ID like cori_20161214_p0")
         elif id_format == "numeric":
             if not session_id.isdigit():
                 raise ValueError("Allen session IDs must be numeric")

@@ -1,0 +1,47 @@
+{
+  "manifest_sha256": "c079f801eb5105f626b7d8a287e8d7ad8857aff178d0c1364681dd2a8226e297",
+  "checkpoints": [
+    {
+      "seed": 42,
+      "run_id": "gy8rikh7",
+      "epoch": 14,
+      "step": 51212,
+      "checkpoint_id": "03694cc6e9c4f878f6d7d452dc07d36b37068e4c03b531d821928011266b879f"
+    },
+    {
+      "seed": 42,
+      "run_id": "gy8rikh7",
+      "epoch": 41,
+      "step": 149978,
+      "checkpoint_id": "88e7a9c82a48fdb929016689fae233722e454a43c964e7d0ae683b017ee73625"
+    },
+    {
+      "seed": 43,
+      "run_id": "bvmptcvo",
+      "epoch": 14,
+      "step": 51212,
+      "checkpoint_id": "9d1062ab28f0be52410463ee9a37b242a7389e7a3db3c7af289825481504d31c"
+    },
+    {
+      "seed": 43,
+      "run_id": "bvmptcvo",
+      "epoch": 41,
+      "step": 149978,
+      "checkpoint_id": "eccbd727e82026c62f94ffab028aae5ae21c5c794321f4ed6b2335834cd03bc5"
+    },
+    {
+      "seed": 44,
+      "run_id": "av91sn2s",
+      "epoch": 14,
+      "step": 51212,
+      "checkpoint_id": "92aca9c0046ec6652cfe2a09af6607ccdad610d0e0230fddab34e44ee2a189b6"
+    },
+    {
+      "seed": 44,
+      "run_id": "av91sn2s",
+      "epoch": 41,
+      "step": 149978,
+      "checkpoint_id": "ed2104a049059d0ebf6eeee9925f0c63bf5f2640bca5b11596a5c4b1f1636379"
+    }
+  ]
+}
