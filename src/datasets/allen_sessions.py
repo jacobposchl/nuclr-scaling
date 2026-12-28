@@ -303,11 +303,17 @@ class AllenRegistry:
             raise ValueError("Window bounds must be finite and increasing")
         if not any(a <= start and end <= b for a, b in desc["intervals"]):
             raise ValueError("Window crosses a gap or leaves the selected domain")
-        with h5py.File(self.path(dataset_id, session_id), "r") as f:
-            ts = f["spikes/timestamps"]
-            lo, hi = lower_bound(ts, start), lower_bound(ts, end)
+        if "_spike_cache" in desc:
+            ts, ids = desc["_spike_cache"]
+            lo, hi = np.searchsorted(ts, [start, end], side="left")
             timestamps = ts[lo:hi] - start
-            original_indices = f["spikes/unit_index"][lo:hi].astype(np.int64)
+            original_indices = ids[lo:hi].astype(np.int64)
+        else:
+            with h5py.File(self.path(dataset_id, session_id), "r") as f:
+                ts = f["spikes/timestamps"]
+                lo, hi = lower_bound(ts, start), lower_bound(ts, end)
+                timestamps = ts[lo:hi] - start
+                original_indices = f["spikes/unit_index"][lo:hi].astype(np.int64)
         if len(original_indices) and (original_indices.min() < 0 or original_indices.max() >= desc["source_unit_count"]):
             raise ValueError("Spike unit index is outside the unit table")
         # Excluded source neurons map to -1; retained neurons keep probe-sorted indices.
