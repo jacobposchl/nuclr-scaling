@@ -1,6 +1,7 @@
 """Exercise matched cohort selection and the output format without requiring a GPU."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -95,6 +96,25 @@ class InductiveAnchorMap(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid projection"):
                 maps.fit(self.root, self.root, self.entries[0])
         self.assertFalse((self.root / "VB.npz").exists())
+
+    def test_compiler_headers_must_match_interpreter(self):
+        with patch.dict(os.environ, CPATH="existing"):
+            with self.assertRaisesRegex(ValueError, "Python.h"):
+                maps.configure_python_include(self.root)
+            (self.root / "Python.h").touch()
+            header = self.root / "patchlevel.h"
+            header.write_text("#define PY_MAJOR_VERSION 2\n#define PY_MINOR_VERSION 7\n")
+            with self.assertRaisesRegex(ValueError, "major/minor"):
+                maps.configure_python_include(self.root)
+            self.assertEqual(os.environ["CPATH"], "existing")
+            header.write_text(f"#define PY_MAJOR_VERSION    {sys.version_info.major}\n"
+                              f"#define PY_MINOR_VERSION    {sys.version_info.minor}\n"
+                              "#define PY_MICRO_VERSION    999\n")
+            maps.configure_python_include(self.root)
+            self.assertEqual(os.environ["CPATH"], "existing" + os.pathsep + str(self.root.resolve()))
+            del os.environ["CPATH"]
+            maps.configure_python_include(self.root)
+            self.assertEqual(os.environ["CPATH"], str(self.root.resolve()))
 
     def test_job_dependencies_are_opt_in_and_hash_pinned(self):
         with patch.object(maps.subprocess, "run") as install, patch.object(sys, "path", sys.path.copy()):

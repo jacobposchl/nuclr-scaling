@@ -9,6 +9,7 @@ from importlib.metadata import version
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,19 @@ WHEELS = {
     "anchormap==0.3.0": "1a723ef2f8d1cbdddfd9fe79aa712314f38d4c94dac4c4e79f3c49b7896f302f",
     "faiss-cpu==1.16.1": "244e8e0a49a947387df07315d94be3d476f643daa00edcde723815ec8abec8a3",
 }
+
+
+def configure_python_include(folder):
+    """Let Triton's compiler find compatible headers in this job and its workers."""
+    folder = folder.resolve()
+    if not (folder / "Python.h").is_file() or os.pathsep in str(folder):
+        raise ValueError("Expected a single include directory containing Python.h")
+    header = (folder / "patchlevel.h").read_text()
+    macros = dict(re.findall(r"(?m)^\s*#define\s+PY_(MAJOR|MINOR)_VERSION\s+(\d+)\b", header))
+    if macros != {"MAJOR": str(sys.version_info.major), "MINOR": str(sys.version_info.minor)}:
+        raise ValueError("Python header major/minor version differs from the interpreter")
+    current = os.environ.get("CPATH")
+    os.environ["CPATH"] = current + os.pathsep + str(folder) if current else str(folder)
 
 
 def stage_dependencies(folder):
@@ -159,7 +173,11 @@ def main():
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--job-deps", action="store_true",
                         help="Stage pinned AnchorMap and FAISS wheels for this job only")
+    parser.add_argument("--python-include", type=Path,
+                        help="Append matching Python headers to this job's compiler include path")
     args = parser.parse_args()
+    if args.python_include is not None:
+        configure_python_include(args.python_include)
     output = Path(os.environ["EDEN_OUTPUT_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     root = args.store.resolve()
