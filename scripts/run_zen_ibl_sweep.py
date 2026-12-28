@@ -2,14 +2,18 @@
 
 Each --cache gets CCF only. After those fits finish, extract every --checkpoint
 once, then run each new cache without and with CCF. No retries or resumption.
+With --metrics-only, process newly extracted caches one at a time and retain
+the extraction audit and decoder scores without keeping cache or decoder weights.
 """
 import argparse
 import json
 import math
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
@@ -25,6 +29,8 @@ def parse_args(argv=None):
     for name in ('output-dir', 'artifact-root', 'data-root'):
         p.add_argument('--' + name, required=True, type=Path)
     p.add_argument('--ccf-artifact', required=True)
+    p.add_argument('--metrics-only', action='store_true',
+                   help='Keep metrics and extraction audits only for new fits and caches')
     p.add_argument('--tasks', choices=TASKS, nargs='+', default=TASKS)
     p.add_argument('--cache', action='append', nargs=4, default=[],
                    metavar=('LABEL', 'PATH', 'CACHE_SHA256', 'CHECKPOINT_SHA256'))
@@ -82,12 +88,14 @@ def train_command(args, cache, task, ccf, folder):
            'num_epochs=30', 'early_stopping.patience=10', 'ckpt.every_n_epochs=null',
            '+ckpt.publish_best=false', 'ckpt.save_last=false', 'disable_pbar=true',
            'wandb.mode=offline', f'wandb.name=zen-ibl-{folder.name}-seed42']
+    if args.metrics_only:
+        cmd.append('+ckpt.metrics_only=true')
     if ccf:
         cmd.append(f'ccf.artifact_id={args.ccf_artifact}')
     return cmd
 
 
-def verify_result(store, folder, cache, task, ccf_id):
+def verify_result(store, folder, cache, task, ccf_id, *, metrics_only=False):
     published = read(folder / 'published_results.json')
     rid, aid = published['run_id'], published['id']
     result = store.path('analyses', aid)
@@ -104,8 +112,11 @@ def verify_result(store, folder, cache, task, ccf_id):
     epoch = best['best_epoch_1based']
     completed = recipe['completed_epochs']
     weights = folder / 'checkpoints' / rid / 'best.pt'
-    if not (1 <= epoch <= completed == min(30, epoch + 10)) or not weights.stat().st_size:
+    if not (1 <= epoch <= completed == min(30, epoch + 10)) or (
+            not metrics_only and not weights.stat().st_size):
         raise ValueError('Missing best checkpoint or incomplete training')
+    if metrics_only and any(weights.parent.glob('*.pt')):
+        raise ValueError('Unexpected decoder weights in metrics-only mode')
     metric = 'binary_bacc' if task == 'reward' else 'r2'
     for split, n in [('val', 40), ('test', 29)]:
         scores = read(result / f'{split}_epoch_{epoch:03d}.json')['per_recording'][metric]
@@ -113,7 +124,7 @@ def verify_result(store, folder, cache, task, ccf_id):
                                                 rel_tol=0., abs_tol=1e-10):
             raise ValueError(f'Invalid selected {split} scores')
     return dict(run_id=rid, analysis_id=aid, completed_epochs=completed, best=best,
-                best_checkpoint=str(weights))
+                best_checkpoint=None if metrics_only else str(weights))
 
 
 def run(args):
@@ -124,6 +135,8 @@ def run(args):
     args.artifact_root = store.root
     state = dict(state='running', started=now(), caches={}, completed=[],
                  total=len(args.tasks) * (len(args.cache) + 2 * len(args.checkpoint)))
+    if args.metrics_only:
+        state['metrics_only'] = True
 
     def update(**changes):
         state.update(updated=now(), **changes)
@@ -144,9 +157,25 @@ def run(args):
             folder = root / 'fits' / name
             folder.mkdir(parents=True, exist_ok=False)
             execute(name, train_command(args, cache, task, ccf, folder))
-            result = verify_result(store, folder, cache, task, args.ccf_artifact if ccf else None)
+            result = verify_result(store, folder, cache, task, args.ccf_artifact if ccf else None,
+                                   metrics_only=args.metrics_only)
             state['completed'].append(dict(label=label, task=task, ccf=ccf, **result))
             update(current=None, command=None)
+
+    def extract(label, cid, path, sha, folder):
+        out = folder / f'{label}.pt'
+        execute(f'extract-{label}', ['scripts/extract_zen_ibl.py', str(path), '--out', str(out),
+                '--data-root', str(args.data_root), '--schema', 'bwb_v0.1.0', '--step-frac', '0.5',
+                '--precision', 'bf16', '--batch-size', '32', '--num-workers', '8'])
+        if args.metrics_only:
+            # Keep the original audit alongside the sweep even if a later fit fails.
+            audit = root / 'caches' / f'{label}.pt.json'
+            shutil.copyfile(out.with_suffix('.pt.json'), audit)
+        cache = dict(checkpoint_id=cid, **verify_cache(out, sha))
+        if args.metrics_only:
+            cache.update(temporary=True, audit_path=str(audit), audit_sha256=file_digest(audit))
+        state['caches'][label] = cache
+        update(current=None, command=None)
 
     try:
         update(current='checking inputs')
@@ -157,16 +186,20 @@ def run(args):
                        for label, cid, path, sha in args.checkpoint]
         for label, *_ in args.cache:
             fit(label, True)
-        for label, cid, path, sha in checkpoints:
-            out = root / 'caches' / f'{label}.pt'
-            execute(f'extract-{label}', ['scripts/extract_zen_ibl.py', str(path), '--out', str(out),
-                    '--data-root', str(args.data_root), '--schema', 'bwb_v0.1.0', '--step-frac', '0.5',
-                    '--precision', 'bf16', '--batch-size', '32', '--num-workers', '8'])
-            state['caches'][label] = dict(checkpoint_id=cid, **verify_cache(out, sha))
-            update(current=None, command=None)
-        for label, *_ in checkpoints:
-            fit(label, False)
-            fit(label, True)
+        caches = root / 'caches'
+        if args.metrics_only:
+            caches.mkdir()
+            for label, cid, path, sha in checkpoints:
+                with tempfile.TemporaryDirectory(dir=caches, prefix='temporary-') as tmp:
+                    extract(label, cid, path, sha, Path(tmp))
+                    fit(label, False)
+                    fit(label, True)
+        else:
+            for label, cid, path, sha in checkpoints:
+                extract(label, cid, path, sha, caches)
+            for label, *_ in checkpoints:
+                fit(label, False)
+                fit(label, True)
         update(state='completed', current=None, command=None)
         print(f"Verified all {len(state['completed'])} fits", flush=True)
     except BaseException as exc:

@@ -48,6 +48,12 @@ class ZeroshotBehaviorTrainer(Trainer):
         # reference evaluator's distributed concatenation with empty local shards.
         if self.world_size != 1:
             raise ValueError("ZEN currently requires one visible GPU")
+        if self.cfg.ckpt.get("metrics_only", False) and (
+            self.cfg.ckpt.get("every_n_epochs") is not None
+            or self.cfg.ckpt.get("save_last", True)
+            or self.cfg.ckpt.get("publish_best", True)
+        ):
+            raise ValueError("Metrics-only decoding requires all checkpoint writes disabled")
         self.micro_batch_size, self.accumulation_steps = pretraining_batch_settings(self.cfg, self.world_size)
         if self.cfg.get("zen_reference_behavior", False):
             if self.accumulation_steps != 1:
@@ -187,6 +193,12 @@ class ZeroshotBehaviorTrainer(Trainer):
             (self.result_dir / "embeddings.json").write_text(json.dumps(self.unit_encoder.provenance, indent=2) + "\n")
             if getattr(self, "ccf_provenance", None) is not None:
                 (self.result_dir / "ccf.json").write_text(json.dumps(self.ccf_provenance, indent=2) + "\n")
+            if self.cfg.ckpt.get("metrics_only", False):
+                (self.result_dir / "checkpoints.json").write_text(json.dumps({
+                    "metrics_only": True,
+                    "selection": "Best validation epoch recorded in best.json without model weights",
+                }, indent=2) + "\n")
+                return
             (self.result_dir / "checkpoints.json").write_text(json.dumps({
                 "directory": str(self.ckpt_dir) if self.ckpt_dir is not None else None,
                 "catalog": str(Path(self.cfg.get("artifact_root", "artifacts")) / "catalog/checkpoints.json"),
@@ -273,7 +285,8 @@ class ZeroshotBehaviorTrainer(Trainer):
                 best_val_metric=val_metric, best_test_metric=test_metric,
                 best_epoch=self.epoch, **(others or {}),
             )
-            self._save_best_checkpoint()
+            if not self.cfg.ckpt.get("metrics_only", False):
+                self._save_best_checkpoint()
             if self.rank == 0:
                 # Epoch labels in local artifacts are one-based, matching files.
                 result = {**self._early_stopping_dict, "best_epoch_1based": self.epoch + 1}

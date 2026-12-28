@@ -101,6 +101,28 @@ def reward_trials(path, reward_protocol='filtered_0.7s'):
                 'trial_metadata_sha256': checksum.hexdigest()}
 
 
+def check_encoder_split(partitions, splits, cohort='vb_only'):
+    """Allow additional training datasets only for the pinned inductive joint split."""
+    def sessions(key):
+        return [(d['dataset_id'], str(s)) for d in partitions[key] for s in d['sessions']]
+
+    source = sorted((DATASET, s) for s in splits['train'] + splits['val'])
+    train = sessions('pretrain')
+    if cohort == 'joint_inductive':
+        manifest = (Path(__file__).resolve().parents[2] / 'configs' / 'splits'
+                    / 'allen_ibl_inductive_pretrain_probe_qc.json')
+        if partitions != json.loads(manifest.read_text())['partitions']:
+            raise ValueError('Expected the pinned inductive VB, VC and IBL partitions')
+        held_out = sorted(s for dataset, s in sessions('eval') if dataset == DATASET)
+        if held_out != sorted(splits['test']):
+            raise ValueError('Joint VB holdouts differ from the ZEN test recordings')
+        train = [pair for pair in train if pair[0] == DATASET]
+    elif cohort != 'vb_only':
+        raise ValueError(f'Unknown encoder cohort: {cohort}')
+    if sorted(train) != source:
+        raise ValueError('Encoder pretraining must contain exactly the 88 source VBN sessions')
+
+
 def prepare_extraction(config):
     """Create the complete, immutable sampling plan before loading the GPU model."""
     registry = AllenRegistry(config['registry'])
@@ -113,10 +135,7 @@ def prepare_extraction(config):
         raise ValueError('Requested encoder epoch does not match the fixed checkpoint')
     splits, split_hashes = recording_splits()
     partitions = training['config']['data_provenance']['split_manifest']['partitions']
-    encoder_train = {(d['dataset_id'], str(s)) for d in partitions['pretrain'] for s in d['sessions']}
-    expected_train = {(DATASET, s) for s in splits['train'] + splits['val']}
-    if encoder_train != expected_train:
-        raise ValueError('Encoder pretraining must contain exactly the 88 source VBN sessions')
+    check_encoder_split(partitions, splits, config.get('encoder_cohort', 'vb_only'))
     mode = config.get('reward_protocol', 'filtered_0.7s')
     sessions, animals, units, total_windows = [], {}, 0, 0
     for split, ids in splits.items():
@@ -174,7 +193,7 @@ def prepare_extraction(config):
             path=str(store.checkpoint_path(config['checkpoint_id'])))])
     write_json(root / 'extraction_config.json', extraction)
     summary = dict(sessions=len(sessions), units=units, embedding_windows=total_windows,
-        source_sessions=len(expected_train), held_out_sessions=len(splits['test']),
+        source_sessions=len(splits['train']) + len(splits['val']), held_out_sessions=len(splits['test']),
         held_out_reward_trials=sum(s['test_trials'] for s in sessions if s['decoder_split'] == 'test'),
         encoder_train_step=training['train_step'], protocol=str(path))
     write_json(root / 'preflight.json', summary)
