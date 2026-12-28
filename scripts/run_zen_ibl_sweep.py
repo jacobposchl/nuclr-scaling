@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import time
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
@@ -31,6 +32,9 @@ def parse_args(argv=None):
     p.add_argument('--ccf-artifact', required=True)
     p.add_argument('--metrics-only', action='store_true',
                    help='Keep metrics and extraction audits only for new fits and caches')
+    p.add_argument('--finish-by-unix', type=int,
+                   help='UTC Unix deadline in seconds. Reserve 90 minutes before extracting and '
+                        '75 before fitting. Running children are never interrupted.')
     p.add_argument('--tasks', choices=TASKS, nargs='+', default=TASKS)
     p.add_argument('--cache', action='append', nargs=4, default=[],
                    metavar=('LABEL', 'PATH', 'CACHE_SHA256', 'CHECKPOINT_SHA256'))
@@ -137,6 +141,17 @@ def run(args):
                  total=len(args.tasks) * (len(args.cache) + 2 * len(args.checkpoint)))
     if args.metrics_only:
         state['metrics_only'] = True
+    if args.finish_by_unix is not None:
+        state['finish_by_unix'] = args.finish_by_unix
+
+    class TimeBudgetReached(Exception):
+        """Unwind any temporary cache before publishing a clean budget stop."""
+
+    def check_budget(name, minutes):
+        if args.finish_by_unix is not None:
+            remaining = max(0, math.floor(args.finish_by_unix - time()))
+            if remaining < minutes * 60:
+                raise TimeBudgetReached(name, remaining, minutes * 60)
 
     def update(**changes):
         state.update(updated=now(), **changes)
@@ -154,6 +169,7 @@ def run(args):
         cache = state['caches'][label]
         for task in args.tasks:
             name = f"{label}-{'ccf7' if ccf else 'plain'}-{task}"
+            check_budget(name, 75)
             folder = root / 'fits' / name
             folder.mkdir(parents=True, exist_ok=False)
             execute(name, train_command(args, cache, task, ccf, folder))
@@ -163,6 +179,7 @@ def run(args):
             update(current=None, command=None)
 
     def extract(label, cid, path, sha, folder):
+        check_budget(f'extract-{label}', 90)
         out = folder / f'{label}.pt'
         execute(f'extract-{label}', ['scripts/extract_zen_ibl.py', str(path), '--out', str(out),
                 '--data-root', str(args.data_root), '--schema', 'bwb_v0.1.0', '--step-frac', '0.5',
@@ -202,6 +219,12 @@ def run(args):
                 fit(label, True)
         update(state='completed', current=None, command=None)
         print(f"Verified all {len(state['completed'])} fits", flush=True)
+    except TimeBudgetReached as stop:
+        name, remaining, required = stop.args
+        reason = f'Stopped before {name}. Only {remaining} seconds remain and {required} are required.'
+        update(state='time_budget_reached', current=None, command=None, next_operation=name,
+               remaining_seconds=remaining, required_seconds=required, reason=reason)
+        print(reason, flush=True)
     except BaseException as exc:
         update(state='failed', error=f'{type(exc).__name__}: {exc}')
         raise

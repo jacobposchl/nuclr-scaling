@@ -72,7 +72,7 @@ def cli(argv=None):
     return a
 
 
-def run(a):
+def run(a, *, finish_by_unix=None):
     import torch
     from scripts.zen_initial_control import make_control
 
@@ -112,6 +112,8 @@ def run(a):
                 '--output-dir', str(target), '--ccf-artifact', getattr(a, dataset + '_ccf')]
             if dataset == 'ibl':
                 command.append('--metrics-only')
+                if finish_by_unix is not None:
+                    command.extend(['--finish-by-unix', str(finish_by_unix)])
             for label in labels:
                 cid, path, sha = entries[label]
                 command.extend(['--checkpoint', label, cid, str(path), sha])
@@ -123,6 +125,11 @@ def run(a):
                 status = json.loads((target / 'sweep' / 'queue-status.json').read_text())
                 expected = {(k, t, flag) for k in labels for t in TASKS[dataset] for flag in (False, True)}
                 actual = [(r['label'], r['task'], r['ccf']) for r in status['completed']]
+                if status['state'] == 'time_budget_reached' and finish_by_unix is not None:
+                    if len(actual) != len(set(actual)) or not set(actual) < expected:
+                        raise ValueError('Invalid partial result grid')
+                    update(state='time_budget_reached', current=None, verified_fits=len(actual))
+                    return
                 if status['state'] != 'completed' or len(actual) != len(expected) or set(actual) != expected:
                     raise ValueError(f'Incomplete {dataset} result grid')
             except (subprocess.CalledProcessError, ValueError, KeyError) as error:

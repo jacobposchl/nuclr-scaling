@@ -68,6 +68,7 @@ class ProgressSweepTests(unittest.TestCase):
         self.simulate(verify)
         status = sweep.read(self.queue / 'queue-status.json')
         self.assertEqual(status['state'], 'completed')
+        self.assertNotIn('finish_by_unix', status)
         self.assertTrue(status['metrics_only'])
         self.assertEqual(status['total'], 15)
         self.assertEqual([(r['label'], r['ccf']) for r in status['completed']],
@@ -84,6 +85,38 @@ class ProgressSweepTests(unittest.TestCase):
             self.assertEqual(Path(record['audit_path']), audit)
             self.assertEqual(record['audit_sha256'], sweep.file_digest(audit))
             self.assertEqual(record['sha256'], sweep.read(audit)['cache_sha256'])
+
+    def test_budget_stops_before_extraction(self):
+        self.cli += ['--finish-by-unix', '10000']
+        with patch.object(sweep, 'time', return_value=4601):
+            self.simulate(AssertionError('no fit expected'))
+        status = sweep.read(self.queue / 'queue-status.json')
+        self.assertEqual(status['state'], 'time_budget_reached')
+        self.assertEqual(status['finish_by_unix'], 10000)
+        self.assertEqual(status['next_operation'], 'extract-e0')
+        self.assertEqual((status['remaining_seconds'], status['required_seconds']), (5399, 5400))
+        self.assertEqual(status['completed'], [])
+        self.assertFalse(list(self.queue.glob('*.log')))
+        self.assertFalse(list((self.queue / 'caches').iterdir()))
+
+    def test_budget_stop_between_fits_keeps_verified_result_and_audit(self):
+        self.cli += ['--finish-by-unix', '10000']
+        # Exactly 90 minutes for extraction, then 75 for the first fit only.
+        with patch.object(sweep, 'time', side_effect=[4600, 5500, 5500.1]):
+            self.simulate(lambda *a, **kw: dict(analysis_id='verified'))
+        status = sweep.read(self.queue / 'queue-status.json')
+        self.assertEqual(status['state'], 'time_budget_reached')
+        self.assertIsNone(status['current'])
+        self.assertIsNone(status['command'])
+        self.assertEqual(status['next_operation'], 'e0-plain-wheel_speed')
+        self.assertIn(status['next_operation'], status['reason'])
+        self.assertEqual((status['remaining_seconds'], status['required_seconds']), (4499, 4500))
+        self.assertEqual(status['completed'], [dict(label='e0', task='whisker', ccf=False,
+                                                    analysis_id='verified')])
+        self.assertFalse((self.queue / 'fits' / status['next_operation']).exists())
+        self.assertTrue(Path(status['caches']['e0']['audit_path']).is_file())
+        self.assertFalse(Path(status['caches']['e0']['path']).parent.exists())
+        self.assertTrue(all(p.is_file() for p in self.weights))
 
     def test_failed_fit_preserves_audit_and_stops(self):
         with self.assertRaisesRegex(ValueError, 'invalid result'):
