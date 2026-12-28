@@ -28,6 +28,10 @@ from src.utils import instantiate
 from src.utils.run_resources import check_free_storage, require_idle_gpu
 
 
+class EpochDeadline(Exception):
+    """The last completed epoch is safe, but the next one may not fit."""
+
+
 def preserve_completed_checkpoints(checkpoint, destination, completed_epochs,
                                    artifact_root="artifacts", source_directory=None, run_id=None):
     """Preserve epoch references when resume starts a new working execution."""
@@ -107,6 +111,7 @@ def main():
     parser.add_argument("--require-idle-gpu", action="store_true", help="Refuse to start if the selected GPU is busy")
     parser.add_argument("--min-free-gib", type=float, default=0.,
                         help="Require this much free storage before launch and during training")
+    parser.add_argument("--deadline-unix", type=int, help="Stop between epochs with time to save")
     args = parser.parse_args()
     if not args.local and not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("Requires an existing allocation or explicit --local execution")
@@ -196,6 +201,15 @@ def main():
     publish()
     try:
         trainer = instantiate(cfg.trainer, cfg=cfg)
+        receipt = None
+        if args.deadline_unix and os.getenv("EDEN_OUTPUT_DIR") and trainer.logger.wandb_run is not None:
+            tracked = trainer.logger.wandb_run
+            tracked.config.update({"eden_job_id": os.getenv("EDEN_JOB_ID")})
+            receipt = dict(wandbRunId=tracked.id, wandbSync="offline")
+            if tracked.url:
+                receipt.update(wandbUrl=tracked.url, wandbSync="pending")
+            atomic_json(Path(os.environ["EDEN_OUTPUT_DIR"]) / "eden-result.json", receipt)
+            publish(**receipt)
         if args.resume:
             status['inherited_epoch_checkpoints'] = preserve_completed_checkpoints(
                 cfg.ckpt.load_from, trainer.ckpt_dir, trainer.epoch, artifact_root,
@@ -219,11 +233,13 @@ def main():
         epoch_metrics = Counter()
         micro_batches_seen = 0
         epoch_samples = Counter()
+        warmup_end = None
         epoch_start = time.monotonic()
         overall_start = time.monotonic()
         start_epoch = trainer.epoch
         def train_epoch(self):
-            nonlocal epoch_start, micro_batches_seen
+            nonlocal epoch_start, micro_batches_seen, warmup_end
+            warmup_end = None
             check_free_storage(output, args.min_free_gib)
             epoch_losses.clear()
             pending_losses.clear()
@@ -260,6 +276,11 @@ def main():
                     last_epoch=record, estimated_remaining_hours=(cfg.num_epochs-completed)*
                     (time.monotonic()-overall_start)/(completed-start_epoch)/3600)
             print("EPOCH_COMPLETE " + json.dumps(record), flush=True)
+            if (args.deadline_unix and completed < cfg.num_epochs
+                    and args.deadline_unix - time.time() < 1.1 * elapsed + 120):
+                if not cfg.ckpt.save_last or not Path(self.last_ckpt_path).is_file():
+                    raise RuntimeError("Missing rolling checkpoint at epoch boundary")
+                raise EpochDeadline
         trainer._save_last_checkpoint = MethodType(checkpoint_complete, trainer)
         def loss_record(module, positional, kwargs, result):
             nonlocal micro_batches_seen
@@ -280,6 +301,7 @@ def main():
             epoch_samples.update(str(kwargs["unit_ids"][int(offset)]).split("/")[0]
                                  for offset in offsets)
         def optimizer_record(optimizer, optimizer_args, optimizer_kwargs):
+            nonlocal warmup_end
             weight = sum(weight for _, weight in pending_losses)
             value = sum(loss * weight for loss, weight in pending_losses) / weight
             pending_losses.clear()
@@ -294,6 +316,14 @@ def main():
                       "lr": trainer.optimizer.param_groups[0]["lr"]}
             with (output / "steps.jsonl").open("a") as stream:
                 stream.write(json.dumps(record)+"\n")
+            if len(epoch_losses) == 1:
+                warmup_end = time.monotonic()
+            if args.deadline_unix and len(epoch_losses) in (10, 50, 100):
+                timing = dict(seconds_per_update=(time.monotonic() - warmup_end) / (len(epoch_losses) - 1),
+                              peak_allocated_gpu_gib=torch.cuda.max_memory_allocated() / 2**30,
+                              peak_reserved_gpu_gib=torch.cuda.max_memory_reserved() / 2**30)
+                print(f"TRAIN_TIMING epoch={trainer.epoch+1} step={len(epoch_losses)} {timing}", flush=True)
+                publish(**timing)
             if len(epoch_losses) == 1 or len(epoch_losses) % 100 == 0:
                 free_gib = check_free_storage(output, args.min_free_gib)
                 elapsed = time.monotonic()-epoch_start
@@ -309,12 +339,21 @@ def main():
                       f"loss={value:.5f}{rate_note} epoch_eta_minutes={eta/60:.1f}", flush=True)
         hook = trainer.ssl_loss.register_forward_hook(loss_record, with_kwargs=True)
         optimizer_hook = trainer.optimizer.register_step_post_hook(optimizer_record)
-        trainer.train()
-        hook.remove()
-        optimizer_hook.remove()
-        publish(state="complete", completed_epochs=cfg.num_epochs,
-                last_completed_checkpoint=str(trainer.last_ckpt_path))
+        try:
+            trainer.train()
+        except EpochDeadline:
+            publish(state="time_limit")
+        else:
+            publish(state="complete", completed_epochs=cfg.num_epochs,
+                    last_completed_checkpoint=str(trainer.last_ckpt_path))
+        finally:
+            hook.remove()
+            optimizer_hook.remove()
         trainer.logger.finish()
+        if receipt and receipt["wandbSync"] == "pending":
+            receipt["wandbSync"] = "synced"
+            atomic_json(Path(os.environ["EDEN_OUTPUT_DIR"]) / "eden-result.json", receipt)
+            publish(**receipt)
     except Exception as error:
         publish(state="failed", error=f"{type(error).__name__}: {error}")
         raise

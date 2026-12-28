@@ -1,0 +1,38 @@
+defaults:
+  - train_nuclr_allen_ibl_full
+  - _self_
+
+# The launcher freezes the seven-mouse selection and sets the epoch budget
+# from its measured capacity before constructing the one-cycle scheduler.
+trainer:
+  _target_: src.trainers.steinmetz_pretrainer.SteinmetzPreTrainer
+data_root: ???
+dataset:
+  registry: ???
+  split_manifest: ???
+  probe_qc: source
+
+seed: 42
+num_epochs: ???
+pairs_per_epoch: ???
+expected_steps_per_epoch: ???
+keep_epochs: ???
+batch_size: 84
+micro_batch_size: 7
+num_workers: 4
+pin_memory: true
+persistent_workers: true
+precision: bf16
+compile_kernels: true
+triton_kernels: temporal
+ram_windows: true
+loss:
+  weighting: positive_matches
+ckpt:
+  every_n_epochs: 1
+  save_last: true
+  resume: false
+  load_from: null
+wandb:
+  name: nuclr-steinmetz-only-inductive-10m-seed42
+  tags: [nuclr, pretraining, steinmetz, inductive, width-10m, temporal-triton]
