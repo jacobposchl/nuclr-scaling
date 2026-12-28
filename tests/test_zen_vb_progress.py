@@ -33,6 +33,47 @@ class VBProgressTests(unittest.TestCase):
             sweep.check_schedule("init-s42", dict(run_id="nuclr-init-s42", completed_epochs=0,
                                                  train_step=0, config={"seed": 42}))
 
+    def priority_args(self):
+        cli = self.cli[:-5]
+        for i, label in enumerate(sweep.PRIORITY, start=1):
+            cli.extend(["--checkpoint", label, str(i) * 64, __file__, "b" * 64])
+        return cli + ["--reuse-reward", "vb-e112-s43", "d" * 64, "--reuse-reward", "vb-e112-s44", "e" * 64]
+
+    def test_priority_schedule(self):
+        for label, (run, epoch, step, seed) in sweep.PRIORITY.items():
+            meta = dict(run_id=run, completed_epochs=epoch, train_step=step, config={"seed": seed})
+            sweep.check_schedule(label, meta)
+            with self.assertRaises(ValueError):
+                sweep.check_schedule(label, {**meta, "config": {"seed": 42}})
+        cli = self.priority_args()
+        for invalid in (cli[:-3], cli[:-1] + ["d" * 64], cli + ["--tasks", "reward"],
+                        cli[:8] + cli[13:18] + cli[8:13] + cli[18:]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                sweep.parse_args(invalid)
+
+    def test_priority_runs_only_missing_fits(self):
+        args = sweep.parse_args(self.priority_args())
+        entries = {label: dict(epoch=e, checkpoint_id=label, encoder_cohort="joint_inductive")
+                   for label, (_, e, _, _) in sweep.PRIORITY.items()}
+        rewards = {label: dict(collection_id=label, analysis_id=aid) for label, aid in args.reuse_reward}
+        with (patch.object(sweep, "prepare_inputs", return_value=entries),
+              patch.object(sweep, "reuse_rewards", return_value=rewards),
+              patch.object(sweep, "verify_extraction", return_value={"collection_id": "d" * 64}),
+              patch.object(sweep, "verify_result", return_value={"analysis_id": "e" * 64}) as verify,
+              patch("src.utils.run_resources.check_free_storage"),
+              patch.object(sweep.subprocess, "run") as launch, contextlib.redirect_stdout(io.StringIO())):
+            sweep.run(args)
+        status = sweep.read(self.root / "sweep/queue-status.json")
+        self.assertEqual((status["state"], status["total"], status["reused"]), ("completed", 22, rewards))
+        self.assertEqual(launch.call_count, 22 + 4)
+        fits = [(r["label"], r["task"], r["ccf"]) for r in status["completed"]]
+        self.assertEqual(fits, [(label, task, ccf) for label in entries for task in sweep.TASKS
+                                for ccf in (False, True) if ccf or task != "reward" or label not in rewards])
+        self.assertTrue(all("e14" not in label for label, _, _ in fits[:14]))
+        self.assertTrue(all("e14" in label for label, _, _ in fits[14:]))
+        for i in (0, 3):
+            self.assertEqual(verify.call_args_list[i].args[-1], rewards[fits[i][0]])
+
     def test_invalid_labels_and_duplicates(self):
         for label in ("../vb", "vb-e30", "joint-e41", "init-s42"):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

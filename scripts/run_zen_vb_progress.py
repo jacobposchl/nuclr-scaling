@@ -27,6 +27,15 @@ SCHEDULE = {
     "joint-e20": ("gy8rikh7", 20, 73160),
     "joint-e31": ("gy8rikh7", 31, 113398),
 }
+# Ordered so the full-run comparisons are published before step matching.
+PRIORITY = {
+    "vb-e112-s43": ("wl2b48dd", 112, 50176, 43),
+    "vb-e112-s44": ("6hd5z8tw", 112, 50176, 44),
+    "joint-e41-s43": ("bvmptcvo", 41, 149978, 43),
+    "joint-e41-s44": ("av91sn2s", 41, 149978, 44),
+    "joint-e14-s43": ("bvmptcvo", 14, 51212, 43),
+    "joint-e14-s44": ("av91sn2s", 14, 51212, 44),
+}
 BANDS = [32000, 16000, 8000, 4000, 2000, 1000, 500]
 DATASET = "allen_visual_behavior"
 WINDOWS = {"train": 19974, "val": 4520, "test": 1596}
@@ -40,9 +49,18 @@ def parse_args(argv=None):
     parser.add_argument("--tasks", choices=TASKS, nargs="+", default=list(TASKS))
     parser.add_argument("--checkpoint", action="append", nargs=4, required=True,
                         metavar=("LABEL", "ID", "PATH", "SHA256"))
+    parser.add_argument("--reuse-reward", action="append", nargs=2, default=[],
+                        metavar=("LABEL", "PLAIN_REWARD_ID"))
     args = parser.parse_args(argv)
     labels, ids, _, hashes = zip(*args.checkpoint)
-    if len(set(labels)) != len(labels) or not set(labels) <= set(SCHEDULE):
+    if args.reuse_reward or set(labels).intersection(PRIORITY):
+        reuse = dict(args.reuse_reward)
+        if (labels != tuple(PRIORITY) or args.tasks != list(TASKS)
+                or len(args.reuse_reward) != 2 or set(reuse) != {"vb-e112-s43", "vb-e112-s44"}
+                or len(set(reuse.values())) != 2
+                or any(not re.fullmatch("[0-9a-f]{64}", h) for h in reuse.values())):
+            parser.error("Expected ordered endpoints then joint E14, both tasks and two E112 reward IDs")
+    elif len(set(labels)) != len(labels) or not set(labels) <= set(SCHEDULE):
         parser.error(f"Use unique checkpoint labels from {list(SCHEDULE)}")
     if len(set(ids)) != len(ids) or any(not re.fullmatch("[0-9a-f]{64}", h)
                                          for h in (*ids, *hashes, args.ccf_artifact)):
@@ -57,11 +75,46 @@ def read(path):
 
 
 def check_schedule(label, training):
-    run, epoch, step = SCHEDULE[label]
+    if label in PRIORITY:
+        run, epoch, step, seed = PRIORITY[label]
+    else:
+        run, epoch, step = SCHEDULE[label]
+        seed = 42
     if ((training["run_id"], training["completed_epochs"], training["train_step"]) != (run, epoch, step)
-            or training["config"]["seed"] != 42
+            or training["config"]["seed"] != seed
             or (training.get("checkpoint_role") == "synthetic_initialization") != (epoch == 0)):
         raise ValueError(f"Unexpected pretraining schedule for {label}")
+
+
+def copy_input(source, store, kind, artifact_id):
+    """Copy verified inputs into a fresh store and recheck the payload hashes."""
+    manifest = source.read(kind, artifact_id)
+    with store.build(kind, manifest["recipe"], manifest["label"], manifest["parents"]) as (stage, new):
+        if new != artifact_id or stage is None:
+            raise ValueError("Unexpected input identity or nonempty destination")
+        for relative in manifest["files"]:
+            target = stage / relative
+            if not target.resolve().is_relative_to(stage.resolve()):
+                raise ValueError("Input path outside staging area")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source.path(kind, artifact_id) / relative, target)
+    if store.read(kind, artifact_id)["files"] != manifest["files"]:
+        raise ValueError("Copied input differs")
+
+
+def reuse_rewards(args, store, entries):
+    if not args.reuse_reward:
+        return {}
+    from scripts.zen_vb_reuse import verify_existing_reward
+    from src.artifacts.store import ArtifactStore
+
+    source = ArtifactStore(args.artifact_root)
+    rewards = {}
+    for label, aid in args.reuse_reward:
+        prior = verify_existing_reward(source, entries[label], aid)
+        copy_input(source, store, "collections", prior["collection_id"])
+        rewards[label] = prior
+    return rewards
 
 
 def prepare_inputs(args, store, root):
@@ -75,18 +128,7 @@ def prepare_inputs(args, store, root):
     registry["root"] = str(args.data_root)
     atomic_json(root / "registry.json", registry)
     source = ArtifactStore(args.artifact_root)
-    aid = args.ccf_artifact
-    anatomy = source.read("analyses", aid)
-    # Preserve the exact input ID and files without editing an existing store.
-    with store.build("analyses", anatomy["recipe"], anatomy["label"], anatomy["parents"]) as (stage, new):
-        if new != aid or stage is None:
-            raise ValueError("Unexpected CCF identity or nonempty destination")
-        for relative in anatomy["files"]:
-            target = stage / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source.path("analyses", aid) / relative, target)
-    if store.read("analyses", aid)["files"] != anatomy["files"]:
-        raise ValueError("Copied CCF payload differs")
+    copy_input(source, store, "analyses", args.ccf_artifact)
     entries = {}
     for label, cid, raw, sha in args.checkpoint:
         path = Path(raw).expanduser().resolve(strict=True)
@@ -216,10 +258,17 @@ def verify_result(store, folder, entry, task, ccf_id, baseline=None):
                 or ccf["dataset_id"] != DATASET or not ccf["include_warnings"]
                 or ccf["coordinates_sha256"] != store.read("analyses", ccf_id)["files"]["coordinates.h5"]):
             raise ValueError("CCF input mismatch")
-        reference = store.path("analyses", baseline["analysis_id"])
+        reference = Path(baseline["results"])
         if source != read(reference / "embeddings.json") or protocol != read(reference / "protocol.json"):
             raise ValueError("The CCF pair used different recordings or embeddings")
-        verify_ccf_baseline(OmegaConf.to_container(OmegaConf.load(reference / "config.yaml"), resolve=True), cfg)
+        old = OmegaConf.to_container(OmegaConf.load(reference / "config.yaml"), resolve=True)
+        if reference != store.path("analyses", baseline["analysis_id"]):
+            if (baseline["collection_id"] != cid
+                    or baseline["unit_means_sha256"] != source["consumed_unit_means_sha256"]):
+                raise ValueError("Reused frozen NuCLR inputs differ")
+            # Same verified payload, published in a different store.
+            old["unit_encoder"]["artifact_root"] = cfg["unit_encoder"]["artifact_root"]
+        verify_ccf_baseline(old, cfg)
     completed = recipe["completed_epochs"]
     best = verify_selection(result, splits, task, completed)
     return dict(run_id=rid, analysis_id=aid, results=str(result), completed_epochs=completed,
@@ -236,7 +285,7 @@ def run(args):
     root.mkdir(parents=True, exist_ok=False)
     store = ArtifactStore(root / "artifacts")
     state = dict(state="running", started=datetime.now(timezone.utc).isoformat(),
-                 completed=[], caches={}, total=len(args.checkpoint) * len(args.tasks) * 2,
+                 completed=[], caches={}, total=len(args.checkpoint) * len(args.tasks) * 2 - len(args.reuse_reward),
                  artifact_root=str(store.root), ccf_artifact=args.ccf_artifact)
 
     def update(**changes):
@@ -267,23 +316,31 @@ def run(args):
         args.data_root = args.data_root.resolve(strict=True)
         check_free_storage(root, 2)
         entries = prepare_inputs(args, store, root)
-        update(checkpoints=entries)
+        rewards = reuse_rewards(args, store, entries)
+        update(checkpoints=entries, reused=rewards)
         for label, entry in entries.items():
-            work = root / "extraction" / label
-            config = root / f"{label}.json"
-            atomic_json(config, dict(registry=str(root / "registry.json"), store=str(store.root),
-                                     work_directory=str(work), reward_protocol="change_aligned",
-                                     label=label, checkpoint_id=entry["checkpoint_id"],
-                                     epoch=entry["epoch"], encoder_cohort=entry["encoder_cohort"]))
-            execute(f"extract-{label}", ["scripts/extract_zen_vb_reward.py", "--config", str(config),
-                    "--local", "--workers", "4", "--batch-windows", "8", "--max-batch-units", "6000",
-                    "--gpu-memory-fraction", ".9"])
-            cache = dict(**entry, **verify_extraction(store, work, entry))
+            if label in rewards:
+                cache = dict(**entry, collection_id=rewards[label]["collection_id"],
+                             reused_from=rewards[label]["analysis_id"])
+            else:
+                work = root / "extraction" / label
+                config = root / f"{label}.json"
+                atomic_json(config, dict(registry=str(root / "registry.json"), store=str(store.root),
+                                         work_directory=str(work), reward_protocol="change_aligned",
+                                         label=label, checkpoint_id=entry["checkpoint_id"],
+                                         epoch=entry["epoch"], encoder_cohort=entry["encoder_cohort"]))
+                execute(f"extract-{label}", ["scripts/extract_zen_vb_reward.py", "--config", str(config),
+                        "--local", "--workers", "4", "--batch-windows", "8", "--max-batch-units", "6000",
+                        "--gpu-memory-fraction", ".9"])
+                cache = dict(**entry, **verify_extraction(store, work, entry))
             state["caches"][label] = cache
             update(current=None, command=None)
             for task in args.tasks:
                 baseline = None
                 for ccf in (False, True):
+                    if not ccf and task == "reward" and label in rewards:
+                        baseline = rewards[label]
+                        continue
                     name = f"{label}-{'ccf7' if ccf else 'plain'}-{task}"
                     folder = root / "fits" / name
                     folder.mkdir(parents=True, exist_ok=False)
@@ -293,6 +350,8 @@ def run(args):
                         baseline = result
                     state["completed"].append(dict(label=label, task=task, ccf=ccf, **result))
                     update(current=None, command=None)
+        if len(state["completed"]) != state["total"]:
+            raise ValueError("Unexpected number of verified VB fits")
         update(state="completed", current=None)
     except BaseException as exc:
         update(state="failed", error=repr(exc))
