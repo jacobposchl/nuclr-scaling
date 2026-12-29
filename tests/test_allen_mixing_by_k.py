@@ -59,6 +59,44 @@ class MixingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside"):
             analysis.check_reference("session", counts, 10.0, include_same_mouse=True)
 
+    def test_session_metadata_row_order_eligibility_and_aggregate(self):
+        index = [dict(dataset=d, session=s, animal=m, units=5)
+                 for d, s, m in [("VB", "2", "a"), ("VB", "1", "a"),
+                                 ("VB", "3", "b"), ("VC", "1", "c")]]
+        uids = np.array([f"allen_visual_behavior/{s}/unit%2F{i}"
+                         for i, s in enumerate(["1", "3", "1", "2"])]
+                        + ["allen_visual_coding/1/3"])
+        animals = np.array(["a", "b", "a", "a", "c"])
+        mice = np.array([0, 1, 0, 0, 2])
+        groups, eligible, summary = analysis.session_groups(index, uids, animals, mice, 4)
+        np.testing.assert_array_equal(groups, [0, 2, 0, 1, 3])
+        np.testing.assert_array_equal(eligible, [True, False, True, True, False])
+        self.assertEqual(summary["VB"]["mice_by_session_count"], {"1": 1, "2": 1})
+        self.assertEqual(summary["VB"]["queries_with_other_session"], 3)
+        self.assertEqual(summary["VC"]["mice_with_multiple_sessions"], 0)
+        ids = np.array([[3, 1], [2, 3], [1, 3], [0, 2], [1, 3]])
+        report = analysis.session_neighbors(ids, mice, eligible, 4)
+        self.assertEqual(report["VB"]["all_queries"], 50)
+        self.assertAlmostEqual(report["VB"]["eligible_queries"], 200 / 3)
+        self.assertIsNone(report["VC"]["eligible_queries"])
+        with self.assertRaisesRegex(ValueError, "Recording metadata"):
+            analysis.session_groups(index, uids, animals[::-1], mice, 4)
+
+    def test_exclude_recording_keeps_other_sessions_from_same_mouse(self):
+        x = np.random.default_rng(17).normal(size=(120, 8)).astype(np.float32)
+        sessions = np.arange(len(x)) // 5
+        mice = sessions // 2
+        ids = analysis.nearest(x, mice, 100, analysis.grid.merge_tile, 3, 23, 17,
+                               exclude_sessions=sessions)
+        d = cdist(x, x, "cosine")
+        d[sessions[:, None] == sessions] = np.inf
+        np.testing.assert_array_equal(ids, np.argsort(d, kind="stable")[:, :100])
+        self.assertTrue((mice[ids] == mice[:, None]).any())
+        self.assertFalse((sessions[ids] == sessions[:, None]).any())
+        with self.assertRaisesRegex(ValueError, "Invalid session exclusion"):
+            analysis.nearest(x, mice, 100, analysis.grid.merge_tile, 1,
+                             exclude_sessions=sessions, include_same_mouse=True)
+
     def test_reject_incomplete_neighborhood_and_zero_vectors(self):
         for x in (np.ones((12, 2)), np.zeros((12, 2))):
             with self.assertRaises(ValueError):
