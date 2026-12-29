@@ -155,8 +155,9 @@ def evaluate(store, entry, aid, spec, processed, output, joint=None):
                   assignment_sha256=spec["expected_assignment_sha256"], test_mice=spec["test_mice"],
                   probe=dict(scaler="training-only StandardScaler", penalty="l2", C=1.0,
                              class_weight="balanced", solver="newton-cg", max_iter=1000),
-                  visual_lomo_three_protocol="Out-of-fold calls on the three SSL-naive mice. "
-                                             "Each probe trained on the other eight VIS mice.")
+                  visual_lomo_three_protocol=(
+                      "Out-of-fold calls on the three mice excluded from Steinmetz-only pretraining. "
+                      "Each probe trained on the other eight VIS mice."))
     if joint is not None:
         check(file_digest(joint) == JOINT_SHA, "Expected joint seed 42 E14 predictions")
         with gzip.open(joint, "rt", newline="") as stream:
