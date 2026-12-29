@@ -1,4 +1,4 @@
-"""Exact VB/VC mixing for the first 1 through 100 other-mouse cosine neighbors."""
+"""Exact VB/VC mixing for the first 1 through 100 cosine neighbors."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
@@ -30,7 +30,8 @@ REFERENCE = {
 }
 
 
-def nearest(raw, mice, k, merge, workers, query_block=512, ref_block=8192):
+def nearest(raw, mice, k, merge, workers, query_block=512, ref_block=8192, *,
+            include_same_mouse=False):
     """Keep the original tile sizes and break equal cosine scores by smaller row ID."""
     x = np.array(raw, dtype=np.float64, order="C", copy=True)
     norms = np.linalg.norm(x, axis=1)
@@ -38,22 +39,30 @@ def nearest(raw, mice, k, merge, workers, query_block=512, ref_block=8192):
         raise ValueError("Invalid embedding norms")
     x /= norms[:, None]
     ids = np.full((len(x), k), -1, dtype=np.int32)
+    # merge_tile excludes candidates sharing the query's group. One group per
+    # neuron excludes only the query row, even when other vectors are identical.
+    groups = np.arange(len(x)) if include_same_mouse else mice
 
     def search(i):
         rows = slice(i, i + query_block)
         scores = np.full((len(x[rows]), k), -np.inf)
         for j in range(0, len(x), ref_block):
             tile = slice(j, j + ref_block)
-            merge(x[rows] @ x[tile].T, i, j, mice, mice[tile], scores, ids[rows])
+            merge(x[rows] @ x[tile].T, i, j, groups, groups[tile], scores, ids[rows])
 
     with threadpool_limits(1, user_api="blas"), ThreadPoolExecutor(workers) as pool:
         list(pool.map(search, range(0, len(x), query_block)))
-    if ((ids < 0).any() or (mice[ids] == mice[:, None]).any()
+    if ((ids < 0).any() or (ids >= len(x)).any() or (ids == np.arange(len(x))[:, None]).any()
             or (np.diff(np.sort(ids), axis=1) == 0).any()):
-        raise ValueError("Invalid other-mouse neighbors")
+        raise ValueError("Invalid neighbor indices")
+    if not include_same_mouse and (mice[ids] == mice[:, None]).any():
+        raise ValueError("Unexpected same-mouse neighbors")
     probe = np.linspace(0, len(x) - 1, min(20, len(x)), dtype=int)
     d = cdist(x[probe], x, "cosine")
-    d[mice[probe, None] == mice] = np.inf
+    if include_same_mouse:
+        d[np.arange(len(probe)), probe] = np.inf
+    else:
+        d[mice[probe, None] == mice] = np.inf
     np.testing.assert_allclose(np.take_along_axis(d, ids[probe], axis=1),
                                np.sort(np.partition(d, k - 1)[:, :k]), atol=1e-10, rtol=1e-10)
     return ids
@@ -68,10 +77,14 @@ def mixing(ids, vb):
     return directions.mean(0), counts[:, 9]
 
 
-def check_reference(name, counts, score):
+def check_reference(name, counts, score, *, include_same_mouse=False):
     _, expected_hash, expected_score = REFERENCE[name]
     digest = hashlib.sha256(counts.tobytes()).hexdigest()
-    if digest != expected_hash or abs(score - expected_score) > 1e-10:
+    if include_same_mouse:
+        # All added candidates come from the query's own dataset.
+        if not 0 <= score <= expected_score + 1e-10:
+            raise ValueError(f"{name} inclusive 10-NN outside [0, {expected_score}]: {score}")
+    elif digest != expected_hash or abs(score - expected_score) > 1e-10:
         raise ValueError(f"{name} 10-NN mismatch: {digest} ({score}%), expected "
                          f"{expected_hash} ({expected_score}%). Check ties and numeric precision.")
     return digest
@@ -81,6 +94,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=8)
+    parser.add_argument("--include-same-mouse", action="store_true",
+                        help="Allow other neurons from the query mouse, excluding the query itself")
     args = parser.parse_args()
     from numba import njit
     from scripts import allen_alignment_panels as panels
@@ -97,25 +112,29 @@ def main():
         digest = hashlib.sha256(raw).hexdigest()
         if digest != REFERENCE[name][0]:
             raise ValueError(f"Unexpected {name} matrix SHA256: {digest}")
-        ids = nearest(raw, mice, MAX_K, merge, args.workers)
+        ids = nearest(raw, mice, MAX_K, merge, args.workers,
+                      include_same_mouse=args.include_same_mouse)
         curve, counts = mixing(ids, grid.VB)
-        count_hash = check_reference(name, counts, curve[9])
+        count_hash = check_reference(name, counts, curve[9],
+                                     include_same_mouse=args.include_same_mouse)
         checks[name] = dict(matrix_sha256=digest, counts10_sha256=count_hash,
                             pct10=float(curve[9]), panel=panels.CONDITIONS[i])
         curves[name] = curve
-        print(name, "verified 10-NN", curve[9], flush=True)
+        print(name, "10-NN", curve[9], flush=True)
 
     table, metadata = out / "mixing.csv", out / "resolved.json"
     with table.open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["k", *curves])
         writer.writerows(zip(range(1, MAX_K + 1), *curves.values(), strict=True))
+    exclusion = "the query neuron only" if args.include_same_mouse else "all neurons of the query mouse"
     write_json(metadata, dict(
         joint=joint, parent=panels.base.PARENT, reference=panels.SOURCE,
         averaged_npz_sha256=REFERENCE_FILE, checks=checks, blocks=panels.base.SHARED,
         specific=panels.SPECIFIC, units=dict(VB=grid.VB, VC=len(x) - grid.VB),
+        include_same_mouse=args.include_same_mouse, excluded=exclusion,
         metric="Mean of the two dataset-specific percentages of cross-dataset neighbors "
-               "among the first k=1..100 other-mouse neighbors in 256D. Session mean or "
+               f"among the first k=1..100 neighbors in 256D, excluding {exclusion}. Session mean or "
                "equal mean of available raw block vectors, then float64 cosine similarity. "
                "Ties favor earlier rows in reference units.npz.",
         workers=args.workers, script=file_digest(__file__), implementation=implementation_stamp()))

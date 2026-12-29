@@ -32,6 +32,33 @@ class MixingTest(unittest.TestCase):
             ids = analysis.nearest(x, mice, 10, analysis.grid.merge_tile, workers, 5, 4)
             np.testing.assert_array_equal(ids, expected)
 
+    def test_include_same_mouse_excludes_only_self_for_identical_vectors(self):
+        x = np.ones((18, 2))
+        mice = np.zeros(len(x), dtype=int)
+        expected = [np.flatnonzero(np.arange(len(x)) != i)[:10] for i in range(len(x))]
+        ids = analysis.nearest(x, mice, 10, analysis.grid.merge_tile, 3, 5, 4,
+                               include_same_mouse=True)
+        np.testing.assert_array_equal(ids, expected)
+
+    def test_include_same_mouse_all_prefixes_against_exhaustive_search(self):
+        x = np.random.default_rng(321).normal(size=(120, 8)).astype(np.float32)
+        mice = np.arange(len(x)) // 4
+        d = cdist(x, x, "cosine")
+        np.fill_diagonal(d, np.inf)
+        ids = analysis.nearest(x, mice, 100, analysis.grid.merge_tile, 3, 23, 17,
+                               include_same_mouse=True)
+        np.testing.assert_array_equal(ids, np.argsort(d, kind="stable")[:, :100])
+        self.assertTrue((mice[ids] == mice[:, None]).any())
+        d[mice[:, None] == mice] = np.inf
+        filtered = np.argsort(d, kind="stable")[:, :100]
+        self.assertTrue((analysis.mixing(ids, 84)[0] <= analysis.mixing(filtered, 84)[0]).all())
+
+    def test_inclusive_reference_is_an_upper_bound(self):
+        counts = np.zeros(12, np.uint8)
+        analysis.check_reference("session", counts, 0.0, include_same_mouse=True)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            analysis.check_reference("session", counts, 10.0, include_same_mouse=True)
+
     def test_reject_incomplete_neighborhood_and_zero_vectors(self):
         for x in (np.ones((12, 2)), np.zeros((12, 2))):
             with self.assertRaises(ValueError):
