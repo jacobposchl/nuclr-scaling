@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from scripts import evaluate_steinmetz_source_transfer as driver
+from scripts.evaluate_steinmetz_all_vis import visual_auroc
 from scripts import steinmetz_source_probe as source
 
 
@@ -41,6 +42,20 @@ def source_rows(root, index, name, partitions):
 
 
 class TransferTest(unittest.TestCase):
+    def test_pooled_visual_auroc(self):
+        from scipy.special import softmax
+        from sklearn.metrics import roc_auc_score
+
+        truth = np.repeat(driver.VIS, [1, 3, 5, 7, 11])
+        logits = np.random.default_rng(123).normal(size=(len(truth), len(driver.VIS)))
+        logits[0] = logits[-1]  # A positive/negative tie.
+        expected = roc_auc_score(truth, softmax(logits, axis=1), labels=list(driver.VIS),
+                                 multi_class="ovr", average=None)
+        result = visual_auroc(truth, logits)
+        np.testing.assert_allclose([result["auroc_ovr"][k] for k in driver.VIS], expected)
+        self.assertAlmostEqual(result["macro_auroc_ovr"], expected.mean())
+        self.assertEqual(visual_auroc(truth, logits * 0)["macro_auroc_ovr"], 0.5)
+
     def test_held_out_assignments_and_coverage(self):
         data, sha = synthetic_target()
         with patch.object(driver, "COHORT_SHA", sha):

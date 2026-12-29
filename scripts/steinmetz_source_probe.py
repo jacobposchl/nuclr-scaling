@@ -107,8 +107,8 @@ def fit_source_head(store, entry, source_id, sources):
     return head, metadata
 
 
-def predict_source_head(head, entry, x):
-    """Apply a saved head to unit means from the matching target checkpoint."""
+def source_logits(head, entry, x):
+    """Score matching target unit means in the fixed VIS class order."""
     check(head["checkpoint_id"].item() == entry["checkpoint_id"], "Target checkpoint mismatch")
     classes = head["classes"]
     mean, scale = head["scaler_mean"], head["scaler_scale"]
@@ -120,4 +120,9 @@ def predict_source_head(head, entry, x):
     check(x.ndim == 2 and x.shape[1] == 256, "Unexpected target feature dimension")
     logits = ((x - mean) / scale) @ coef.T + intercept
     check(np.isfinite(logits).all(), "Nonfinite source probe scores")
-    return classes[logits.argmax(axis=1)]
+    return logits
+
+
+def predict_source_head(head, entry, x):
+    """Apply a saved head to unit means from the matching target checkpoint."""
+    return head["classes"][source_logits(head, entry, x).argmax(axis=1)]

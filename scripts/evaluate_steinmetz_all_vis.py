@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 
 import numpy as np
+from sklearn.metrics import roc_auc_score
 from threadpoolctl import threadpool_limits
 
 from scripts.evaluate_steinmetz_regions import SPEC, VIS, assignment_hash, report, target_data
 from scripts.evaluate_steinmetz_single import DATA
 from scripts.evaluate_steinmetz_source_transfer import COHORT_SHA, SOURCES, conditions, validate_source
-from scripts.steinmetz_source_probe import predict_source_head
+from scripts.steinmetz_source_probe import source_logits
 from scripts.transfer_steinmetz_vis import DATA_SHA, check, load_units
 
 
@@ -41,6 +42,17 @@ def all_visual(data):
     return x[sel], ids, mice, areas, test
 
 
+def visual_auroc(areas, logits):
+    """Pool neurons and rank by softmax log-odds, weighting each area equally."""
+    check(set(areas) == set(VIS) and logits.shape == (len(areas), len(VIS)),
+          "Expected all five visual areas and matching scores")
+    by_area = {}
+    for i, area in enumerate(VIS):
+        odds = logits[:, i] - np.logaddexp.reduce(np.delete(logits, i, axis=1), axis=1)
+        by_area[area] = float(roc_auc_score(areas == area, odds))
+    return dict(auroc_ovr=by_area, macro_auroc_ovr=float(np.mean(list(by_area.values()))))
+
+
 def main():
     from src.artifacts.store import ArtifactStore, file_digest, write_json
 
@@ -48,6 +60,8 @@ def main():
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--processed", type=Path, required=True)
     parser.add_argument("--source-results", type=Path, required=True)
+    parser.add_argument("--reference-predictions", type=Path,
+                        help="Check all calls against the original all-session evaluation")
     args = parser.parse_args()
     source = args.source_results
     for filename, sha in ORIGINAL.items():
@@ -78,15 +92,18 @@ def main():
         with np.load(source / f"heads-{name}.npz", allow_pickle=False) as head:
             check(head["source_id"].item() == source_id and tuple(head["sources"]) == sources,
                   "Wrong probe source")
-            calls = predict_source_head(head, entry, x)
+            logits = source_logits(head, entry, x)
+            calls = head["classes"][logits.argmax(axis=1)]
         for col, values in (("id", ids), ("mouse", mice), ("area", areas), (name, calls)):
             np.testing.assert_array_equal(values[test], [row[col] for row in fixed])
         scores = report(areas, calls, VIS, mice)
+        scores.update(visual_auroc(areas, logits))
         records[name] = dict(**entry, source=saved["source"], target_id=target_id, scores=scores)
         predictions[name] = calls
         inputs.extend([dict(collectionId=source_collection, versionId=source_id),
                        dict(collectionId=collection, versionId=target_id)])
-        print(name, scores["n"], scores["macro_f1"], scores["balanced_accuracy"], flush=True)
+        print(name, scores["n"], scores["macro_f1"], scores["balanced_accuracy"],
+              scores["macro_auroc_ovr"], flush=True)
 
     sessions = [units[uid]["session"] for uid in ids]
     check(len(set(sessions)) == 23, "Unexpected session count")
@@ -97,6 +114,13 @@ def main():
     summary = dict(classes=list(VIS), conditions=records, probe=baseline["probe"], source_hashes=ORIGINAL,
                    cohort_sha256=ALL_SHA, sessions=len(set(sessions)), matched_subset=len(fixed),
                    protocol="Frozen source probes on all eligible Steinmetz neurons, pooled by neuron")
+    if args.reference_predictions:
+        digest = file_digest(args.reference_predictions)
+        check(digest == "59ae7d0d8c4715d11fde655b701120b671d8b1b99cbf7a4c75635c40b2d66fb4",
+              "Unexpected all-session reference predictions")
+        with gzip.open(args.reference_predictions) as old, gzip.open(output / "predictions.csv.gz") as new:
+            check(old.read() == new.read(), "All-session calls changed")
+        summary["matched_predictions_sha256"] = digest
     write_json(output / "summary.json", summary)
     outputs = [dict(kind=kind, path=file, versionId=file_digest(output / file))
                for kind, file in (("predictions", "predictions.csv.gz"), ("metrics", "summary.json"))]
