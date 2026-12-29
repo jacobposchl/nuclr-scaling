@@ -67,6 +67,56 @@ class SteinmetzExtractionTests(unittest.TestCase):
             output = json.loads((self.root / receipt["path"]).read_text())
             self.assertEqual(output["checkpoint_id"], item["checkpoint_id"])
 
+    def test_repeat_grid_and_fixed_region_probes(self):
+        import csv
+        import gzip
+
+        from scripts import evaluate_steinmetz_regions as regions
+        entries = json.loads(extract.REPEAT_PLAN.read_text())["checkpoints"]
+        self.assertEqual([(i["run_id"], i["seed"], i["epoch"], i["step"]) for i in entries], [
+            ("wl2b48dd", 43, 112, 50176), ("6hd5z8tw", 44, 112, 50176),
+            ("yixf7exe", 43, 45, 49950), ("62d9iksc", 44, 45, 49950)])
+        store = Mock(root=self.root)
+        store.read.side_effect = [{"recipe": dict(
+            checkpoint_sha256=i["checkpoint_sha256"], training=dict(
+                config={"seed": i["seed"]}, run_id=i["run_id"], completed_epochs=i["epoch"],
+                train_step=i["step"]))} for i in entries]
+        multi = Mock()
+        multi.extract_many.side_effect = lambda config, **kwargs: [
+            dict(label=i["label"], collection_id=i["run_id"]) for i in config["checkpoints"]]
+        test = np.arange(19872) >= 12735
+        labels = np.resize(regions.FOUR, len(test))
+        mice = np.concatenate((np.resize(list("abcdefg"), 12735), np.resize(["cori", "forssmann", "hench"], 7137)))
+        x = np.random.default_rng(1).normal(size=(len(test), 4)).astype(np.float32)
+        x[test] += 1
+        data = (x, np.arange(len(x)), mice, labels, labels, np.where(test, "test", "train"))
+        argv = ["extract", "--root", str(self.root), "--store", str(self.root), "--single-region-repeats"]
+        with (patch.object(sys, "argv", argv), patch.dict(os.environ, EDEN_OUTPUT_DIR=str(self.root)),
+              patch.dict(sys.modules, {"src.artifacts.multi_extract": multi}),
+              patch.dict(sys.modules, {"fcntl": ModuleType("fcntl")}) if sys.platform == "win32" else nullcontext(),
+              patch.object(extract, "ArtifactStore", return_value=store),
+              patch.object(extract, "verify_source", return_value=({}, {}, {})),
+              patch.object(extract, "verify_collection"), patch("scripts.transfer_steinmetz_vis.load_units"),
+              patch.object(regions, "target_data", return_value=data)):
+            extract.main()
+        multi.extract_many.assert_called_once()
+        self.assertEqual(multi.extract_many.call_args.kwargs,
+                         dict(device="cuda", workers=4, batch_windows=32, max_batch_units=16000))
+        manifest = json.loads((self.root / "eden-artifacts.json").read_text())
+        self.assertEqual([r["collectionId"] for r in manifest["inputs"][1:]],
+                         ["nuclr-checkpoints-8zqz0ko7"] * 2 + ["nuclr-checkpoints-ibl-only-50k-triton-s43-s44"] * 2)
+        self.assertEqual(len({r["path"] for r in manifest["outputs"]}), 13)
+        results = json.loads((self.root / "regions.json").read_text())["conditions"]
+        self.assertEqual([r["target_id"] for r in results], [i["run_id"] for i in entries])
+        for row in results:
+            self.assertEqual(row["scores"]["steinmetz_three"]["n"], 7137)
+            folder = self.root / f"{row['family']}-s{row['seed']}"
+            with np.load(folder / "heads.npz") as heads:
+                self.assertEqual(len(heads.files), 5)
+                np.testing.assert_allclose(heads["steinmetz_seven_scaler_mean"], x[~test].mean(0, dtype=np.float64))
+            with gzip.open(folder / "predictions.csv.gz", "rt", newline="") as stream:
+                np.testing.assert_array_equal([bool(r["stz"]) for r in csv.DictReader(stream)], test)
+
     def test_checkpoint_guards_and_joint_compatibility(self):
         store = Mock()
         joint = json.loads(extract.PLAN.read_text())["checkpoints"][0]

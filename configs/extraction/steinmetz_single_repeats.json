@@ -1,0 +1,40 @@
+{
+  "checkpoints": [
+    {
+      "family": "vb-only",
+      "seed": 43,
+      "run_id": "wl2b48dd",
+      "epoch": 112,
+      "step": 50176,
+      "checkpoint_id": "9007b6cf5db04994c72140e8a84fdbfe9b74244f1a439e38178a397e02c7a575",
+      "checkpoint_sha256": "4d4c585fb27e520a47bdd9b129e9d0126825c77a0c04a0ae7d9dc21b9e20b18c"
+    },
+    {
+      "family": "vb-only",
+      "seed": 44,
+      "run_id": "6hd5z8tw",
+      "epoch": 112,
+      "step": 50176,
+      "checkpoint_id": "4af162c7a66e0f4832d839d4228865c5e4031c97a5024718af325e4f36d66eec",
+      "checkpoint_sha256": "0c6d0b19ce32137f8cf5aaa5587f5b9069f08629bc69dcad1db1291de0fd4b6c"
+    },
+    {
+      "family": "ibl-only",
+      "seed": 43,
+      "run_id": "yixf7exe",
+      "epoch": 45,
+      "step": 49950,
+      "checkpoint_id": "707e73e25d49878b75abced6147ec71a246651282355ed09681116be69bf4d7f",
+      "checkpoint_sha256": "ed48ba2347431a4bfffe10a59d4ccaabbfc83a16bc7cd0b3b662ffc1f26b24b5"
+    },
+    {
+      "family": "ibl-only",
+      "seed": 44,
+      "run_id": "62d9iksc",
+      "epoch": 45,
+      "step": 49950,
+      "checkpoint_id": "eb916270f66917217ab4d524a0b458ed4003bfa220a77ce7ebf32a771eddfc1d",
+      "checkpoint_sha256": "04c23213945fa91b8f5be77d6c95aaba1e14af7245fd44b85a5bd69f5ce7e7b5"
+    }
+  ]
+}

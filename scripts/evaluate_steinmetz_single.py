@@ -1,4 +1,4 @@
-"""Fit Steinmetz probes on three frozen seed-42 single-dataset NuCLR collections."""
+"""Fit Steinmetz probes on frozen single-dataset NuCLR collections."""
 
 import argparse
 import json
@@ -31,6 +31,61 @@ def verify_extraction(entries, manifest):
     actual = {(r["collectionId"], r["versionId"], r["seed"], r["epoch"], r["step"])
               for r in manifest["outputs"]}
     check(len(manifest["outputs"]) == 3 and actual == expected, "Wrong embedding receipts")
+
+
+def evaluate_repeats(store, entries, receipts, processed, output):
+    """Fit just the fixed seven-to-three mouse probe for every new collection."""
+    import csv
+    import gzip
+
+    import numpy as np
+    from threadpoolctl import threadpool_limits
+    from scripts.evaluate_steinmetz_regions import FOUR, fit, predict, report, target_data
+    from scripts.transfer_steinmetz_vis import load_units
+    from src.artifacts.store import file_digest, write_json
+
+    spec = json.loads(SPEC.read_text())
+    units = load_units(processed, file_digest)
+    outputs, records = [], []
+    with threadpool_limits(limits=1):
+        for entry, receipt in zip(entries, receipts, strict=True):
+            aid = receipt["versionId"]
+            stamp = {k: entry[k] for k in ("seed", "epoch", "step")}
+            check(receipt["collectionId"] == EMBEDDINGS and all(receipt[k] == v for k, v in stamp.items()),
+                  "Wrong embedding receipt")
+            # target_data checks every unit's ID, mouse, area, label and split against the published hash.
+            x, ids, mice, areas, labels, split = target_data(
+                store, entry, dict(spec, steinmetz={"only": aid}), units, "only")
+            test = split == "test"
+            check(len(ids) == 19872 and test.sum() == 7137 and len(set(mice[~test])) == 7
+                  and set(mice[test]) == set(spec["test_mice"]) and not set(mice[test]) & set(mice[~test]),
+                  "Changed Steinmetz holdout")
+            heads = {}
+            model = fit(x[~test], labels[~test], FOUR, heads, "steinmetz_seven")
+            calls = np.full(len(ids), "", dtype="<U8")
+            calls[test] = predict(model, x[test])
+            score = report(labels[test], calls[test], FOUR, mice[test])
+            records.append(dict(**entry, target_id=aid, split=spec["split"], split_sha256=spec["split_sha256"],
+                                assignment_sha256=spec["expected_assignment_sha256"],
+                                test_mice=spec["test_mice"], scores={"steinmetz_three": score}))
+            folder = output / f"{entry['family']}-s{entry['seed']}"
+            folder.mkdir()
+            np.savez_compressed(folder / "heads.npz", **heads)
+            with gzip.open(folder / "predictions.csv.gz", "wt", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("id", "mouse", "area", "label", "split", "stz"))
+                writer.writerows(zip(ids, mice, areas, labels, split, calls, strict=True))
+            for kind, name in (("heads", "heads.npz"), ("predictions", "predictions.csv.gz")):
+                outputs.append(dict(kind=kind, path=f"{folder.name}/{name}",
+                                    versionId=file_digest(folder / name), **stamp))
+            print("Verified", folder.name, score["macro_f1"], score["balanced_accuracy"], flush=True)
+
+    summary = output / "regions.json"
+    write_json(summary, dict(conditions=records, manifest_sha256=DATA_SHA,
+                             probe=dict(scaler="training-only StandardScaler", penalty="l2", C=1.0,
+                                        class_weight="balanced", solver="newton-cg", max_iter=1000)))
+    outputs.append(dict(kind="metrics", path=summary.name, versionId=file_digest(summary)))
+    return outputs
 
 
 def main():

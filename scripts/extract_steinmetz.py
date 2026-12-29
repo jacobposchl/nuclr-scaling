@@ -18,6 +18,9 @@ from src.datasets.allen_sessions import AllenRegistry, windows
 DATASET = "steinmetz_2019_probes"
 PLAN = Path(__file__).resolve().parents[1] / "configs/extraction/steinmetz_joint.json"
 SINGLE_PLAN = PLAN.with_name("steinmetz_single_50k.json")
+REPEAT_PLAN = PLAN.with_name("steinmetz_single_repeats.json")
+REPEAT_SOURCES = {"vb-only": "nuclr-checkpoints-8zqz0ko7",
+                  "ibl-only": "nuclr-checkpoints-ibl-only-50k-triton-s43-s44"}
 VISUAL = {"VISp", "VISam", "VISpm", "VISl", "VISrl"}
 
 
@@ -78,7 +81,7 @@ def checkpoint(store, item):
     if "checkpoint_sha256" in item:
         check(recipe["checkpoint_sha256"] == item["checkpoint_sha256"], f"Wrong payload: {cid}")
     path = store.checkpoint_path(cid)  # Resolves legacy locations and verifies the payload digest.
-    if family == "ibl-only":
+    if family == "ibl-only" and item["seed"] == 42:
         # The legacy E45 manifest records only the epoch, family and run directory.
         import torch
 
@@ -121,13 +124,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="Processed Steinmetz directory")
     parser.add_argument("--store", type=Path, required=True)
-    parser.add_argument("--single-50k", action="store_true",
-                        help="Use VB-only, VC-only and IBL-only seed 42 near 50k steps")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--single-50k", action="store_true",
+                      help="Use VB-only, VC-only and IBL-only seed 42 near 50k steps")
+    mode.add_argument("--single-region-repeats", action="store_true",
+                      help="Extract VB E112 and IBL E45 seeds 43 and 44, then fit the four-region probes")
     parser.add_argument("--epochs", type=int, nargs="+", choices=(14, 41), help="Joint epochs")
     parser.add_argument("--seeds", type=int, nargs="+", choices=(42, 43, 44))
     args = parser.parse_args()
     plan = json.loads(PLAN.read_text())
-    if args.single_50k:
+    if args.single_region_repeats:
+        if args.epochs or args.seeds:
+            parser.error("--single-region-repeats uses fixed epochs and seeds 43 and 44")
+        selected = json.loads(REPEAT_PLAN.read_text())["checkpoints"]
+        expected = {(f, s, e, t) for f, e, t in (("vb-only", 112, 50176), ("ibl-only", 45, 49950))
+                    for s in (43, 44)}
+        check(len(selected) == 4 and {(i["family"], i["seed"], i["epoch"], i["step"])
+                                      for i in selected} == expected, "Wrong repeat grid")
+        output_collection = "nuclr-embeddings-steinmetz-single-10m"
+    elif args.single_50k:
         if args.epochs or args.seeds not in (None, [42]):
             parser.error("--single-50k uses fixed epochs and seed 42")
         selected = json.loads(SINGLE_PLAN.read_text())["checkpoints"]
@@ -171,10 +186,19 @@ def main():
     inputs = [{"collectionId": "nuclr-artifact-steinmetz-2019-sorted-v2",
                "versionId": plan["manifest_sha256"]}]
     for item in items:
-        collection = (f"nuclr-checkpoints-{item['run_id']}" if item["seed"] == 42
-                      else "nuclr-checkpoints-joint-150k-triton-s43-s44")
+        if args.single_region_repeats:
+            collection = REPEAT_SOURCES[item["family"]]
+        elif item["seed"] == 42:
+            collection = f"nuclr-checkpoints-{item['run_id']}"
+        else:
+            collection = "nuclr-checkpoints-joint-150k-triton-s43-s44"
         inputs.append({"collectionId": collection, "versionId": item["checkpoint_id"]})
     write_json(output / "eden-artifacts.json", {"inputs": inputs, "outputs": receipts})
+    if args.single_region_repeats:
+        from scripts.evaluate_steinmetz_single import evaluate_repeats
+
+        metrics = evaluate_repeats(store, selected, receipts, args.root, output)
+        write_json(output / "eden-artifacts.json", {"inputs": inputs, "outputs": receipts + metrics})
     print("COMPLETE", len(results), counts, flush=True)
 
 
