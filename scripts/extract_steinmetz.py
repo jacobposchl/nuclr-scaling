@@ -1,4 +1,4 @@
-"""Extract joint NuCLR unit means on the probe-split Steinmetz release."""
+"""Extract NuCLR unit means on the probe-split Steinmetz release."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -17,6 +17,7 @@ from src.datasets.allen_sessions import AllenRegistry, windows
 
 DATASET = "steinmetz_2019_probes"
 PLAN = Path(__file__).resolve().parents[1] / "configs/extraction/steinmetz_joint.json"
+SINGLE_PLAN = PLAN.with_name("steinmetz_single_50k.json")
 VISUAL = {"VISp", "VISam", "VISpm", "VISl", "VISrl"}
 
 
@@ -71,14 +72,26 @@ def verify_source(registry, expected_digest):
 
 def checkpoint(store, item):
     cid = item["checkpoint_id"]
-    training = store.read("checkpoints", cid, verify=False)["recipe"]["training"]
-    observed = (training["config"]["seed"], training["run_id"], training["completed_epochs"],
-                training["train_step"])
+    recipe = store.read("checkpoints", cid, verify=False)["recipe"]
+    training = recipe["training"]
+    family = item.get("family", "joint")
+    if "checkpoint_sha256" in item:
+        check(recipe["checkpoint_sha256"] == item["checkpoint_sha256"], f"Wrong payload: {cid}")
+    path = store.checkpoint_path(cid)  # Resolves legacy locations and verifies the payload digest.
+    if family == "ibl-only":
+        # The legacy E45 manifest records only the epoch, family and run directory.
+        import torch
+
+        check(training["completed_epochs"] == item["epoch"], f"Wrong manifest epoch: {cid}")
+        raw = torch.load(path, map_location="cpu", weights_only=False)
+        observed = (raw["cfg"]["seed"], raw["run_id"], raw["epoch"] + 1, raw["train_step"])
+    else:
+        observed = (training["config"]["seed"], training["run_id"], training["completed_epochs"],
+                    training["train_step"])
     check(observed == tuple(item[k] for k in ("seed", "run_id", "epoch", "step")),
           f"Checkpoint metadata mismatch: {cid}")
-    label = f"steinmetz-joint-s{item['seed']}-e{item['epoch']}"
-    return dict(item, label=label, path=str(store.checkpoint_path(cid)), family="joint",
-                rate_separation=False)
+    label = f"steinmetz-{family}-s{item['seed']}-e{item['epoch']}"
+    return dict(item, label=label, path=str(path), family=family, rate_separation=False)
 
 
 def verify_collection(store, collection_id, checkpoint_id, units, bounds):
@@ -108,19 +121,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="Processed Steinmetz directory")
     parser.add_argument("--store", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, nargs="+", choices=(14, 41), default=[14, 41])
-    parser.add_argument("--seeds", type=int, nargs="+", choices=(42, 43, 44), default=[42, 43, 44])
+    parser.add_argument("--single-50k", action="store_true",
+                        help="Use VB-only, VC-only and IBL-only seed 42 near 50k steps")
+    parser.add_argument("--epochs", type=int, nargs="+", choices=(14, 41), help="Joint epochs")
+    parser.add_argument("--seeds", type=int, nargs="+", choices=(42, 43, 44))
     args = parser.parse_args()
-    output = Path(os.environ["EDEN_OUTPUT_DIR"])
     plan = json.loads(PLAN.read_text())
+    if args.single_50k:
+        if args.epochs or args.seeds not in (None, [42]):
+            parser.error("--single-50k uses fixed epochs and seed 42")
+        selected = json.loads(SINGLE_PLAN.read_text())["checkpoints"]
+        check([(i["family"], i["seed"]) for i in selected] ==
+              [("vb-only", 42), ("vc-only", 42), ("ibl-only", 42)], "Wrong single-dataset plan")
+        output_collection = "nuclr-embeddings-steinmetz-single-10m"
+    else:
+        seeds, epochs = args.seeds or [42, 43, 44], args.epochs or [14, 41]
+        selected = [i for i in plan["checkpoints"] if i["seed"] in seeds and i["epoch"] in epochs]
+        check(len(selected) == len(seeds) * len(epochs), "Incomplete checkpoint grid")
+        output_collection = "nuclr-embeddings-steinmetz-joint-10m"
+    output = Path(os.environ["EDEN_OUTPUT_DIR"])
     registry_path = output / "registry.json"
     registry = make_registry(args.root.resolve(), registry_path)
     units, bounds, counts = verify_source(registry, plan["manifest_sha256"])
     print("VERIFIED", counts, flush=True)
     store = ArtifactStore(args.store)
-    items = [checkpoint(store, item) for item in plan["checkpoints"]
-             if item["seed"] in args.seeds and item["epoch"] in args.epochs]
-    check(len(items) == len(args.seeds) * len(args.epochs), "Incomplete checkpoint grid")
+    items = [checkpoint(store, item) for item in selected]
     key = digest([plan["manifest_sha256"], [item["checkpoint_id"] for item in items]])
     work = store.root / ".working/extraction" / f"steinmetz-{key[:16]}"
     config = {"registry": str(registry_path), "store": str(store.root), "work_directory": str(work),
@@ -140,13 +165,13 @@ def main():
         write_json(output / name, {**result, **receipt, **counts, "checkpoint_id": item["checkpoint_id"],
                                    "manifest_sha256": plan["manifest_sha256"], "dimension": 256})
         receipts.append(dict(receipt, versionId=aid, kind="embeddings", path=name,
-                             collectionId="nuclr-embeddings-steinmetz-joint-10m"))
+                             collectionId=output_collection))
         print(f"VERIFIED {item['label']} {aid}", flush=True)
     write_json(output / "summary.json", dict(counts, dimension=256, collections=results))
     inputs = [{"collectionId": "nuclr-artifact-steinmetz-2019-sorted-v2",
                "versionId": plan["manifest_sha256"]}]
     for item in items:
-        collection = ("nuclr-checkpoints-gy8rikh7" if item["seed"] == 42
+        collection = (f"nuclr-checkpoints-{item['run_id']}" if item["seed"] == 42
                       else "nuclr-checkpoints-joint-150k-triton-s43-s44")
         inputs.append({"collectionId": collection, "versionId": item["checkpoint_id"]})
     write_json(output / "eden-artifacts.json", {"inputs": inputs, "outputs": receipts})

@@ -1,6 +1,8 @@
 """Validate IDs, probe gaps and unit alignment without a GPU or live data."""
 
 from contextlib import nullcontext
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +16,7 @@ import numpy as np
 # This fixture reads local files only. Linux publication locks are never invoked.
 with (patch.dict(sys.modules, {"fcntl": ModuleType("fcntl")}) if sys.platform == "win32"
       else nullcontext()):
+    from scripts import extract_steinmetz as extract
     from scripts.extract_steinmetz import (
         DATASET, file_digest, make_registry, verify_collection, verify_source, write_json,
     )
@@ -25,6 +28,64 @@ class SteinmetzExtractionTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_single_50k_one_pass_and_receipts(self):
+        specs = json.loads(extract.SINGLE_PLAN.read_text())["checkpoints"]
+        self.assertEqual([(i["family"], i["seed"], i["epoch"], i["step"]) for i in specs], [
+            ("vb-only", 42, 112, 50176), ("vc-only", 42, 214, 50076), ("ibl-only", 42, 45, 49950)])
+        store = Mock(root=self.root)
+        store.read.side_effect = [{"recipe": {
+            "checkpoint_sha256": i["checkpoint_sha256"],
+            "training": ({"completed_epochs": 45} if i["family"] == "ibl-only" else
+                         dict(config={"seed": 42}, run_id=i["run_id"], completed_epochs=i["epoch"],
+                              train_step=i["step"]))}} for i in specs]
+        store.checkpoint_path.side_effect = lambda cid: self.root / cid
+        torch = Mock()
+        torch.load.return_value = dict(cfg={"seed": 42}, run_id="061dk8lx", epoch=44, train_step=49950)
+        multi = Mock()
+        multi.extract_many.side_effect = lambda config, **kwargs: [
+            dict(label=i["label"], collection_id=i["family"]) for i in config["checkpoints"]]
+        argv = ["extract", "--root", str(self.root), "--store", str(self.root), "--single-50k"]
+        with (patch.object(sys, "argv", argv), patch.dict(os.environ, EDEN_OUTPUT_DIR=str(self.root)),
+              patch.dict(sys.modules, {"torch": torch, "src.artifacts.multi_extract": multi}),
+              patch.object(extract, "ArtifactStore", return_value=store),
+              patch.object(extract, "verify_source", return_value=({}, {}, {})) as source,
+              patch.object(extract, "verify_collection") as verify):
+            extract.main()
+        source.assert_called_once_with(unittest.mock.ANY, json.loads(extract.PLAN.read_text())["manifest_sha256"])
+        multi.extract_many.assert_called_once()
+        config = multi.extract_many.call_args.args[0]
+        self.assertEqual(config["datasets"], [{"dataset_id": DATASET, "sessions": "all", "split": "eval"}])
+        self.assertEqual((config["output"], config["step_seconds"]), ("unit_mean", 20.0))
+        self.assertEqual(verify.call_count, 3)
+        manifest = json.loads((self.root / "eden-artifacts.json").read_text())
+        self.assertEqual([r["collectionId"] for r in manifest["inputs"][1:]], [
+            "nuclr-checkpoints-8zqz0ko7", "nuclr-checkpoints-fgfhqhn2", "nuclr-checkpoints-061dk8lx"])
+        for item, receipt in zip(specs, manifest["outputs"], strict=True):
+            self.assertEqual(receipt["collectionId"], "nuclr-embeddings-steinmetz-single-10m")
+            self.assertEqual(receipt["versionId"], item["family"])
+            output = json.loads((self.root / receipt["path"]).read_text())
+            self.assertEqual(output["checkpoint_id"], item["checkpoint_id"])
+
+    def test_checkpoint_guards_and_joint_compatibility(self):
+        store = Mock()
+        joint = json.loads(extract.PLAN.read_text())["checkpoints"][0]
+        training = dict(config={"seed": 42}, run_id="gy8rikh7", completed_epochs=14, train_step=51212)
+        store.read.return_value = {"recipe": {"training": training}}
+        self.assertEqual(extract.checkpoint(store, joint)["label"], "steinmetz-joint-s42-e14")
+        with self.assertRaisesRegex(ValueError, "metadata mismatch"):
+            extract.checkpoint(store, dict(joint, step=49950))
+
+        ibl = json.loads(extract.SINGLE_PLAN.read_text())["checkpoints"][-1]
+        recipe = dict(training={"completed_epochs": 45}, checkpoint_sha256="wrong")
+        store.read.return_value = {"recipe": recipe}
+        with self.assertRaisesRegex(ValueError, "Wrong payload"):
+            extract.checkpoint(store, ibl)
+        recipe["checkpoint_sha256"] = ibl["checkpoint_sha256"]
+        torch = Mock()
+        torch.load.return_value = dict(cfg={"seed": 43}, run_id="061dk8lx", epoch=44, train_step=49950)
+        with patch.dict(sys.modules, {"torch": torch}), self.assertRaisesRegex(ValueError, "metadata mismatch"):
+            extract.checkpoint(store, ibl)
 
     def test_check_probe_paths(self):
         registry = make_registry(self.root, self.root / "registry.json")
