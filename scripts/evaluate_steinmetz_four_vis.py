@@ -2,6 +2,8 @@
 import argparse
 from collections import Counter
 import csv
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import rankdata
 from sklearn.metrics import roc_auc_score
+from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 from scripts import evaluate_steinmetz_fixed_vis as fixed
@@ -22,6 +25,16 @@ CLASSES = fixed.TRAIN_CLASSES
 TEST_SHA = "28359ad8cf80a7db9485cc5ec5d5fd4c9f93cbe18faacbdc14b4a2b6bb634332"
 TRAIN_N = {"VB": 16270, "VC": 7765, "IBL": 1130, "Joint": 25165, "Steinmetz": 2720}
 LOCAL_F1 = 0.1905258951  # Prior E424 calls restricted to the four supported areas.
+HEAD_SHA = {
+    "Steinmetz": "8931b27afd50c2286319b413fb8178cf2e090b70b5c9668ae959d84ee430498d",
+    "VB": "b6a9b3047dcdbe48fe14c29adc021c2dcca84f4a80033917e7b03d746d62ef24",
+    "VC": "6b8b890a4961e3b29fba2556785b64f0d1e7ddcce55db5a2f78a19b268026e93",
+    "IBL": "6d2dfc33e2258b25e0250dfdee203d7e2a7656fda0e806cd91ee3e276eeb6256",
+    "Joint": "e3f230f3f1a6a607b1391a3f3706d69ef6c4eeab01fd936e76b000028bb35752",
+}
+CALL_SHA = "95cbe55a8e94232b1e9e5163c028b18002360e322cc203fe65f52b8280b43384"
+# Fingerprint of the four external F1/AUROC pairs logged before the E424 check.
+EXTERNAL_SHA = "6cc0401253512c6356c27fafe6d8ae07e352530b346cdc35b0b91b502ceff5b0"
 
 
 def held_out(data):
@@ -89,13 +102,17 @@ def metrics(truth, mice, logits):
     return scores, calls
 
 
+def decision(head, query):
+    z = (query.astype(np.float64) - head["scaler_mean"]) / head["scaler_scale"]
+    return z @ head["coef"].T + head["intercept"]
+
+
 def evaluate(train, y, query, truth, mice):
     check(set(y) == set(CLASSES) and set(truth) == set(CLASSES), "Four areas required")
     storage = {}
     model = fit(train, y, CLASSES, storage, "source")
     head = {k.removeprefix("source_"): v for k, v in storage.items()}
-    z = (query.astype(np.float64) - head["scaler_mean"]) / head["scaler_scale"]
-    logits = z @ head["coef"].T + head["intercept"]
+    logits = decision(head, query)
     np.testing.assert_allclose(logits, model.decision_function(query.astype(np.float64)),
                                atol=1e-10, rtol=1e-10)
     scores, calls = metrics(truth, mice, logits)
@@ -103,11 +120,52 @@ def evaluate(train, y, query, truth, mice):
     return head, scores, calls, logits
 
 
+def saved_head(path, name, entry, source_id, sources, train, digest):
+    check(digest(path) == HEAD_SHA[name], f"Changed {name} head")
+    with np.load(path, allow_pickle=False) as saved:
+        check(saved["checkpoint_id"].item() == entry["checkpoint_id"]
+              and saved["source_id"].item() == source_id and tuple(saved["classes"]) == CLASSES
+              and (name == "Steinmetz" or tuple(saved["sources"]) == sources),
+              f"Wrong {name} head provenance")
+        head = {k: saved[k] for k in ("classes", "scaler_mean", "scaler_scale", "coef", "intercept")}
+    scaler = StandardScaler().fit(train.astype(np.float64))
+    np.testing.assert_allclose(head["scaler_mean"], scaler.mean_, atol=1e-10, rtol=1e-10)
+    np.testing.assert_allclose(head["scaler_scale"], scaler.scale_, atol=1e-10, rtol=1e-10)
+    return head
+
+
+def compare_local(path, digest, head, data, train, y, calls, logits, score):
+    """First require the historical head to reproduce every original prediction."""
+    check(digest(path) == CALL_SHA, "Changed E424 predictions")
+    with gzip.open(path, "rt", newline="") as f:
+        rows = list(csv.DictReader(f))
+    x, ids, mice, areas = transfer.held_out(data)
+    original = head["classes"][decision(head, x).argmax(1)]
+    for key, values in (("id", ids), ("mouse", mice), ("area", areas), ("Steinmetz", original)):
+        np.testing.assert_array_equal(values, [r[key] for r in rows])
+    mask = np.isin(areas, CLASSES)
+    np.testing.assert_array_equal(original[mask], calls)
+    # Diagnostic only. Keep the archived probe for both reported metrics.
+    with threadpool_limits(limits=1):
+        _, fresh, predictions, z = evaluate(train, y, x[mask], areas[mask], mice[mask])
+    diagnostic = dict(verified_original_calls=len(rows), retained=len(calls),
+                      archive_f1=score, prior_f1=LOCAL_F1, refit_f1=fresh["macro_f1"],
+                      archive_matches_prior=bool(abs(score - LOCAL_F1) <= 1e-9),
+                      refit_changed_calls=int((predictions != calls).sum()),
+                      max_abs_logit_difference=float(np.max(np.abs(z - logits))))
+    print("E424 archived vs single-thread refit", diagnostic, flush=True)
+    return dict(**diagnostic, original_calls_sha256=CALL_SHA)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--processed", type=Path, required=True)
+    parser.add_argument("--original-steinmetz", type=Path, help="Fixed E424 output directory")
+    parser.add_argument("--external-heads", type=Path, help="Four-area external fit output directory")
     args = parser.parse_args()
+    if bool(args.original_steinmetz) != bool(args.external_heads):
+        parser.error("Provide both head directories or neither")
     from src.artifacts.store import ArtifactStore, file_digest, write_json
 
     output = Path(os.environ["EDEN_OUTPUT_DIR"])
@@ -134,9 +192,22 @@ def main():
             inputs.append(dict(collectionId=source_collection, versionId=source_id))
             train, y, meta = external_training(store, entry, source_id, sources, assignments)
         check(len(y) == TRAIN_N[name], f"Wrong {name} training size")
-        head, scores, calls, logits = evaluate(train, y, query, truth, mice)
-        if name == "Steinmetz":
-            np.testing.assert_allclose(scores["macro_f1"], LOCAL_F1, atol=1e-9, rtol=0)
+        if args.external_heads:
+            local = name == "Steinmetz"
+            archive = (args.original_steinmetz / "heads.npz" if local
+                       else args.external_heads / f"heads-{name}.npz")
+            head = saved_head(archive, name, entry, source_id, sources, train, file_digest)
+            meta["archived_head_sha256"] = HEAD_SHA[name]
+            logits = decision(head, query)
+            scores, calls = metrics(truth, mice, logits)
+            if local:
+                meta["comparison"] = compare_local(args.original_steinmetz / "predictions.csv.gz",
+                    file_digest, head, data, train, y, calls, logits, scores["macro_f1"])
+        else:
+            head, scores, calls, logits = evaluate(train, y, query, truth, mice)
+            if name == "Steinmetz":
+                np.testing.assert_allclose(scores["macro_f1"], LOCAL_F1, atol=1e-9, rtol=0,
+                                           err_msg="Refit differs from E424. Compare archived heads.")
         path = output / f"heads-{name}.npz"
         np.savez_compressed(path, **head, checkpoint_id=entry["checkpoint_id"],
                             sources=sources, source_id=source_id)
@@ -148,8 +219,14 @@ def main():
                              scores=scores)
         print(name, len(y), scores["n"], scores["macro_f1"], scores["macro_auroc_ovr"], flush=True)
 
+    if args.external_heads:
+        external = {n: records[n]["scores"] for n in transfer.SOURCES}
+        logged = "|".join(f"{n}:{s['macro_f1']:.11f}:{s['macro_auroc_ovr']:.11f}"
+                          for n, s in sorted(external.items()))
+        check(hashlib.sha256(logged.encode()).hexdigest() == EXTERNAL_SHA, "External scores changed")
     np.savez_compressed(output / "predictions.npz", classes=CLASSES, **predictions)
     write_json(output / "summary.json", dict(
+        using_archived_heads=bool(args.external_heads),
         classes=CLASSES, conditions=records, cohort_sha256=TEST_SHA, split=spec["split"],
         split_sha256=spec["split_sha256"], source_split_sha256=file_digest(source.SPLIT),
         manifest_sha256=DATA_SHA, script_sha256=file_digest(__file__),

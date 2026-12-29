@@ -1,6 +1,7 @@
 """Check strict four-area fitting, identity controls, exported scores and heads."""
 from contextlib import nullcontext
 import csv
+import gzip
 import json
 import os
 from pathlib import Path
@@ -125,6 +126,48 @@ class FourVisualTest(unittest.TestCase):
             self.assertEqual((len(manifest["inputs"]), len(manifest["outputs"])), (10, 8))
             for r in manifest["outputs"]:
                 self.assertEqual(r["versionId"], file_digest(root / r["path"]))
+
+            # Reuse all five heads. The original local table includes the 531 VISl queries.
+            data[0][areas == "VISl"] = 0
+            original = root / "original"
+            original.mkdir()
+            with np.load(root / "heads-Steinmetz.npz", allow_pickle=False) as f:
+                head = {k: f[k] for k in f.files if k != "sources"}
+            np.savez(original / "heads.npz", **head)
+            select = np.flatnonzero(split == "test")
+            select = select[np.argsort(ids[select])]
+            calls = head["classes"][driver.decision(head, data[0][select]).argmax(1)]
+            path = original / "predictions.csv.gz"
+            with gzip.open(path, "wt", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("id", "mouse", "area", "Steinmetz"))
+                writer.writerows(zip(ids[select], mice[select], areas[select], calls, strict=True))
+            hashes = {n: file_digest(root / f"heads-{n}.npz") for n in counts}
+            hashes["Steinmetz"] = file_digest(original / "heads.npz")
+            new = root / "rescore"
+            with (patch("src.artifacts.store.ArtifactStore", return_value=store),
+                  patch.object(driver, "load_units"), patch.object(driver, "target_data", side_effect=target),
+                  patch.object(driver.source, "_source_rows", side_effect=source_rows),
+                  patch.object(driver.transfer, "SOURCE_COUNTS", dict(VB=15, VC=15, IBL=15)),
+                  patch.object(driver.transfer, "COHORT_SHA", digest(split == "test")),
+                  patch.object(driver.fixed, "TRAIN_SHA", digest((split == "train") & (areas != "VISa"))),
+                  patch.object(driver, "TEST_SHA", digest((split == "test") & (areas != "VISl"))),
+                  patch.object(driver, "TRAIN_N", counts), patch.object(driver, "HEAD_SHA", hashes),
+                  patch.object(driver, "CALL_SHA", file_digest(path)),
+                  patch.object(driver, "EXTERNAL_SHA",
+                               "aed1c845bf706fb1786854711d115b4dc1ff1ac0f0ee3117ef06ba3db48398ae"),
+                  patch.object(driver, "evaluate", wraps=driver.evaluate) as refit,
+                  patch.dict(os.environ, EDEN_OUTPUT_DIR=str(new)),
+                  patch.object(sys, "argv", ["run", "--store", tmp, "--processed", tmp,
+                        "--external-heads", tmp, "--original-steinmetz", str(original)])):
+                driver.main()
+            self.assertEqual(refit.call_count, 1)
+            self.assertEqual((root / "scores.csv").read_bytes(), (new / "scores.csv").read_bytes())
+            local = json.loads((new / "summary.json").read_text())["conditions"]["Steinmetz"]
+            comparison = local["training"]["comparison"]
+            self.assertEqual(comparison["verified_original_calls"], 2026)
+            self.assertEqual(comparison["refit_changed_calls"], 0)
+            self.assertFalse(comparison["archive_matches_prior"])
 
 
 if __name__ == "__main__":
