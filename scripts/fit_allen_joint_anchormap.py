@@ -53,9 +53,11 @@ def fit(folder, rows, panel):
 
     x = matrix(folder, rows, panel)
     free, total = torch.cuda.mem_get_info()
-    if free < 3500 * 2**20:
+    # mem_get_info has already initialized the CUDA context. Keep 1 GiB above the cap.
+    allocator_limit = 2 * 2**30
+    if free < allocator_limit + 2**30:
         raise RuntimeError(f"Insufficient free GPU memory for {panel}: {free} bytes")
-    torch.cuda.set_per_process_memory_fraction(2 * 2**30 / total)
+    torch.cuda.set_per_process_memory_fraction(allocator_limit / total)
     print(panel, x.shape, "GPU free bytes", free, flush=True)
     xy = np.asarray(project(x), dtype=np.float32)
     if xy.shape != (len(x), 2) or not np.isfinite(xy).all() or np.any(np.ptp(xy, axis=0) == 0):
