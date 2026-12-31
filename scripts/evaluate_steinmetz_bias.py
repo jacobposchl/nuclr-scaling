@@ -1,4 +1,4 @@
-"""Calibrate only the five class intercepts of the frozen Joint E41 pooled VIS5 probe."""
+"""Calibrate the frozen Joint E41 pooled VIS5 probe with offsets or diagonal vector scaling."""
 import argparse
 import json
 import os
@@ -49,36 +49,66 @@ def load_source(root, digest):
     return rows, logits, probe["scores"]
 
 
-def fit_offsets(logits, labels):
-    """Fit four free logit contrasts, then center all five offsets without changing probabilities."""
+def fit_affine(logits, labels, *, vector_scaling):
+    """Fit four free intercept contrasts and, optionally, five unconstrained diagonal scales."""
     counts = np.array([(labels == area).sum() for area in VIS])
     check(counts.sum() == len(labels) and counts.min() > 0, "Incomplete calibration labels")
     target = counts / len(labels)
 
-    def objective(free):
-        log_p = log_softmax(logits + np.r_[free, 0.0], axis=1)
-        grad = np.exp(log_p).mean(axis=0) - target
-        return -log_p[np.arange(len(labels)), indices].mean(), grad[:-1]
+    true = np.arange(len(labels)), np.searchsorted(VIS, labels)
+    ones = np.ones(len(VIS))
+    contrasts = len(VIS) - 1
 
-    indices = np.searchsorted(VIS, labels)
-    result = minimize(objective, np.zeros(len(VIS) - 1), jac=True, method="L-BFGS-B",
-                      options=dict(gtol=1e-10, ftol=1e-14, maxls=50, maxiter=500))
-    offsets = np.r_[result.x, 0.0]
+    def unpack(params):
+        return (params[contrasts:] if vector_scaling else ones), np.r_[params[:contrasts], 0.0]
+
+    def scale_gradient(probs):
+        errors = probs.copy()
+        errors[true] -= 1
+        return (errors * logits).mean(axis=0)
+
+    def objective(params):
+        scales, offsets = unpack(params)
+        log_p = log_softmax(logits * scales + offsets, axis=1)
+        probs = np.exp(log_p)
+        grad = (probs.mean(axis=0) - target)[:-1]
+        if vector_scaling:
+            grad = np.r_[grad, scale_gradient(probs)]
+        return -log_p[true].mean(), grad
+
+    initial = np.zeros(contrasts)
+    if vector_scaling:
+        initial = np.r_[initial, ones]
+    result = minimize(objective, initial, jac=True, method="L-BFGS-B",
+                      options=dict(gtol=1e-10, ftol=1e-15 if vector_scaling else 1e-14,
+                                   maxls=50, maxiter=500))
+    scales, offsets = unpack(result.x)
     offsets -= offsets.mean()
-    residual = np.max(np.abs(softmax(logits + offsets, axis=1).mean(axis=0) - target))
-    check(result.success and np.isfinite(result.fun) and np.isfinite(offsets).all()
+    probs = softmax(logits * scales + offsets, axis=1)
+    residual = np.max(np.abs(probs.mean(axis=0) - target))
+    check(result.success and np.isfinite(result.fun) and np.isfinite(result.x).all()
           and abs(offsets.sum()) < 1e-10 and residual < 1e-7,
           f"Calibration failed: {result.message}, marginal error {residual}")
-    return offsets, dict(iterations=int(result.nit), max_marginal_error=float(residual))
+    diagnostics = dict(iterations=int(result.nit), max_marginal_error=float(residual))
+    if vector_scaling:
+        error = float(np.max(np.abs(scale_gradient(probs))))
+        check(error < 1e-6, f"Scale gradient too large: {error}")
+        diagnostics.update(scales=scales.tolist(), max_scale_gradient=error)
+    return scales, offsets, diagnostics
 
 
-def calibrate(logits, labels, mice):
+def fit_offsets(logits, labels):
+    _, offsets, diagnostics = fit_affine(logits, labels, vector_scaling=False)
+    return offsets, diagnostics
+
+
+def calibrate(logits, labels, mice, *, vector_scaling=False):
     adjusted = np.empty_like(logits, dtype=np.float64)
     visits = np.zeros(len(labels), dtype=int)
     folds = {}
     for mouse, train, test in leave_mouse_out(mice, labels, VIS):
-        offsets, diagnostics = fit_offsets(logits[train], labels[train])
-        adjusted[test] = logits[test] + offsets
+        scales, offsets, diagnostics = fit_affine(logits[train], labels[train], vector_scaling=vector_scaling)
+        adjusted[test] = logits[test] * scales + offsets
         visits[test] += 1
         folds[str(mouse)] = dict(
             train_support={a: int((labels[train] == a).sum()) for a in VIS},
@@ -119,6 +149,8 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-results", type=Path, required=True)
+    parser.add_argument("--vector-scaling", action="store_true",
+                        help="Fit a diagonal logit scale per class in addition to the offsets")
     args = parser.parse_args()
     rows, logits, original = load_source(args.source_results, file_digest)
     labels, mice = rows["area"], rows["mouse"]
@@ -126,20 +158,26 @@ def main():
     np.testing.assert_array_equal(before["confusion"], original["confusion"])
     for key in ("macro_f1", "macro_auroc_ovr"):
         np.testing.assert_allclose(before[key], original[key], atol=1e-12, rtol=0)
-    adjusted, folds = calibrate(logits, labels, mice)
+    adjusted, folds = calibrate(logits, labels, mice, vector_scaling=args.vector_scaling)
     after, calibrated = scores(adjusted, labels, mice)
     output = Path(os.environ["EDEN_OUTPUT_DIR"])
     output.mkdir(parents=True, exist_ok=True)
+    parameters = "sum-zero class offsets"
+    extra = {}
+    if args.vector_scaling:
+        parameters = "one unconstrained scale per logit (initialized at 1) and sum-zero class offsets"
+        extra["scales"] = [f["scales"] for f in folds.values()]
     write_json(output / "summary.json", dict(
+        method="vector_scaling" if args.vector_scaling else "bias_only",
         source_job=SOURCE_JOB, source_hashes=SOURCE_HASHES, source_probe="Joint_Pooled",
         cohort_sha256=ALL_SHA, classes=VIS, seed=42, epoch=41, step=149978,
-        protocol="Fit sum-zero class offsets on the other eight mice with unweighted mean "
+        protocol=f"Fit {parameters} on the other eight mice with unweighted mean "
                  "multinomial log loss and no regularization. Pool held-out predictions. "
                  "Within-mouse AUROC omits undefined comparisons (null) and weights mice equally.",
         before=before, after=after, folds=folds))
     np.savez_compressed(output / "predictions.npz", **rows, classes=VIS, baseline=baseline,
                         calibrated=calibrated, calibrated_logits=adjusted,
-                        fold_mice=list(folds), offsets=[f["offsets"] for f in folds.values()])
+                        fold_mice=list(folds), offsets=[f["offsets"] for f in folds.values()], **extra)
     outputs = [dict(path=p, kind=k, versionId=file_digest(output / p), seed=42, epoch=41, step=149978)
                for p, k in (("summary.json", "metrics"), ("predictions.npz", "predictions"))]
     write_json(output / "eden-artifacts.json", dict(inputs=[], outputs=outputs))

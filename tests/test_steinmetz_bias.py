@@ -1,4 +1,4 @@
-"""Synthetic coverage of the Joint E41 bias-only calibration and leakage boundaries."""
+"""Synthetic coverage of the Joint E41 calibration and leakage boundaries."""
 from contextlib import nullcontext
 import json
 import os
@@ -26,6 +26,34 @@ class BiasTest(unittest.TestCase):
         np.testing.assert_allclose(offsets, expected - expected.mean(), atol=1e-6)
         self.assertAlmostEqual(offsets.sum(), 0)
         self.assertLess(diagnostics["max_marginal_error"], 1e-7)
+
+    def test_vector_scaling_recovers_known_positive_and_negative_scales(self):
+        # Each group shares a logit vector. Multiplying just its active class count by r
+        # gives that logit a known optimal scale of log(r).
+        counts = np.array([2, 4, 6, 8, 10])
+        ratios = np.array([2, 0.5, 1.5, 0.25, 3])
+        samples = np.vstack([counts, np.tile(counts, (5, 1))])
+        np.fill_diagonal(samples[1:], counts * ratios)
+        logits = np.repeat(np.vstack([np.zeros(5), np.eye(5)]), samples.sum(axis=1), axis=0)
+        labels = np.concatenate([np.repeat(bias.VIS, row) for row in samples])
+        scale, offset, diagnostics = bias.fit_affine(logits, labels, vector_scaling=True)
+        np.testing.assert_allclose(scale, np.log(ratios), atol=2e-6)
+        np.testing.assert_allclose(offset, np.log(counts) - np.log(counts).mean(), atol=2e-6)
+        self.assertLess(diagnostics["max_scale_gradient"], 1e-6)
+
+    def test_vector_scaling_uses_only_the_other_mice(self):
+        mice = np.repeat(["a", "b", "c"], 50)
+        labels = np.resize(bias.VIS, len(mice))
+        logits = np.random.default_rng(5).normal(size=(len(mice), 5))
+        _, folds = bias.calibrate(logits, labels, mice, vector_scaling=True)
+        held = mice == "a"
+        labels[held] = "VISam"
+        logits[held] += np.arange(5)
+        updated, new = bias.calibrate(logits, labels, mice, vector_scaling=True)
+        for key in ("scales", "offsets"):
+            np.testing.assert_array_equal(folds["a"][key], new["a"][key])
+        expected = logits[held] * folds["a"]["scales"] + folds["a"]["offsets"]
+        np.testing.assert_allclose(updated[held], expected)
 
     def test_held_out_labels_and_scores_cannot_influence_offsets(self):
         mice = np.repeat(["a", "b", "c"], 50)
@@ -73,6 +101,10 @@ class BiasTest(unittest.TestCase):
                   patch.object(sys, "argv", ["run", "--source-results", str(root)]),
                   patch.dict(os.environ, EDEN_OUTPUT_DIR=str(output))):
                 bias.main()
+                vector = root / "vector"
+                with (patch.dict(os.environ, EDEN_OUTPUT_DIR=str(vector)),
+                      patch.object(sys, "argv", sys.argv + ["--vector-scaling"])):
+                    bias.main()
                 (root / "summary.json").write_text("{}")
                 with self.assertRaisesRegex(ValueError, "Changed source"):
                     bias.load_source(root, file_digest)
@@ -92,7 +124,23 @@ class BiasTest(unittest.TestCase):
                     np.testing.assert_allclose(saved["calibrated_logits"][test], logits[test] + delta)
                     freq = [(labels[~test] == a).mean() for a in bias.VIS]
                     np.testing.assert_allclose(softmax(logits[~test] + delta, axis=1).mean(0), freq, atol=1e-7)
-            receipts = json.loads((output / "eden-artifacts.json").read_text())
-            self.assertEqual(receipts["inputs"], [])
-            for item in receipts["outputs"]:
-                self.assertEqual(item["versionId"], file_digest(output / item["path"]))
+            scaled = json.loads((vector / "summary.json").read_text())
+            self.assertEqual(summary["method"], "bias_only")
+            self.assertEqual(scaled["method"], "vector_scaling")
+            self.assertEqual(scaled["before"], summary["before"])
+            self.assertEqual(scaled["after"]["n"], n)
+            with np.load(vector / "predictions.npz", allow_pickle=False) as saved:
+                self.assertEqual(saved["scales"].shape, (9, 5))
+                for mouse, delta, scale in zip(saved["fold_mice"], saved["offsets"], saved["scales"], strict=True):
+                    test = mice == mouse
+                    np.testing.assert_allclose(saved["calibrated_logits"][test], logits[test] * scale + delta)
+                    train_probs = softmax(logits[~test] * scale + delta, axis=1)
+                    errors = train_probs - (labels[~test, None] == bias.VIS)
+                    np.testing.assert_allclose(errors.mean(0), 0, atol=1e-7)
+                    np.testing.assert_allclose((errors * logits[~test]).mean(0), 0, atol=1e-6)
+                    np.testing.assert_array_equal(scaled["folds"][mouse]["scales"], scale)
+            for directory in (output, vector):
+                receipts = json.loads((directory / "eden-artifacts.json").read_text())
+                self.assertEqual(receipts["inputs"], [])
+                for item in receipts["outputs"]:
+                    self.assertEqual(item["versionId"], file_digest(directory / item["path"]))
