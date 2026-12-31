@@ -58,6 +58,8 @@ class MatrixTest(unittest.TestCase):
         info = dict(expected["VB"], sessions=1)
         with patch.object(source, "_source_rows", return_value=(None, range(n), info)):
             matrix.source_batches(store, entry, {"VB": "cross"}, expected)
+            with self.assertRaisesRegex(ValueError, "Unmatched"):
+                matrix.source_batches(store, entry, {"VB": "joint"}, expected, joint=True)
             info["assignment_sha256"] = "other"
             with self.assertRaisesRegex(ValueError, "Unmatched"):
                 matrix.source_batches(store, entry, {"VB": "cross"}, expected)
@@ -75,7 +77,8 @@ class MatrixTest(unittest.TestCase):
             self.run_matrix(file_digest)
 
     def run_matrix(self, digest):
-        plan = list(transfer.conditions(json.loads(matrix.SPEC.read_text())))
+        spec = json.loads(matrix.SPEC.read_text())
+        plan = list(transfer.conditions(spec))
         grid = matrix.source_grid([self.path])
         rng = np.random.default_rng(18)
         counts = dict(VB=20, VC=15, IBL=10)
@@ -114,16 +117,23 @@ class MatrixTest(unittest.TestCase):
             writer.writerow(fixed.keys())
             writer.writerows(zip(*fixed.values(), strict=True))
 
-        def read_batches(store, entry, versions, expected):
-            encoder, = [name for name, item, *_ in plan if item == entry]
-            self.assertEqual(versions, {s: grid[encoder, s][1] for s in matrix.SINGLES})
+        def read_batches(store, entry, versions, expected, *, joint):
+            self.assertEqual(expected, cohorts)
+            if entry["epoch"] == 41:
+                encoder = "Joint"
+                self.assertEqual(versions, dict.fromkeys(matrix.SINGLES, spec["ibl"]["42-41"]))
+            else:
+                encoder, = [name for name, item, *_ in plan if item == entry]
+                self.assertEqual(versions, {s: grid[encoder, s][1] for s in matrix.SINGLES})
+            self.assertEqual(joint, encoder == "Joint")
             return {s: batches[encoder, s] for s in matrix.SINGLES}
 
-        for joint_only in (False, True):
-            output = self.root / ("joint" if joint_only else "full")
+        for mode in ("--cross-sources", "--joint-only", "--joint-e41"):
+            joint_only = mode != "--cross-sources"
+            output = self.root / mode
             args = ["run", "--store", str(self.root), "--processed", str(self.root),
                     "--source-results", str(self.root), "--reference-predictions", str(previous)]
-            args.extend(["--joint-only"] if joint_only else ["--cross-sources", str(self.path)])
+            args.extend([mode] if joint_only else [mode, str(self.path)])
             data = (query, ids, mice, truth, None)
             with (patch.object(matrix, "ORIGINAL", baseline),
                   patch.object(matrix, "REFERENCE_SHA", digest(previous)),
@@ -146,7 +156,12 @@ class MatrixTest(unittest.TestCase):
                     key = f"{encoder}_{probe}"
                     entry = records[encoder]
                     item = entry["probes"][probe]
-                    self.assertEqual(item["archived"], probe == ("Pooled" if encoder == "Joint" else encoder))
+                    if mode == "--joint-e41":
+                        self.assertFalse(item["archived"])
+                        self.assertEqual((row["seed"], row["epoch"], row["steps"]), ("42", "41", "149978"))
+                        self.assertEqual(entry["target_id"], spec["steinmetz"]["42-41"])
+                    else:
+                        self.assertEqual(item["archived"], probe == ("Pooled" if encoder == "Joint" else encoder))
                     train = np.concatenate([features[encoder, s] for s in matrix.PROBES[probe]])
                     self.assertEqual(int(row["n_train"]), len(train))
                     with np.load(output / f"heads-{key}.npz", allow_pickle=False) as head:
@@ -155,6 +170,9 @@ class MatrixTest(unittest.TestCase):
                         np.testing.assert_allclose(logits, predictions[key + "_logits"])
                         np.testing.assert_array_equal(predictions[key], head["classes"][logits.argmax(1)])
             receipts = json.loads((output / "eden-artifacts.json").read_text())
+            if mode == "--joint-e41":
+                self.assertEqual({i["versionId"] for i in receipts["inputs"]},
+                                 {matrix.DATA_SHA, spec["ibl"]["42-41"], spec["steinmetz"]["42-41"]})
             self.assertEqual(len(receipts["outputs"]), len(rows) + 3)
             for item in receipts["outputs"]:
                 self.assertEqual(item["versionId"], digest(output / item["path"]))

@@ -1,4 +1,4 @@
-"""Cross four seed-42 NuCLR encoders with four VIS5 source probes on all Steinmetz mice."""
+"""Cross seed-42 NuCLR encoders with four VIS5 source probes on all Steinmetz mice."""
 import argparse
 import csv
 import gzip
@@ -13,7 +13,7 @@ from threadpoolctl import threadpool_limits
 from scripts import evaluate_steinmetz_source_transfer as transfer
 from scripts import steinmetz_source_probe as source
 from scripts.evaluate_steinmetz_all_vis import ALL_SHA, ORIGINAL, all_visual, visual_auroc
-from scripts.evaluate_steinmetz_regions import SPEC, VIS, fit, predict, report, target_data
+from scripts.evaluate_steinmetz_regions import PLAN, SPEC, VIS, fit, predict, report, target_data
 from scripts.transfer_steinmetz_vis import DATA_SHA, check, load_units
 
 
@@ -38,6 +38,18 @@ def source_grid(paths):
     return grid
 
 
+def joint_e41_plan(spec):
+    """Use the final joint embeddings for both sides. No archived head applies."""
+    checkpoints = json.loads(PLAN.read_text())["checkpoints"]
+    entry, = [e for e in checkpoints if e["seed"] == 42 and e["epoch"] == 41]
+    check(entry["run_id"] == "gy8rikh7" and entry["step"] == 149978,
+          "Unexpected final joint checkpoint")
+    # For seed 42 the 'ibl' key points to the full three-dataset extraction.
+    source_ref = (transfer.SOURCES["Joint"][0], spec["ibl"]["42-41"])
+    grid = {("Joint", dataset): source_ref for dataset in SINGLES}
+    return grid, [("Joint", entry, None, transfer.JOINT_TARGETS, spec["steinmetz"]["42-41"])]
+
+
 def cross_partitions(partitions, index, name):
     """A crossed extraction may omit sessions with no eligible neurons."""
     dataset = source.DATASETS[name]
@@ -48,7 +60,7 @@ def cross_partitions(partitions, index, name):
     return dict(partitions, pretrain=[dict(training, sessions=sessions)])
 
 
-def source_batches(store, entry, versions, expected):
+def source_batches(store, entry, versions, expected, *, joint=False):
     """Read each pretraining partition once and require the original unit/mouse/label assignments."""
     partitions = json.loads(source.SPLIT.read_text())["partitions"]
     batches, indexes = {}, {}
@@ -66,7 +78,7 @@ def source_batches(store, entry, versions, expected):
             check(index["dimension"] == 256, "Unexpected source feature dimension")
             indexes[aid] = root, index
         root, index = indexes[aid]
-        crossed = aid not in (transfer.SOURCES[name][1], transfer.SOURCES["Joint"][1])
+        crossed = not joint and aid != transfer.SOURCES[name][1]
         split = cross_partitions(partitions, index, name) if crossed else partitions
         x, y, info = source._source_rows(root, index, name, split)
         # Only session count may change. The exact (dataset, neuron, mouse, area)
@@ -112,9 +124,9 @@ def main():
     parser.add_argument("--reference-predictions", required=True, type=Path, help="All-session predictions.csv.gz")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--joint-only", action="store_true", help="Score the four probes for joint E14")
+    mode.add_argument("--joint-e41", action="store_true", help="Refit all four probes for joint E41")
     mode.add_argument("--cross-sources", type=Path, nargs="+", help="JSON encoder -> source -> receipt")
     args = parser.parse_args()
-    grid = source_grid(args.cross_sources or [])
     original = args.source_results / "summary.json"
     check(file_digest(original) == ORIGINAL["summary.json"], "Changed source summary")
     reference = json.loads(original.read_text())
@@ -134,13 +146,19 @@ def main():
     inputs = {(transfer.DATA, DATA_SHA)}
     outputs, rows, predictions, records = [], [], {}, {}
     assignments = {s: expected[s]["assignment_sha256"] for s in SINGLES}
-    for encoder, entry, diagonal, collection, target_id in transfer.conditions(spec):
+    if args.joint_e41:
+        grid, conditions = joint_e41_plan(spec)
+    else:
+        grid = source_grid(args.cross_sources or [])
+        conditions = transfer.conditions(spec)
+    for encoder, entry, diagonal, collection, target_id in conditions:
         if args.joint_only and encoder != "Joint":
             continue
-        saved = reference["conditions"][encoder]
-        version = transfer.SOURCES[encoder][1]
-        transfer.validate_source(saved["source"], entry, version, diagonal, assignments)
-        check(saved["target_id"] == target_id, "Changed target encoder")
+        if diagonal is not None:
+            saved = reference["conditions"][encoder]
+            version = transfer.SOURCES[encoder][1]
+            transfer.validate_source(saved["source"], entry, version, diagonal, assignments)
+            check(saved["target_id"] == target_id, "Changed target encoder")
         mapping = dict(spec, steinmetz={encoder: target_id})
         query, ids, mice, truth, _ = all_visual(target_data(store, entry, mapping, units, encoder))
         sessions = np.asarray([units[i]["session"] for i in ids])
@@ -151,7 +169,7 @@ def main():
         inputs.add((collection, target_id))
         inputs.update(grid[encoder, s] for s in SINGLES)
         versions = {s: grid[encoder, s][1] for s in SINGLES}
-        batches = source_batches(store, entry, versions, expected)
+        batches = source_batches(store, entry, versions, expected, joint=encoder == "Joint")
         records[encoder] = dict(**entry, target_id=target_id, sources=versions, probes={},
                                 source_sessions={s: batches[s][2] for s in SINGLES})
         for probe, datasets in PROBES.items():
@@ -183,7 +201,7 @@ def main():
             rows.append(row)
             print(*row, flush=True)
 
-    check(len(rows) == (4 if args.joint_only else 16), "Incomplete matrix")
+    check(len(rows) == (16 if args.cross_sources else 4), "Incomplete matrix")
     np.savez_compressed(output / "predictions.npz", classes=VIS, **predictions)
     with (output / "scores.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
@@ -192,7 +210,8 @@ def main():
         writer.writerows(rows)
     write_json(output / "summary.json", dict(
         classes=VIS, conditions=records, training_cohorts=expected, probe=reference["probe"],
-        source_split_sha256=file_digest(source.SPLIT), source_hashes=ORIGINAL, cohort_sha256=ALL_SHA,
+        source_split_sha256=file_digest(source.SPLIT), cohort_sha256=ALL_SHA,
+        source_hashes={"summary.json": ORIGINAL["summary.json"]} if args.joint_e41 else ORIGINAL,
         reference_predictions_sha256=REFERENCE_SHA, sessions=23, script_sha256=file_digest(__file__),
         protocol="Freeze encoder and source-only probe. Pool all eligible Steinmetz neurons, "
                  "macro F1 and macro one-vs-rest AUROC using softmax log odds."))
