@@ -49,13 +49,15 @@ def load_source(root, digest):
     return rows, logits, probe["scores"]
 
 
-def fit_affine(logits, labels, *, vector_scaling):
+def fit_affine(logits, labels, *, vector_scaling, balanced=False):
     """Fit four free intercept contrasts and, optionally, five unconstrained diagonal scales."""
     counts = np.array([(labels == area).sum() for area in VIS])
     check(counts.sum() == len(labels) and counts.min() > 0, "Incomplete calibration labels")
-    target = counts / len(labels)
-
     true = np.arange(len(labels)), np.searchsorted(VIS, labels)
+    # Each class contributes the same total weight, estimated solely from this training fold.
+    class_weights = len(labels) / (len(VIS) * counts) if balanced else None
+    weights = class_weights[true[1]] if balanced else None
+    target = np.full(len(VIS), 1.0 / len(VIS)) if balanced else counts / len(labels)
     ones = np.ones(len(VIS))
     contrasts = len(VIS) - 1
 
@@ -65,16 +67,16 @@ def fit_affine(logits, labels, *, vector_scaling):
     def scale_gradient(probs):
         errors = probs.copy()
         errors[true] -= 1
-        return (errors * logits).mean(axis=0)
+        return np.average(errors * logits, axis=0, weights=weights)
 
     def objective(params):
         scales, offsets = unpack(params)
         log_p = log_softmax(logits * scales + offsets, axis=1)
         probs = np.exp(log_p)
-        grad = (probs.mean(axis=0) - target)[:-1]
+        grad = (np.average(probs, axis=0, weights=weights) - target)[:-1]
         if vector_scaling:
             grad = np.r_[grad, scale_gradient(probs)]
-        return -log_p[true].mean(), grad
+        return -np.average(log_p[true], weights=weights), grad
 
     initial = np.zeros(contrasts)
     if vector_scaling:
@@ -85,11 +87,13 @@ def fit_affine(logits, labels, *, vector_scaling):
     scales, offsets = unpack(result.x)
     offsets -= offsets.mean()
     probs = softmax(logits * scales + offsets, axis=1)
-    residual = np.max(np.abs(probs.mean(axis=0) - target))
+    residual = np.max(np.abs(np.average(probs, axis=0, weights=weights) - target))
     check(result.success and np.isfinite(result.fun) and np.isfinite(result.x).all()
           and abs(offsets.sum()) < 1e-10 and residual < 1e-7,
           f"Calibration failed: {result.message}, marginal error {residual}")
     diagnostics = dict(iterations=int(result.nit), max_marginal_error=float(residual))
+    if balanced:
+        diagnostics["class_weights"] = class_weights.tolist()
     if vector_scaling:
         error = float(np.max(np.abs(scale_gradient(probs))))
         check(error < 1e-6, f"Scale gradient too large: {error}")
