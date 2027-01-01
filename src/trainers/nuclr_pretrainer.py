@@ -79,6 +79,9 @@ class NuCLRPreTrainer(Trainer):
         accumulator = GradientAccumulator(
             self.optimizer, weighted=self.cfg.get("micro_batch_size") is not None
         )
+        ot = getattr(self, "ot", None)
+        if ot is not None:
+            ot.start_epoch()
         for batch_index, X in enumerate(self.logger.get_pbar(self.train_loader, prefix="train"), 1):
             # All ranks must agree before entering DDP forward/backward.
             usable = torch.tensor(int(X is not None), device=self.device)
@@ -111,7 +114,7 @@ class NuCLRPreTrainer(Trainer):
                 accumulator.backward(loss, loss_dict)
 
             if batch_index % self.accumulation_steps == 0 or batch_index == len(self.train_loader):
-                logs = accumulator.step()
+                logs = accumulator.step(before_step=ot.before_step if ot is not None else None)
                 if logs is None:
                     self.logger.warn("Skipping optimizer update: no usable loss contributions")
                     continue
@@ -121,6 +124,8 @@ class NuCLRPreTrainer(Trainer):
                 self.log_lr()
                 self.train_step += 1
                 self.push_logs()
+                if ot is not None:
+                    ot.check_complete(self.train_step)
 
     @torch.inference_mode()
     def val_epoch(self):

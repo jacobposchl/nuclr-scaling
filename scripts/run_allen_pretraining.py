@@ -208,6 +208,10 @@ def main():
     try:
         if cfg.get("indexed_windows", False):
             os.environ["NUCLR_INDEXED_WINDOWS"] = "1"
+        if cfg.get("ot_teacher"):
+            from src.artifacts.store import file_digest
+            if file_digest(cfg.ot_teacher) != cfg.ot_sha256:
+                raise ValueError("OT teacher checksum mismatch")
         trainer = instantiate(cfg.trainer, cfg=cfg)
         if cfg.get("ram_windows", False):
             if trainer.ram_table["sessions"] != 521:
@@ -300,6 +304,8 @@ def main():
                       "peak_allocated_gpu_gib": torch.cuda.max_memory_allocated()/2**30,
                       "peak_reserved_gpu_gib": torch.cuda.max_memory_reserved()/2**30,
                       "train_step": self.train_step, "checkpoint": str(self.last_ckpt_path)}
+            if cfg.get("ot_teacher"):
+                record["ot"] = trainer.ot.summary()
             with (output / "epochs.jsonl").open("a") as stream:
                 stream.write(json.dumps(record)+"\n")
             publish(completed_epochs=completed, epoch_step=len(epoch_losses),
@@ -340,7 +346,8 @@ def main():
                 for handle in temporal_hooks:
                     handle.remove()
                 temporal_hooks.clear()
-                if counts != [trainer.accumulation_steps] * 6:
+                extra = int(bool(cfg.get("ot_teacher")) and (trainer.train_step + 1) % 4 == 0)
+                if counts != [trainer.accumulation_steps + extra] * 6:
                     raise RuntimeError(f"Unexpected first update Triton counts: {counts}")
                 publish(triton_kernels=cfg.triton_kernels, first_update_triton_calls=counts)
                 print(f"TRITON {cfg.triton_kernels} first update calls={counts}", flush=True)
@@ -356,8 +363,18 @@ def main():
                       "train_step": trainer.train_step+1, "loss": value,
                       "loss_components": components,
                       "lr": trainer.optimizer.param_groups[0]["lr"]}
+            if cfg.get("ot_teacher"):
+                record.update(trainer.ot.last)
             with (output / "steps.jsonl").open("a") as stream:
                 stream.write(json.dumps(record)+"\n")
+            if cfg.get("ot_teacher") and (len(epoch_losses) == 12 or len(epoch_losses) % 100 == 0):
+                summary = trainer.ot.summary()
+                if summary["start_step"] == 0 and summary["updates"] == 12:
+                    from scripts.run_joint_ot import check_updates
+                    check_updates(summary, 12, True)
+                publish(ot=summary)
+                if len(epoch_losses) == 12:
+                    print("OT_STARTUP " + json.dumps(summary), flush=True)
             if len(epoch_losses) == 1 or len(epoch_losses) % 100 == 0:
                 free_gib = check_free_storage(output, args.min_free_gib)
                 elapsed = time.monotonic()-epoch_start
@@ -380,12 +397,23 @@ def main():
                       f"loss={value:.5f}{rate_note} epoch_eta_minutes={eta/60:.1f}", flush=True)
         hook = trainer.ssl_loss.register_forward_hook(loss_record, with_kwargs=True)
         optimizer_hook = trainer.optimizer.register_step_post_hook(optimizer_record)
+        check_stop = ()
+        if cfg.get("ot_teacher") and cfg.get("ot_check_steps", 0):
+            from src.trainers.joint_ot import OTCheckComplete
+            check_stop = (OTCheckComplete,)
         try:
             trainer.train()
+        except check_stop:
+            torch.cuda.synchronize()
+            publish(state="validated", ot=trainer.ot.summary(),
+                    peak_allocated_gpu_gib=torch.cuda.max_memory_allocated() / 2**30,
+                    peak_reserved_gpu_gib=torch.cuda.max_memory_reserved() / 2**30)
         except EpochDeadline:
             publish(state="time_limit", deadline_unix=args.deadline_unix,
                     resume_note="Use --output and --resume last_completed_checkpoint without overrides")
         else:
+            if cfg.get("ot_teacher"):
+                publish(ot=trainer.ot.summary())
             publish(state="complete", completed_epochs=cfg.num_epochs,
                     last_completed_checkpoint=str(trainer.last_ckpt_path))
         finally:

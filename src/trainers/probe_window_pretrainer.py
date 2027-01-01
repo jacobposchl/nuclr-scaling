@@ -41,6 +41,32 @@ def verify_training_windows(base, windows):
 
 
 class ProbeWindowPreTrainer(NuCLRPreTrainer):
+    def setup(self, ckpt):
+        teacher = self.cfg.get("ot_teacher")
+        if ckpt is not None and self.cfg.ckpt.resume:
+            previous = ckpt["cfg"]
+            if teacher or previous.get("ot_teacher"):
+                for key in ("ot_teacher", "ot_sha256", "seed"):
+                    if self.cfg.get(key) != previous.get(key):
+                        raise ValueError(f"Cannot change {key} when resuming OT training")
+        if not teacher and self.cfg.get("ot_check_steps") is not None:
+            raise ValueError("ot_check_steps requires ot_teacher")
+        super().setup(ckpt)
+        if not teacher:
+            return
+
+        from src.datasets.joint_ot_pairs import OTWindowPairs
+        from src.losses.nuclr_probe_grouped import GroupedProbeLoss
+        from .joint_ot import JointOT
+
+        if self.is_distributed or not isinstance(self.ssl_loss, GroupedProbeLoss) or self.model.ctx_duration != 20:
+            raise ValueError("OT requires a single GPU, GroupedProbeLoss and 20-second windows")
+        pairs = OTWindowPairs(self.train_dataset.dataset, teacher, self.cfg.seed)
+        self.ot = JointOT(self, pairs)
+        self.optimizer.register_step_post_hook(self.ot.on_update)
+        OmegaConf.update(self.cfg, "data_provenance.joint_ot", self.ot.policy, force_add=True)
+        self.logger.info(f"Joint OT auxiliary loss: {self.ot.policy}")
+
     def setup_model(self, ckpt):
         super().setup_model(ckpt)
         mode = self.cfg.get("triton_kernels")

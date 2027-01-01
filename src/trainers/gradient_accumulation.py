@@ -48,7 +48,7 @@ class GradientAccumulator:
             contribution = value if key == "train/loss_weight" else value * weight
             self.logs[key] = self.logs.get(key, 0.0) + contribution
 
-    def step(self):
+    def step(self, *, before_step=None):
         if self.weight == 0:
             return None
         if self.weighted:
@@ -58,6 +58,9 @@ class GradientAccumulator:
                         parameter.grad.div_(self.weight)
         logs = {key: value if key == "train/loss_weight" else value / self.weight
                 for key, value in self.logs.items()}
+        if before_step is not None:
+            # An independent objective is already normalized per optimizer update.
+            before_step(logs)
         self.optimizer.step()
         self.optimizer.zero_grad()
         self.weight = 0.0
