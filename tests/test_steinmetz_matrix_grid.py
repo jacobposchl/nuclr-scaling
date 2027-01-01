@@ -21,6 +21,10 @@ class MatrixGridTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Changed matrix summary"):
             driver.reference(Path("."), lambda _: "other")
 
+    def test_nonstationary_archive_rejected(self):
+        with self.assertRaisesRegex(ValueError, "gradient"):
+            driver.source_gradient(np.ones((5, 2)), np.asarray(grid.VIS), np.ones((5, 2)), np.zeros(5), 1e-4)
+
     def test_all_64_settings(self):
         stub = patch.dict(sys.modules, {"fcntl": ModuleType("fcntl")}) if sys.platform == "win32" else nullcontext()
         with tempfile.TemporaryDirectory() as temp, stub:
@@ -43,15 +47,33 @@ class MatrixGridTest(unittest.TestCase):
         spec = json.loads(grid.SPEC.read_text())
         records, batches, targets = {}, {}, {}
         for encoder, entry, _, _, target_id in driver.transfer.conditions(spec):
-            x = rng.normal(size=(len(labels), 12))
-            query = rng.normal(size=(len(ids), 12)) + 2
+            x = rng.normal(size=(len(labels), 256))
+            query = rng.normal(size=(len(ids), 256)) + 2
             versions = {d: (driver.transfer.SOURCES[encoder][1]
                             if encoder in ("Joint", d) or (encoder, d) == ("IBL", "VB")
                             else encoder + d) for d in grid.SINGLES}
             batches[encoder] = {d: (x[sources == d], labels[sources == d], 1) for d in grid.SINGLES}
             targets[encoder] = (query, ids, mice, truth, None)
             original = fit_logreg(x, labels, np.asarray(grid.VIS))
-            logits = original.decision_function(query)
+            if encoder == "Joint":
+                scaler = original.named_steps["scaler"]
+                model = original.named_steps["classifier"]
+                # An almost tied test point changes class under a tiny archive intercept shift.
+                margin = np.array([1.0, 1.0000001, 0, 0, 0])
+                z = np.linalg.lstsq(model.coef_, margin - model.intercept_, rcond=1e-9)[0]
+                query[0] = z * scaler.scale_ + scaler.mean_
+                fresh = original.decision_function(query)
+                old_bias = model.intercept_.copy()
+                old_bias[0] += 1e-6
+                np.savez(root / driver.JOINT_HEAD, checkpoint_id=entry["checkpoint_id"],
+                         source_id=versions["VB"], source_ids=list(versions.values()), sources=grid.SINGLES,
+                         coef=model.coef_, intercept=old_bias, classes=grid.VIS,
+                         scaler_mean=scaler.mean_, scaler_scale=scaler.scale_)
+                with np.load(root / driver.JOINT_HEAD) as head:
+                    logits = driver.source_logits(head, entry, query)
+                self.assertEqual((fresh[0].argmax(), logits[0].argmax()), (1, 0))
+            else:
+                logits = original.decision_function(query)
             scores, calls = grid.bias.scores(logits, truth, mice)
             pred[encoder + "_Pooled"] = calls
             pred[encoder + "_Pooled_logits"] = logits
@@ -89,17 +111,31 @@ class MatrixGridTest(unittest.TestCase):
             # The same number of target neurons in a different order is not the same evaluation.
             with self.assertRaises(AssertionError):
                 driver.evaluate(None, spec, units, meta, dict(pred, id=ids[::-1]),
-                                next(driver.transfer.conditions(spec)), 1)
+                                next(driver.transfer.conditions(spec)), 1, root / driver.JOINT_HEAD)
 
         summary = json.loads((output / "summary.json").read_text())
         self.assertEqual(summary["workers"], 8)
         for name, record in records.items():
             result = summary["conditions"][name]
-            self.assertEqual(result["baseline_matched_calls"], len(ids))
-            self.assertLess(result["baseline_max_logit_difference"], 1e-7)
             variants = result["variants"]
             self.assertEqual([(v["C"], v["weighting"]) for v in variants], list(grid.GRID))
-            self.assertEqual(variants[0]["confusion"], record["probes"]["Pooled"]["scores"]["confusion"])
+            archived = record["probes"]["Pooled"]["scores"]
+            if name == "Joint":
+                self.assertEqual(result["archive_matched_calls"], len(ids))
+                self.assertEqual(result["archive_max_logit_difference"], 0)
+                self.assertTrue(result["verified_canonical_refit"])
+                self.assertEqual(result["archive_scores"]["confusion"], archived["confusion"])
+                current = driver.compact_scores(fresh, truth, mice)
+                self.assertEqual(variants[0]["confusion"], current["confusion"])
+                self.assertGreaterEqual(result["baseline_changed_calls"], 1)
+                self.assertAlmostEqual(result["baseline_max_logit_difference"], 1e-6)
+                self.assertAlmostEqual(result["refit_minus_archive"]["macro_f1"],
+                                       current["macro_f1"] - archived["macro_f1"])
+            else:
+                self.assertEqual(result["baseline_matched_calls"], len(ids))
+                self.assertEqual(result["baseline_changed_calls"], 0)
+                self.assertEqual(result["baseline_max_logit_difference"], 0)
+                self.assertEqual(variants[0]["confusion"], archived["confusion"])
             for v in variants:
                 self.assertEqual(v["within_mouse_auroc_n"], 7)
                 self.assertEqual(np.sum(v["confusion"]), len(ids))
