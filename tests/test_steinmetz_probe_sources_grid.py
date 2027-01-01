@@ -1,4 +1,5 @@
 """Check the Joint E41 source sweep against independent training-only sklearn probes."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ class ProbeSourcesGridTest(unittest.TestCase):
         truth = np.resize(study.VIS, len(mice))
         truth[mice == "1"] = "VISp"
         truth[mice == "2"] = "VISrl"
-        self.rows = dict(id=np.arange(len(mice)).astype(str), area=truth,
+        self.rows = dict(id=(100 + np.arange(len(mice))).astype(str), area=truth,
                          mouse=mice, session=np.char.add("s", mice))
         self.target = rng.normal(size=(len(mice), 8)) + mice.astype(float)[:, None]
 
@@ -91,6 +92,8 @@ class ProbeSourcesGridTest(unittest.TestCase):
               patch.object(grid, "source_batches", return_value=self.batches) as loader):
             study.main()
             self.assertTrue(loader.call_args.kwargs["joint"])
+            self.check_order_cli(args, root, target_id)
+            self.assertEqual(loader.call_count, 1)
 
         self.assertEqual({p.name for p in out.iterdir()}, {"summary.json", "eden-artifacts.json"})
         receipt = json.loads((out / "eden-artifacts.json").read_text())
@@ -126,3 +129,36 @@ class ProbeSourcesGridTest(unittest.TestCase):
             np.testing.assert_array_equal(v["confusion"], confusion_matrix(truth, calls, labels=study.VIS))
             probabilities = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
             self.assertAlmostEqual(v["macro_auroc_ovr"], roc_auc_score(truth, probabilities, multi_class="ovr"))
+
+    def check_order_cli(self, args, root, target_id):
+        from src.artifacts.store import file_digest
+
+        out = root / "order"
+        ids, truth, mice = (self.rows[k] for k in ("id", "area", "mouse"))
+        order = np.random.default_rng(44).permutation(len(ids))
+        data = self.target[order], ids[order], mice[order], truth[order], None, None
+        with (patch.object(sys, "argv", [*args[:-1], "5", "--verify-steinmetz-order"]),
+              patch.dict(os.environ, EDEN_OUTPUT_DIR=str(out)),
+              patch.object(study.grid, "target_data", return_value=data),
+              patch.object(study, "prepare", wraps=study.prepare) as prepare):
+            study.main()
+        for i, x in ((0, order), (9, np.arange(len(ids)))):
+            train = x[mice[x] != "0"]
+            np.testing.assert_array_equal(prepare.call_args_list[i].args[0][0][0], self.target[train])
+        receipt = json.loads((out / "eden-artifacts.json").read_text())
+        self.assertEqual({r["versionId"] for r in receipt["inputs"]}, {study.grid.DATA_SHA, target_id})
+        self.assertEqual(receipt["outputs"][0]["versionId"], file_digest(out / "summary.json"))
+        pairs = json.loads((out / "summary.json").read_text())["comparisons"]
+        self.assertEqual([p["C"] for p in pairs], [1.0, 0.03])
+        for pair in pairs:
+            self.assertEqual(pair["changed_calls"], 0)
+            for name in ("native", "sorted"):
+                self.assertEqual(len(pair[name]["iterations"]), 9)
+                self.assertEqual(np.sum(pair[name]["confusion"]), len(ids))
+        calls = np.empty_like(truth)
+        for mouse in np.unique(mice):
+            train, test = order[mice[order] != mouse], order[mice[order] == mouse]
+            logits = self.independent([(self.target[train], truth[train])], self.target[test], 1)
+            calls[test] = np.asarray(study.VIS)[logits.argmax(1)]
+        digest = hashlib.sha256(("\n".join(calls) + "\n").encode()).hexdigest()
+        self.assertEqual(pairs[0]["native"]["calls_sha256"], digest)
