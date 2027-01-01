@@ -43,10 +43,12 @@ def prepare(parts, query):
         cells.append(i * len(VIS) + np.searchsorted(VIS, y))
     weights = None
     if len(parts) > 1:
-        check(len(parts) == 4, "All requires VB, VC, IBL and Steinmetz")
+        check(len(parts) in (3, 4), "Expected Joint or All training data")
         index = np.concatenate(cells)
         mass = len(labels) / (len(parts) * len(VIS))
-        weights = mass / np.bincount(index)[index]
+        # Match each archived grid's order of operations exactly.
+        counts = np.bincount(index)[index]
+        weights = len(labels) / (15 * counts) if len(parts) == 3 else mass / counts
         np.testing.assert_allclose(np.bincount(index, weights=weights), mass)
     scaler = StandardScaler()
     train = scaler.fit_transform(features)
