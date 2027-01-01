@@ -26,6 +26,9 @@ DATA_SHA = "c079f801eb5105f626b7d8a287e8d7ad8857aff178d0c1364681dd2a8226e297"
 EXPECTED = {(VB, "pretrain"): 88, (VC, "pretrain"): 42, (IBL, "pretrain"): 391,
             (VB, "eval"): 15, (VC, "eval"): 16, (IBL, "eval"): 29, (STZ, "eval"): 92}
 OPTIONS = dict(device="cuda", workers=12, batch_windows=64, max_batch_units=16000)
+ORIGINAL_JOB = "e2a2c28194dc46709597f6ab71cfd5aa"
+ORIGINAL_SOURCE = "ce85bf3aab5e1c0f7e1985974b630ba7b20a67e8cc8291656abda6814849e594"
+ORIGINAL_DRIVER = "eaaa2eb0e3488322c13a9151c64eeae35648b7802b804729aa076bf3915d8099"
 
 
 def require(condition, what):
@@ -158,20 +161,29 @@ def run(args):
     import torch
 
     started = time.monotonic()
-    require(os.environ.get("SLURM_JOB_PARTITION") == "dgx-b200" and torch.cuda.device_count() == 1
-            and re.fullmatch("[0-9a-f]{32}", os.environ["EDEN_JOB_ID"]), "Requires one Eden B200 step")
+    partition = "b200-mig45" if args.resume_paired else "dgx-b200"
+    require(os.environ.get("SLURM_JOB_PARTITION") == partition and torch.cuda.device_count() == 1
+            and re.fullmatch("[0-9a-f]{32}", os.environ["EDEN_JOB_ID"]), "Expected one designated Eden GPU")
     out = Path(os.environ["EDEN_OUTPUT_DIR"])
     store = ArtifactStore(args.store)
     files = check_files(args)
     config = configure(args, store, out)
+    options = OPTIONS.copy()
+    if args.resume_paired:
+        options["workers"] = 5
+        old = Path(config["work_directory"]).parent / ORIGINAL_JOB
+        config["resume_paired"] = dict(root=str(old), source=ORIGINAL_SOURCE, driver=ORIGINAL_DRIVER)
     inputs = [dict(collectionId="nuclr-checkpoints-gy8rikh7", versionId=CHECKPOINTS["joint"]),
               dict(collectionId="nuclr-joint-ot-e41-s42-checkpoints", versionId=CHECKPOINTS["ot"]),
               dict(collectionId="nuclr-artifact-steinmetz-2019-sorted-v2", versionId=DATA_SHA)]
     print("OT_EVAL inputs verified, starting paired inference", flush=True)
-    published = extract_many(config, **OPTIONS, extra_means=groups)
+    published = extract_many(config, **options, extra_means=groups)
     ids = {item["label"]: item["collection_id"] for item in published}
     require(ids.keys() == CHECKPOINTS.keys() and len(set(ids.values())) == 2, "Bad collections")
-    payload = dict(checkpoints=CHECKPOINTS, input_hashes=files, collections=ids, options=OPTIONS)
+    payload = dict(checkpoints=CHECKPOINTS, input_hashes=files, collections=ids, options=options)
+    if args.resume_paired:
+        reused = json.loads((Path(config["work_directory"]) / "adopted.json").read_text())
+        payload["resumed_from"] = dict(job=ORIGINAL_JOB, pairs=reused["pairs"])
 
     def save(stage):
         payload.update(stage=stage, seconds=time.monotonic()-started)
@@ -198,7 +210,8 @@ def run(args):
         transfer = payload["transfer"] = {}
         for key, cid in ids.items():
             transfer[key] = eval_ot_transfer.evaluate(store, cid, Path(config["registry"]),
-                                                      args.atlas, args.vc_labels, out / "transfer" / key, 12)
+                                                      args.atlas, args.vc_labels, out / "transfer" / key,
+                                                      options["workers"])
         for field in ("cohort_sha256", "vc_labels_sha256"):
             require(transfer["joint"].get(field) == transfer["ot"].get(field), "Transfer cohort mismatch")
         save("transfer")
@@ -212,6 +225,8 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resume-paired", action="store_true",
+                        help="Verify paired sessions from the stopped B200 evaluation, then finish on MIG45.")
     for name in ("store", "processed", "atlas", "vc-labels"):
         parser.add_argument("--" + name, type=Path, required=True)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",

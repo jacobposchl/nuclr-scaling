@@ -211,6 +211,20 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     if (status_root/'plan.json').exists() and json.loads((status_root/'plan.json').read_text()) != plan:
         raise ValueError('Extraction plan changed; use a new work directory')
     atomic_json(status_root/'plan.json', plan)
+    resume = config.get('resume_paired')
+    if resume is not None:
+        from src.artifacts.ram_input import prefetch
+        from src.artifacts.resume_ot_eval import adopt
+        if (session_queue is not None or domains is not None or extra_means is None
+                or config.get('max_windows_per_session') or config.get('cover_interval_end')):
+            raise ValueError("Paired resume requires complete standard probe windows")
+        summaries = adopt(resume['root'], root, plan, selection, resume['source'], resume['driver'])
+        if any(s['dataset_id'] in config['extra_means_recipe']['datasets'] for s in selection[len(summaries):]):
+            raise ValueError("All stimulus means must already be verified")
+        for entry in entries:
+            entry['summary'].extend(summaries)
+        atomic_json(status_root/'adopted.json', dict(pairs=len(summaries), **resume))
+        print(f"OT_RESUME verified_pairs={len(summaries)}", flush=True)
     print(f"START checkpoints={len(entries)} sessions={len(selection)} device={device} workers={workers}", flush=True)
     context = mp.get_context('spawn')
     completed_windows = 0
@@ -218,11 +232,18 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                              initargs=(config['registry'], tokenizer)) as pool, \
             ThreadPoolExecutor(max_workers=1) as writer:
         numbers = range(len(selection)) if session_queue is None else iter(session_queue.get, None)
-        for number in numbers:
+        prepared = ((i, None, False) for i in numbers)
+        if resume is not None:
+            prepared = prefetch(pool, selection, len(summaries), workers, tokenizer['ctx_duration'],
+                                step, batch_windows, max_batch_units)
+        previous = time.monotonic()
+        for number, ready, checked in prepared:
+            waiting = time.monotonic() - previous
+            forward = 0.
             selected = selection[number]
             dataset, session = selected['dataset_id'], selected['session_id']
             shard_name = f'session-{number:05d}'
-            desc = registry.describe(dataset, session)
+            desc = registry.describe(dataset, session) if ready is None else ready[0]
             units = len(desc['rows'])
             intervals = domains[(dataset, session)] if domains is not None else desc['intervals']
             bounds = list(windows(intervals, tokenizer['ctx_duration'], step,
@@ -245,6 +266,12 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                 continue
             groups = extra_means(registry, dataset, session, desc, bounds) if extra_means else None
             grid = groups.bounds if groups is not None else bounds
+            if ready is not None:
+                if grid != ready[1]:
+                    raise ValueError("Prefetched grid mismatch")
+                if checked:
+                    print(f"OT_INPUT {dataset} " + ("disk" if ready[2] is None else "RAM parity passed"),
+                          flush=True)
             size = min(batch_windows, max(1, max_batch_units//units))
             tasks = [(dataset, session, offset, grid[offset:offset+size])
                      for offset in range(0, len(grid), size)]
@@ -265,7 +292,10 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                         handle.create_dataset('window_firing_rate_hz', (len(bounds), units), dtype='float64')
                     outputs.append((entry, folder, partial, handle, np.zeros((units, entry['dimension']), np.float64)))
                 try:
-                    for offset, arrays, counts in bounded_batches(pool, tasks, max(2, 2*workers)):
+                    batches = (ready[2] if ready is not None and ready[2] is not None
+                               else bounded_batches(pool, tasks, max(2, 2*workers)))
+                    for offset, arrays, counts in batches:
+                        inference_start = time.monotonic()
                         tokens = {k: torch.from_numpy(v).to(device) for k, v in arrays.items()}
                         keep = groups.keep[offset:offset+len(counts)] if groups is not None else slice(None)
                         counts_total += counts[keep].sum(axis=0)
@@ -279,6 +309,7 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                             if len(pending_writes) >= 2:
                                 pending_writes.popleft().result()
                         completed_windows += len(counts)*len(active)
+                        forward += time.monotonic() - inference_start
                         if offset == 0 or offset//size % 20 == 0:
                             atomic_json(status_root/'progress.json', dict(session=number+1, sessions=len(selection),
                                 dataset=dataset, session_id=session, window=offset+len(counts), windows=len(grid),
@@ -305,8 +336,12 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                 write_json(partial/'complete.json', {'summary': summary,
                     'files': {name: file_digest(partial/name) for name in ('embeddings.h5', 'units.json', 'windows.json')}})
                 partial.rename(folder)
+            end = time.monotonic()
+            timing = (f" input_wait={waiting:.3f} forward_and_copy={forward:.3f} "
+                      f"other={end-previous-waiting-forward:.3f}" if ready is not None else "")
+            previous = end
             print(f"SESSION {number+1}/{len(selection)} {dataset}/{session} units={units} windows={len(bounds)} "
-                  f"checkpoints={len(active)} elapsed_minutes={(time.monotonic()-started)/60:.2f}", flush=True)
+                  f"checkpoints={len(active)} elapsed_minutes={(end-started)/60:.2f}" + timing, flush=True)
     after = [registry.fingerprint(s['dataset_id'], [f['session_id'] for f in s['files']]) for s in sources]
     if sampling is not None and file_digest(config['sampling_manifest']) != sampling['sha256']:
         raise RuntimeError('Sampling manifest changed during extraction')
