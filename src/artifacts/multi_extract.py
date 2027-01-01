@@ -119,7 +119,8 @@ def sampling_domains(config, registry, selection):
     return domains, {'sha256': file_digest(path), 'protocol': record}
 
 
-def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000):
+def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000,
+                 extra_means=None):
     """Produce ordinary ArtifactStore collections; only complete sessions are reused."""
     if config.get('output', 'unit_mean') not in ('both', 'unit_mean'):
         raise ValueError("output must be both or unit_mean")
@@ -133,16 +134,20 @@ def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_bat
     root.mkdir(parents=True, exist_ok=True)
     with (root/'runner.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units)
+        return _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units,
+                               extra_means=extra_means)
 
 
 def _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units,
-                    session_queue=None, worker_root=None):
+                    session_queue=None, worker_root=None, extra_means=None):
     started = time.monotonic()
     status_root = worker_root or root
     registry = AllenRegistry(config['registry'])
     selection = expand_selection(registry, config['datasets'])
     domains, sampling = sampling_domains(config, registry, selection)
+    if extra_means is not None and (config.get('output', 'unit_mean') != 'unit_mean'
+                                    or not config.get('extra_means_recipe')):
+        raise ValueError('Additional means require a declared recipe and unit_mean mode')
     sources = [registry.fingerprint(dataset, [s['session_id'] for s in selection if s['dataset_id'] == dataset])
                for dataset in sorted({s['dataset_id'] for s in selection})]
     implementation = implementation_stamp()
@@ -190,6 +195,8 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                   'inference': inference_policy(device, config.get('cpu_dtype', 'float32')), 'implementation': implementation}
         if sampling is not None:
             recipe['sampling'] = sampling
+        if extra_means is not None:
+            recipe['extra_means'] = config['extra_means_recipe']
         if config.get('cover_interval_end', False):
             recipe['window']['cover_interval_end'] = True
         if model.rate_separation:
@@ -236,9 +243,11 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
             if not active:
                 print(f'RESUMED session={number+1}/{len(selection)} {dataset}/{session}', flush=True)
                 continue
+            groups = extra_means(registry, dataset, session, desc, bounds) if extra_means else None
+            grid = groups.bounds if groups is not None else bounds
             size = min(batch_windows, max(1, max_batch_units//units))
-            tasks = [(dataset, session, offset, bounds[offset:offset+size])
-                     for offset in range(0, len(bounds), size)]
+            tasks = [(dataset, session, offset, grid[offset:offset+size])
+                     for offset in range(0, len(grid), size)]
             pending_writes = deque()
             counts_total = np.zeros(units, dtype=np.int64)
             with ExitStack() as stack:
@@ -258,17 +267,21 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                 try:
                     for offset, arrays, counts in bounded_batches(pool, tasks, max(2, 2*workers)):
                         tokens = {k: torch.from_numpy(v).to(device) for k, v in arrays.items()}
-                        counts_total += counts.sum(axis=0)
+                        keep = groups.keep[offset:offset+len(counts)] if groups is not None else slice(None)
+                        counts_total += counts[keep].sum(axis=0)
                         rates = counts/tokenizer['ctx_duration']
                         for entry, folder, partial, handle, total in outputs:
                             z = forward_windows(entry['model'], tokens, len(counts), units, device)
-                            pending_writes.append(writer.submit(write_batch, handle, total, offset, z, rates))
+                            if groups is not None:
+                                pending_writes.append(writer.submit(groups.add, entry['label'], offset, z, total))
+                            else:
+                                pending_writes.append(writer.submit(write_batch, handle, total, offset, z, rates))
                             if len(pending_writes) >= 2:
                                 pending_writes.popleft().result()
                         completed_windows += len(counts)*len(active)
                         if offset == 0 or offset//size % 20 == 0:
                             atomic_json(status_root/'progress.json', dict(session=number+1, sessions=len(selection),
-                                dataset=dataset, session_id=session, window=offset+len(counts), windows=len(bounds),
+                                dataset=dataset, session_id=session, window=offset+len(counts), windows=len(grid),
                                 finished_sessions=len(entries[0]['summary'])-1,
                                 checkpoint_window_evaluations=completed_windows,
                                 elapsed_seconds=time.monotonic()-started))
@@ -277,6 +290,8 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                     for future in pending_writes:
                         future.result()
                 for entry, folder, partial, handle, total in outputs:
+                    if groups is not None:
+                        groups.save(entry['label'], handle)
                     handle.create_dataset('unit_mean', data=(total/len(bounds)).astype(np.float32))
                     handle.create_dataset('observation_count', data=np.full(units, len(bounds), np.int64))
                     handle.flush()
