@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--inventory-sha256", required=True)
     parser.add_argument("--provenance-sha256", help="Reviewed provenance digest from check")
     parser.add_argument("--require-retired", action="store_true")
+    parser.add_argument("--state-sha256", help="Pinned state of shared collection metadata after retirement")
     args = parser.parse_args()
     root = archive.direct(args.store)
     output = archive.direct(Path(os.environ["EDEN_OUTPUT_DIR"]))
@@ -38,6 +39,16 @@ def main():
         parser.error("Only verify accepts a required archive handoff and optional --require-retired")
     if (args.provenance_sha256 is not None) != (args.mode != "check"):
         parser.error("Publish and verify require --provenance-sha256 from check")
+    if args.state_sha256 is not None:
+        if not args.require_retired:
+            parser.error("--state-sha256 requires --mode verify --require-retired")
+        from src.artifacts.working_packages import locked
+        with locked(root):
+            return run(args, root, output)
+    return run(args, root, output)
+
+
+def run(args, root, output):
     store = ArtifactStore(root, inputs=parse_handoff(args.eden_inputs, args.host))
     expected = args.inventory_sha256
     version = None
@@ -49,7 +60,8 @@ def main():
         archive.require(digest(plan) == expected, "Wrong archived inventory")
         if args.require_retired:
             archive.require(not os.path.lexists(root / "extraction_runs"), "Source still present")
-            archive.require(archive.link_map(store, plan, retired=True) == links, "Retired links changed")
+            current = archive.link_map(store, plan, retired=True, state_sha256=args.state_sha256)
+            archive.require(current == links, "Retired links changed")
         else:
             archive.require(archive.inspect_source(store, expected) == (plan, links, hashes),
                             "Original records changed")
@@ -74,6 +86,8 @@ def main():
                   payload_links=len(links), links_sha256=digest(links), runs=len(plan["runs"]),
                   collections=len(plan["manifests"]), require_retired=args.require_retired,
                   selections=selections, job_id=os.environ.get("EDEN_JOB_ID"))
+    if args.state_sha256 is not None:
+        report["state_sha256"] = args.state_sha256
     save(output / "archive-summary.json", report)
     print(json.dumps(report))
 

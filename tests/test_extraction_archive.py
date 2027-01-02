@@ -31,8 +31,9 @@ class ExtractionArchiveTests(unittest.TestCase):
                 write_json(stage / "index.json", {})
                 shard = stage / "session-00000"
                 shard.mkdir()
-                for name in archive.PAYLOADS:
-                    (shard / name).write_text(label + name)
+                (shard / "embeddings.h5").write_text(label)
+                write_json(shard / "units.json", [{"unit_uid": "shared"}])
+                write_json(shard / "windows.json", [{"start": 0, "end": 20}])
             folder = self.store.path("collections", version)
             self.rows.append(dict(epoch=epoch, collection_id=version, label=label, path=str(folder)))
         for run in (self.run, "replica"):
@@ -106,6 +107,38 @@ class ExtractionArchiveTests(unittest.TestCase):
         self.assertEqual(verified["selections"], after["selections"])
         (self.published / self.member).write_text("[]")
         self.run_job("verify", *handoff, "--require-retired", error="Changed archive receipt")
+
+    def test_reviewed_retired_metadata_only(self):
+        from src.artifacts.collection_dedup import scan
+
+        self.run_job("check", "--state-sha256", "0" * 64, error="requires --mode verify")
+        self.run_job("publish")
+        args = ["--eden-inputs", self.handoff, "--require-retired"]
+        shutil.rmtree(self.source)
+        folders = [Path(row["path"]) / "session-00000" for row in self.rows]
+        for name in ("units.json", "windows.json"):
+            first, second = sorted((p / name for p in folders), key=lambda p: p.stat().st_mtime_ns)
+            first.chmod(first.stat().st_mode & 0o444)
+            second.unlink()
+            os.link(first, second)
+
+        def reviewed(**kwargs):
+            pin = digest(scan(self.store.root))
+            return self.run_job("verify", *args, "--state-sha256", pin, **kwargs)
+
+        self.run_job("verify", *args, error="identities differ")
+        self.run_job("verify", *args, "--state-sha256", "0" * 64, error="Unexpected collection state")
+        self.assertEqual(reviewed()["state_sha256"], digest(scan(self.store.root)))
+        # A new pin alone cannot approve a change to the archived access policy.
+        mode = first.stat().st_mode & 0o444
+        first.chmod(mode ^ 0o040)
+        reviewed(error="Unverified shared collection metadata")
+        first.chmod(mode)
+        os.link(first, self.base / "external")
+        reviewed(error="identities differ")
+        (self.base / "external").unlink()
+        os.link(folders[0] / "embeddings.h5", self.base / "external")
+        reviewed(error="identities differ")
 
     def test_rejects_changed_evidence_even_with_preserved_metadata(self):
         log = self.source / self.run / "extraction.log"

@@ -63,12 +63,13 @@ class WorkingRunTests(unittest.TestCase):
         (self.source / "broken").symlink_to("no-such-file")
         self.inv = digest(inventory(self.source)[0])
 
-    def run_mode(self, mode, proof=None, retired=False, absent=False):
+    def run_mode(self, mode, proof=None, retired=False, absent=False, state_sha256=None):
         self.out = Path(tempfile.mkdtemp(dir=self.home))
         store = self.store
         if mode == "verify":
             store = ArtifactStore(self.root, inputs=self.handoff)
-        summary = archive(store, self.out, mode, self.inv, self.vc_id, self.vc_sha, proof, retired, absent)
+        summary = archive(store, self.out, mode, self.inv, self.vc_id, self.vc_sha, proof,
+                          retired, absent, state_sha256)
         if mode == "publish":
             item, weight = json.loads((self.out / "registration.json").read_text())
             meta = item["metadata"]
@@ -125,6 +126,61 @@ class WorkingRunTests(unittest.TestCase):
         self.assertEqual(self.store.checkpoint_path(self.weight).read_bytes(), b"final")
         self.assertEqual(self.store.checkpoint_path(self.vc_id).read_bytes(), b"VC bytes")
         self.assertFalse(self.source.exists())
+
+    def test_retired_metadata_pin_and_empty_workspace(self):
+        from src.artifacts.collection_dedup import scan
+
+        paths = []
+        for i in range(2):
+            with self.store.build("collections", {"replica": i}) as (stage, version):
+                (stage / "session-2").mkdir()
+                write_json(stage / "session-2/units.json", [{"unit_uid": "u1"}])
+            path = self.store.path("collections", version) / "session-2/units.json"
+            os.utime(path, ns=(10**9, (1 + i) * 10**9))
+            paths.append(path)
+        donor, original = paths
+        working = self.source / "extraction" / version / "session-2/units.json"
+        working.parent.mkdir(parents=True)
+        os.link(original, working)
+        self.inv = digest(inventory(self.source)[0])
+        plan = self.run_mode("check")["plan_sha256"]
+        self.run_mode("publish", plan)
+        shutil.rmtree(self.source)
+        original.unlink()
+        donor.chmod(donor.stat().st_mode & 0o444)
+        os.link(donor, original)
+        pin = digest(scan(self.root))
+
+        def verify(state=pin):
+            return self.run_mode("verify", plan, retired=True, state_sha256=state)
+
+        with self.assertRaisesRegex(ValueError, "surviving payload links"):
+            verify(None)
+        self.source.mkdir()
+        with self.assertRaisesRegex(ValueError, "still present"):
+            verify(None)
+        with self.assertRaisesRegex(ValueError, "requires --mode verify"):
+            self.run_mode("verify", plan, absent=True, state_sha256=pin)
+        with self.assertRaisesRegex(ValueError, "Unexpected collection state"):
+            verify("0" * 64)
+        self.assertEqual(verify()["state_sha256"], pin)
+        (self.source / "new").touch()
+        with self.assertRaisesRegex(ValueError, "not empty"):
+            verify()
+        self.source.rename(self.home / "new-run")
+        empty = self.home / "empty"
+        empty.mkdir()
+        self.source.symlink_to(empty)
+        with self.assertRaisesRegex(ValueError, "direct owned path"):
+            verify()
+        self.source.unlink()
+        os.link(self.store.checkpoint_path(self.weight), self.home / "other-weight")
+        with self.assertRaisesRegex(ValueError, "surviving payload links"):
+            verify()
+        (self.home / "other-weight").unlink()
+        os.utime(donor, ns=(10**9, 3 * 10**9))
+        with self.assertRaisesRegex(ValueError, "Unverified shared collection metadata"):
+            verify(digest(scan(self.root)))
 
     def test_changed_bytes_and_replaced_source(self):
         proof = self.run_mode("check")["plan_sha256"]

@@ -80,8 +80,28 @@ def inventory(store):
     return {"entries": rows, "runs": runs, "manifests": manifests}
 
 
-def link_map(store, plan, retired=False):
-    """Match every shard to its published manifest and exact inode, including shared runs."""
+def metadata_proof(root, state_sha256):
+    """Resolve an optional pin against the full current collection inventory."""
+    if state_sha256 is None:
+        return {}
+    require(re.fullmatch("[a-f0-9]{64}", state_sha256), "Invalid collection state digest")
+    from .collection_dedup import verify_state
+    return verify_state(root, state_sha256)
+
+
+def verify_shared_metadata(key, actual, original, proof):
+    """Only reviewed read-only copies may adopt the oldest identical file's inode and time."""
+    require(re.fullmatch(r"collections/[a-f0-9]{64}/session-[0-9]+/(units|windows)\.json", key)
+            and actual == proof[key] and actual[0] == original[0] == "f"
+            and actual[1] == original[1] and actual[3] > 1 and actual[4] == original[4]
+            and actual[5] <= original[5] and actual[6] == (original[6] & ~0o222),
+            "Unverified shared collection metadata")
+
+
+def link_map(store, plan, retired=False, state_sha256=None):
+    """Match archived shards to their published files, including shared runs."""
+    require(state_sha256 is None or retired, "Shared metadata requires a retired archive")
+    proof = metadata_proof(store.root, state_sha256)
     entries = plan["entries"]
     require(set(plan["manifests"]) == {v for ids in plan["runs"].values() for v in ids},
             "Unlisted collection")
@@ -101,6 +121,9 @@ def link_map(store, plan, retired=False):
             shard, sep, name = path.partition("/")
             require(sep and re.fullmatch(r"session-\d+", shard) and name in PAYLOADS,
                     "Unexpected collection layout")
+            if state_sha256 is not None and name != "embeddings.h5":
+                require(file_digest(direct(folder / path)) == manifest["files"][path],
+                        "Changed collection metadata")
             by_version[version][path] = published[path]
     counts = Counter(v for ids in plan["runs"].values() for v in ids)
     links = {}
@@ -112,8 +135,12 @@ def link_map(store, plan, retired=False):
                 require(expected[3] == counts[version] + 1, "Unexpected external link")
                 if retired:
                     expected[3] = 1
-                require(actual == expected, "Collection and extraction payload identities differ")
-                links[name] = f"collections/{version}/{path}"
+                key = f"collections/{version}/{path}"
+                if key in proof:
+                    verify_shared_metadata(key, actual, expected, proof)
+                else:
+                    require(actual == expected, "Collection and extraction payload identities differ")
+                links[name] = key
     require(links and all(name in links for name in entries if Path(name).name in PAYLOADS),
             "Unmatched extraction payload")
     return links

@@ -21,7 +21,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.artifacts import lifecycle
+from src.artifacts import extraction_archive, lifecycle
 from src.artifacts.inputs import add_input_args, parse_handoff, registration
 from src.artifacts.store import ArtifactStore, canonical, digest, file_digest, write_json
 
@@ -332,7 +332,9 @@ def publish(store, output, plan, recipe):
                            parents(plan), copy_records)
 
 
-def verify_archive(store, version, recipe, retired, absent):
+def verify_archive(store, version, recipe, retired, absent, state_sha256=None):
+    require(state_sha256 is None or retired, "Shared metadata requires a retired archive")
+    proof = extraction_archive.metadata_proof(store.root, state_sha256)
     folder = store.path("analyses", version)
     require(folder == store.root / "analyses" / version, "Expected a local registered archive")
     direct(folder / MAP)
@@ -372,7 +374,14 @@ def verify_archive(store, version, recipe, retired, absent):
                     and store.read("checkpoints", version_id, verify=False)["recipe"]["checkpoint_sha256"]
                     == hashes[name], "Changed checkpoint reference")
         require(file_digest(path) == hashes[name], "Changed published bytes")
-        if retired:
+        if retired and row["kind"] == "collections" and row["path"] in proof:
+            source = plan["entries"][name]
+            require((info.st_uid, info.st_gid) == tuple(source[6:8]), "Changed metadata ownership")
+            original = ["f", source[1], source[2], 1, source[3], source[4], stat.S_IMODE(source[5])]
+            actual = ["f", info.st_dev, info.st_ino, info.st_nlink, info.st_size,
+                      info.st_mtime_ns, stat.S_IMODE(info.st_mode)]
+            extraction_archive.verify_shared_metadata(row["path"], actual, original, proof)
+        elif retired:
             require(info.st_nlink == 1, "Unexpected surviving payload links")
         elif absent:
             require(info.st_nlink in (1, 2), "Unexpected held payload links")
@@ -387,8 +396,18 @@ def save(path, data):
         stream.write(canonical(data) + "\n")
 
 
+def require_retirement(root, state_sha256):
+    working = root / ".working"
+    if os.path.lexists(working):
+        require(state_sha256 is not None, "Working tree still present")
+        direct(working, directory=True)
+        require(not any(working.iterdir()), "Working tree is not empty")
+
+
 def archive(store, output, mode, inventory_sha, vc_id, vc_sha, plan_sha=None,
-            retired=False, absent=False):
+            retired=False, absent=False, state_sha256=None):
+    require(state_sha256 is None or (mode == "verify" and retired),
+            "--state-sha256 requires --mode verify --require-retired")
     require(mode in ("check", "publish", "verify") and bool(plan_sha) == (mode != "check"),
             "Publish and verify require a reviewed plan")
     require((mode == "verify") == bool(store.inputs) and not (retired and absent)
@@ -409,7 +428,7 @@ def archive(store, output, mode, inventory_sha, vc_id, vc_sha, plan_sha=None,
         require(not os.path.lexists(output / filename), "Expected fresh output")
     recipe = dict(operation=OPERATION, inventory_sha256=inventory_sha, plan_sha256=plan_sha)
     if retired or absent:
-        require(not os.path.lexists(root / ".working"), "Working tree still present")
+        require_retirement(root, state_sha256)
     else:
         plan = inspect_source(store, inventory_sha, vc_id, vc_sha)
         actual = digest(plan)
@@ -422,7 +441,9 @@ def archive(store, output, mode, inventory_sha, vc_id, vc_sha, plan_sha=None,
         require(set(store.inputs) == {version} and store.inputs[version]["kind"] == "analysis"
                 and "parentsSha256" in store.inputs[version], "Wrong analysis handoff")
     if mode != "check":
-        plan = verify_archive(store, version, recipe, retired, absent)
+        plan = verify_archive(store, version, recipe, retired, absent, state_sha256)
+        if state_sha256 is not None:
+            require_retirement(root, state_sha256)
         require(plan["vc_id"] == vc_id and plan["vc_sha256"] == vc_sha, "VC handoff mismatch")
         rows = registration(store, "workstation", "analysis", [version])
         ids = sorted(plan["references"][k]["version_id"] for k in plan["new_checkpoints"])
@@ -441,6 +462,8 @@ def archive(store, output, mode, inventory_sha, vc_id, vc_sha, plan_sha=None,
                    comparisons=len(plan["comparisons"]), aliases=len(plan["aliases"]),
                    identical=sum(x["identical"] for x in plan["comparisons"].values()),
                    new_checkpoints=len(plan["new_checkpoints"]))
+    if state_sha256 is not None:
+        summary["state_sha256"] = state_sha256
     save(output / "archive-summary.json", summary)
     return summary
 
@@ -454,6 +477,7 @@ def main():
     parser.add_argument("--vc-id", required=True)
     parser.add_argument("--vc-sha256", required=True)
     parser.add_argument("--plan-sha256")
+    parser.add_argument("--state-sha256", help="Pinned state of shared collection metadata after retirement")
     state = parser.add_mutually_exclusive_group()
     state.add_argument("--require-retired", action="store_true")
     state.add_argument("--require-absent", action="store_true")
@@ -468,7 +492,7 @@ def main():
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = archive(store, Path(os.environ["EDEN_OUTPUT_DIR"]), args.mode,
                          args.inventory_sha256, args.vc_id, args.vc_sha256,
-                         args.plan_sha256, args.require_retired, args.require_absent)
+                         args.plan_sha256, args.require_retired, args.require_absent, args.state_sha256)
         print(canonical(result))
     finally:
         os.close(fd)
