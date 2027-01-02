@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from src.artifacts.inputs import KINDS, add_input_args, parse_handoff, registration
-from src.artifacts.lifecycle import atomic_json, epoch_payload, resolve_path
+from src.artifacts.lifecycle import atomic_json, checkpoint_receipt, epoch_payload, resolve_path
 from src.artifacts.store import ArtifactStore, digest
 
 
@@ -22,7 +22,7 @@ def _contained(path, root):
     return path
 
 
-def _check_selected(store, root, selection):
+def _check_selected(store, root, selection, host):
     """Check identity and lineage, then verify every selected file within a fixed budget."""
     if not 4 <= len(selection) <= 8:
         raise ValueError("Select four to eight versions for one decoder")
@@ -62,8 +62,9 @@ def _check_selected(store, root, selection):
     if {version for chain in chains for version in chain} != set(selection):
         raise ValueError("Expected a connected decoder, embedding, analysis and encoder selection")
     for kind, versions in by_kind.items():
-        for verified in registration(store, "workstation", kind, versions, copy=True):
-            if verified["locations"][0]["path"] != selection[verified["versionId"]]["path"]:
+        for verified in registration(store, host, kind, versions, copy=True):
+            target = selection[verified["versionId"]]["path"]
+            if verified["locations"] != [{"host": host, "path": target}]:
                 raise ValueError("Verified location differs from selection")
     return {"chains": chains, "files": files, "payload_hash_bytes": size}
 
@@ -78,7 +79,7 @@ def _epochs(root, directories, expected):
         original = base / directory / "checkpoint_artifacts.json"
         if not original.is_relative_to(base) or ".." in original.parts:
             raise ValueError("Invalid trainer directory")
-        receipt = _contained(resolve_path(original, root), root)
+        receipt = _contained(checkpoint_receipt(root, original.parent), root)
         if not receipt.is_file() or receipt.stat().st_size > 1024**2:
             raise ValueError("Invalid trainer receipt")
         for row in json.loads(receipt.read_text())["checkpoints"].values():
@@ -109,6 +110,21 @@ def _publication_trial(folder):
     atomic_json(pointer, record)
     if epoch_payload(store.root, pointer, 1) != payload or (store.root / "catalog").exists():
         raise RuntimeError("Synthetic publication did not resolve independently")
+    # Preserve the portable package's internal metadata. Its recipient must
+    # independently resolve inherited epochs without any top-level redirects.
+    from src.artifacts.packages import build_package, import_package, plan_package
+    package = build_package(store, plan_package(store, ["trial"]), "trial", copy=True)
+    other = ArtifactStore(folder / "recipient" / "artifacts")
+    import_package(other, package["path"], receipt_output=folder / "receipts")
+    imported = other.checkpoint_path(version)
+    resumed = other.root / ".working/pretraining/resumed"
+    inherited = dict(row, path=str(imported), inherited_from=str(working), source_run_id="trial")
+    atomic_json(resumed / "checkpoint_artifacts.json", {
+        "schema_version": 1, "run_id": "resumed", "checkpoints": {"epoch:1": inherited}})
+    if (resolve_path(resumed / "epoch_1.pt", other.root) != imported
+            or not imported.is_relative_to(other.root / "checkpoints")
+            or any(os.path.lexists(root / "catalog") for root in (other.root, store.root))):
+        raise RuntimeError("Imported epoch did not resolve independently")
     row["path"] = str(working)
     atomic_json(pointer, record)
     try:
@@ -130,9 +146,8 @@ def main():
     args = parser.parse_args()
     root = args.store
     output = Path(os.environ["EDEN_OUTPUT_DIR"])
-    if (args.host != "workstation" or os.environ.get("CUDA_VISIBLE_DEVICES") != ""
-            or os.environ.get("WANDB_MODE") != "disabled"):
-        parser.error("Requires a CPU-only workstation validation job with tracking disabled")
+    if os.environ.get("CUDA_VISIBLE_DEVICES") != "" or os.environ.get("WANDB_MODE") != "disabled":
+        parser.error("Requires a CPU-only validation job with tracking disabled")
     if (not root.is_dir() or root.resolve() != root or output.resolve(strict=True) != output
             or output.is_relative_to(root) or root.is_relative_to(output)):
         parser.error("Use independent absolute store and job output directories")
@@ -150,12 +165,14 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         folder = Path(tmp)
         reader = ArtifactStore(folder / "empty", inputs=selection)
-        report = _check_selected(reader, root, selection)
+        report = _check_selected(reader, root, selection, args.host)
         report.update(_epochs(root, args.epoch_dir, args.epochs_sha256))
         _publication_trial(folder)
         if reader.root.exists():
             raise RuntimeError("Selected reads unexpectedly changed the empty store")
-    result = dict(report, state="passed", rejected_bad_receipt=True,
+    if args.require_absent and os.path.lexists(catalog):
+        raise RuntimeError("Top-level catalog appeared during validation")
+    result = dict(report, state="passed", host=args.host, rejected_bad_receipt=True,
                   require_absent=args.require_absent, job_id=os.environ.get("EDEN_JOB_ID"))
     with (output / "validation.json").open("x") as stream:
         json.dump(result, stream, indent=2, allow_nan=False)

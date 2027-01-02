@@ -115,12 +115,12 @@ class RegistryTests(unittest.TestCase):
         atomic_json(receipt, record)
         expected = digest({str(receipt.parent / "epoch_1.pt"): str(payload)})
 
-        def check(*options, error=None):
+        def check(*options, host="workstation", declared=None, error=None):
             with tempfile.TemporaryDirectory(dir=self.root) as out:
                 env = dict(os.environ, EDEN_OUTPUT_DIR=out, CUDA_VISIBLE_DEVICES="", WANDB_MODE="disabled")
                 run = subprocess.run([sys.executable, "-B", "-m", "scripts.validate_registry_rollout",
-                                      "--host", "workstation", "--store", str(self.store.root),
-                                      "--eden-inputs", json.dumps(data), *options],
+                                      "--host", host, "--store", str(self.store.root),
+                                      "--eden-inputs", json.dumps(data | {"host": declared or host}), *options],
                                      env=env, text=True, capture_output=True, timeout=30)
                 if error:
                     self.assertNotEqual(run.returncode, 0)
@@ -131,16 +131,21 @@ class RegistryTests(unittest.TestCase):
                 result = Path(out) / "validation.json"
                 self.assertEqual(list(Path(out).iterdir()), [result])
                 report = json.loads(result.read_text())
+                self.assertEqual(report["host"], host)
                 self.assertTrue(report["rejected_bad_receipt"])
                 self.assertEqual(report["chains"], [[decoder, collection, analysis, encoder]])
                 return report
 
         self.assertEqual(check("--require-absent")["retained_epochs"], 0)
+        check("--require-absent", "--epoch-dir", "run", "--epochs-sha256", expected, host="betty")
+        check("--require-absent", host="betty", declared="workstation", error="explicit target host")
         # A malformed live fallback must never be consulted or repaired.
         bad = self.store.root / "catalog/locations.json"
         atomic_json(bad, {})
         before = bad.read_bytes()
         check("--require-absent", error="still present")
+        check("--require-absent", host="betty", error="still present")
+        check(host="betty")
         self.assertEqual(check("--epoch-dir", "run", "--epochs-sha256", expected)["retained_epochs"], 1)
         check("--epoch-dir", "run", "--epochs-sha256", "0" * 64, error="digest mismatch")
         record["run_id"] = "other"
