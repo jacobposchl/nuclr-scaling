@@ -5,7 +5,9 @@ A fresh Eden output directory receives one JSON line per attempted version and
 a final inventory.json summary. Only mode verify reads all declared content.
 Use --only-id for targeted retries against exactly the same inventory. Recheck
 compares file identities to a previously completed verification, never as a
-substitute for the original hash pass.
+substitute for the original hash pass. To compare different workers on a
+shared mount, supply both its reviewed baseline device and store inode.
+All files must remain on one local device. Only the device field is mapped.
 """
 
 import argparse
@@ -54,6 +56,8 @@ def identity(s):
 def directory(path, parent=None):
     fd = os.open(path, DIRECT, dir_fd=parent)
     try:
+        if parent is not None:
+            require(os.fstat(fd).st_dev == os.fstat(parent).st_dev, "Unexpected nested mount")
         yield fd
     finally:
         os.close(fd)
@@ -64,7 +68,8 @@ def regular(parent, name, *, expected=None, limit=None, verify=False):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as stream:
         before = os.fstat(stream.fileno())
-        require(stat.S_ISREG(before.st_mode), "Nonregular file")
+        require(stat.S_ISREG(before.st_mode) and before.st_dev == os.fstat(parent).st_dev,
+                "Nonregular or cross-device file")
         data = None
         if limit is not None:
             require(0 < before.st_size <= limit, "Metadata file outside size bounds")
@@ -127,6 +132,19 @@ def validate(manifest, version, kind, versions):
 
 def payloads(folder, manifest, verify):
     files = manifest["files"]
+    folders = {name[:i] for name in files for i, char in enumerate(name) if char == "/"}
+    # Archived historical trees preserve empty directories but never install
+    # links. Admit only the precise extra directories named by the pinned plan.
+    if manifest["kind"] == "analyses" and manifest["recipe"].get("operation") == "catalog_history_v1":
+        _, raw = regular(folder, "catalog-plan.json", expected=files["catalog-plan.json"], limit=MAX_MANIFEST)
+        plan = json.loads(raw, object_pairs_hook=unique)
+        require(digest(plan) == manifest["recipe"]["plan_sha256"]
+                and digest(plan["entries"]) == manifest["recipe"]["inventory_sha256"], "Catalog plan mismatch")
+        for name, row in plan["entries"].items():
+            if row[0] == "d":
+                require(name == "." or not {"", ".", ".."}.intersection(name.split("/")),
+                        "Invalid archive directory")
+                folders.add("records" if name == "." else "records/" + name)
     states = {}
     reference = None
 
@@ -143,13 +161,14 @@ def payloads(folder, manifest, verify):
                 if limit:
                     reference = json.loads(raw, object_pairs_hook=unique)
             else:
-                require(any(p.startswith(key + "/") for p in files), f"Undeclared entry {key}")
+                require(key in folders, f"Undeclared entry {key}")
+                folders.remove(key)
                 with directory(name, fd) as child:
                     visit(child, key + "/")
         require(identity(os.fstat(fd)) == before, "Folder changed during verification")
 
     visit(folder, "")
-    require(states.keys() == files.keys(), "Missing declared file")
+    require(not folders and states.keys() == files.keys(), "Missing declared file or directory")
     return states, reference
 
 
@@ -193,7 +212,13 @@ def metadata(kind, manifest, raw_hash, total, weight):
     return facts
 
 
-def inspect_version(fd, root, host, versions, version, verify):
+def bound_state(manifest, files, weight, device):
+    def bind(row):
+        return (device, *row[1:])
+    return digest([bind(manifest), {k: bind(v) for k, v in files.items()}, bind(weight) if weight else None])
+
+
+def inspect_version(fd, root, host, versions, version, verify, device):
     kind, sha = versions[version]
     plural = KINDS[kind]
     path = root / plural / version
@@ -212,12 +237,13 @@ def inspect_version(fd, root, host, versions, version, verify):
                 and identity(os.fstat(folder)) == identity(os.stat(version, dir_fd=base, follow_symlinks=False)),
                 "Version changed")
     total = sum(s[6] for s in states.values())
-    return dict(versionId=version, stateSha256=digest([state, states, weight]),
+    return dict(versionId=version, stateSha256=bound_state(state, states, weight, device),
                 metadata=metadata(kind, manifest, sha, total, weight), bytes=total + extra,
                 locations=[dict(host=host, path=str(path))])
 
 
-def run(root, output, host, job, inventory_sha, workers, only=(), expected_state=None, absent=False):
+def run(root, output, host, job, inventory_sha, workers, only=(), expected_state=None, absent=False,
+        baseline_device=None, root_inode=None):
     for path in (root, output):
         require(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir(),
                 "Require direct absolute directories")
@@ -233,13 +259,21 @@ def run(root, output, host, job, inventory_sha, workers, only=(), expected_state
     with directory(root) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         require(not absent or not os.path.lexists(root / "catalog"), "Catalog still present")
+        original = os.fstat(fd)
+        device = original.st_dev
+        if baseline_device is not None or root_inode is not None:
+            require(type(baseline_device) is int and baseline_device > 0 and original.st_ino == root_inode,
+                    "Both a reviewed device and matching root inode are required")
+            require(not verify or only, "Do not normalize the initial verification")
+            device = baseline_device
         versions = index(fd)
         require(pin(versions) == inventory_sha and set(only) <= versions.keys(), "Inventory pin mismatch")
         selected = sorted(only or versions)
         mode = "verify" if verify else "recheck"
         header = dict(schema=1, job=job, mode=mode, host=host, root=str(root),
                       inventorySha256=inventory_sha, total=len(versions), selected=len(selected),
-                      requireAbsent=absent)
+                      requireAbsent=absent, observedDevice=original.st_dev,
+                      stateDevice=device, rootInode=original.st_ino)
         states, rejected, counts = {}, [], Counter()
         h = hashlib.sha256()
         size = 0
@@ -255,7 +289,8 @@ def run(root, output, host, job, inventory_sha, workers, only=(), expected_state
 
             write(header)
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                tasks = {pool.submit(inspect_version, fd, root, host, versions, v, verify): v for v in selected}
+                tasks = {pool.submit(inspect_version, fd, root, host, versions, v, verify, device): v
+                         for v in selected}
                 for n, task in enumerate(as_completed(tasks), 1):
                     version = tasks[task]
                     try:
@@ -292,6 +327,8 @@ def main():
     parser.add_argument("--mode", required=True, choices=("verify", "recheck"))
     parser.add_argument("--inventory-sha256", required=True)
     parser.add_argument("--state-sha256")
+    parser.add_argument("--baseline-device", type=int)
+    parser.add_argument("--root-inode", type=int)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--only-id", action="append", default=[])
     parser.add_argument("--require-absent", action="store_true")
@@ -303,7 +340,8 @@ def main():
     if (args.mode == "recheck") != (args.state_sha256 is not None):
         parser.error("Supply --state-sha256 for recheck only")
     run(args.store, Path(os.environ["EDEN_OUTPUT_DIR"]), args.host, os.environ["EDEN_JOB_ID"],
-        args.inventory_sha256, args.workers, args.only_id, args.state_sha256, args.require_absent)
+        args.inventory_sha256, args.workers, args.only_id, args.state_sha256, args.require_absent,
+        args.baseline_device, args.root_inode)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.verify_permanent_inventory import directory, index, pin, run
+from scripts.verify_permanent_inventory import bound_state, directory, index, pin, run
 from src.artifacts.inputs import registration
 from src.artifacts.store import ArtifactStore, digest
 
@@ -131,6 +131,40 @@ class TestInventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Rejected"):
             self.attempt()
         self.assertIn("Unsafe", self.rows()[self.analysis]["reason"])
+
+    def test_shared_mount_binding_preserves_every_other_field(self):
+        meta = (47, 10, 1, 2, 3, 4, 5, 6, 7)
+        other = (80,) + meta[1:]
+        state = digest([meta, {"x": meta}, meta])
+        self.assertEqual(bound_state(other, {"x": other}, other, 47), state)
+        self.assertNotEqual(bound_state(other, {"x": other[:-1] + (8,)}, other, 47), state)
+        first = self.attempt()
+        self.retry()
+        inode = self.root.stat().st_ino
+        opts = dict(expected_state=first["stateSha256"], baseline_device=self.root.stat().st_dev)
+        with self.assertRaisesRegex(ValueError, "root inode"):
+            self.attempt(**opts, root_inode=inode + 1)
+        second = self.attempt(**opts, root_inode=inode)
+        self.assertEqual(second["observedDevice"], second["stateDevice"])
+        self.assertEqual(second["rootInode"], inode)
+        self.retry()
+        opts["baseline_device"] += 1
+        with self.assertRaisesRegex(ValueError, "state"):
+            self.attempt(**opts, root_inode=inode)
+
+    def test_pinned_empty_archive_directories(self):
+        plan = {"entries": {".": ["d"], "empty": ["d"]}, "sha256": {}}
+        recipe = {"operation": "catalog_history_v1", "inventory_sha256": digest(plan["entries"]),
+                  "plan_sha256": digest(plan)}
+        with self.store.build("analyses", recipe) as (stage, version):
+            (stage / "catalog-plan.json").write_text(json.dumps(plan))
+            (stage / "records/empty").mkdir(parents=True)
+        self.pin = self.compute_pin()
+        self.attempt(only=[version])
+        self.retry()
+        (self.root / "analyses" / version / "records/empty").rmdir()
+        with self.assertRaisesRegex(ValueError, "Rejected"):
+            self.attempt(only=[version])
 
     def test_cli_is_cpu_only(self):
         args = [sys.executable, "-B", "scripts/verify_permanent_inventory.py", "--host", "betty",
