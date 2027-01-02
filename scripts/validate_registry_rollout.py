@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from src.artifacts.inputs import KINDS, add_input_args, parse_handoff, registration
-from src.artifacts.lifecycle import atomic_json, epoch_payload
+from src.artifacts.lifecycle import atomic_json, epoch_payload, resolve_path
 from src.artifacts.store import ArtifactStore, digest
 
 
@@ -75,17 +75,22 @@ def _epochs(root, directories, expected):
     paths = {}
     for directory in directories:
         base = root / ".working/pretraining"
-        receipt = _contained(base / directory / "checkpoint_artifacts.json", base)
+        original = base / directory / "checkpoint_artifacts.json"
+        if not original.is_relative_to(base) or ".." in original.parts:
+            raise ValueError("Invalid trainer directory")
+        receipt = _contained(resolve_path(original, root), root)
         if not receipt.is_file() or receipt.stat().st_size > 1024**2:
             raise ValueError("Invalid trainer receipt")
         for row in json.loads(receipt.read_text())["checkpoints"].values():
             if row["role"] != "epoch":
                 continue
             epoch = row["epoch"]
-            logical = receipt.parent / f"epoch_{epoch}.pt"
+            logical = original.parent / f"epoch_{epoch}.pt"
             if type(epoch) is not int or str(logical) in paths or len(paths) >= 256 or os.path.lexists(logical):
                 raise ValueError("Expected distinct retired epochs")
             payload = epoch_payload(root, receipt, epoch)
+            if resolve_path(logical, root) != payload:
+                raise ValueError("Trainer receipt disagrees with epoch lookup")
             paths[str(logical)] = str(_contained(payload, root / "checkpoints"))
     if directories and (not paths or digest(paths) != expected):
         raise ValueError("Trainer receipt location digest mismatch")

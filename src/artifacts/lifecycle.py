@@ -133,13 +133,74 @@ def epoch_payload(root, pointer, epoch):
     return payload
 
 
+@lru_cache(maxsize=8)
+def _archived_files(root, version, operation, revision):
+    from .store import ArtifactStore
+
+    manifest = ArtifactStore(root).read("analyses", version, verify=False)
+    if manifest["recipe"].get("operation") != operation:
+        raise ValueError("Unexpected working archive kind")
+    return manifest["files"]
+
+
+def archived_record(root, pointer):
+    """Read an original record from a verified archive only if its live folder is absent.
+
+    A record may be a package inventory, trainer receipt or saved comparison input.
+    Never use this for output paths, checkpoint weights or executable snapshots.
+    """
+    from .store import file_digest
+
+    root = Path(root).expanduser().resolve()
+    pointer = _absolute(pointer, root.parent)
+    working = root / ".working"
+    if os.path.lexists(pointer.parent) or not pointer.is_relative_to(working):
+        return pointer
+    packages = working / "packages"
+    if pointer.is_relative_to(packages):
+        relative = Path("records") / pointer.relative_to(packages)
+        operation = "preserve_working_packages_v1"
+    else:
+        relative = Path("records") / pointer.relative_to(working)
+        operation = "working_runs_archive_v1"
+    matches = []
+    for folder in (root / "analyses").glob("?" * 64):
+        candidate = folder / relative
+        if not os.path.lexists(candidate):
+            continue
+        if not candidate.is_file() or candidate.resolve(strict=True) != candidate:
+            raise ValueError("Invalid archived record path")
+        info = (folder / "manifest.json").lstat()
+        revision = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        files = _archived_files(root, folder.name, operation, revision)
+        if file_digest(candidate) != files.get(relative.as_posix()):
+            raise ValueError("Archived record checksum mismatch")
+        matches.append(candidate)
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous archived record for {pointer}")
+    return matches[0] if matches else pointer
+
+
+def checkpoint_receipt(root, directory):
+    pointer = directory / "checkpoint_artifacts.json"
+    if directory.is_relative_to(root / ".working/pretraining"):
+        return archived_record(root, pointer)
+    return pointer
+
+
 def resolve_path(path, root="artifacts"):
     """Resolve current paths and retained epochs, then legacy relocation prefixes."""
     root = Path(root).expanduser().resolve()
     source = _absolute(path, root.parent)
     match = re.fullmatch(r"epoch_(\d+)\.pt", source.name)
-    pointer = source.parent / "checkpoint_artifacts.json"
-    if match and not source.exists() and pointer.is_file():
+    if source.name == "checkpoint_artifacts.json":
+        receipt = checkpoint_receipt(root, source.parent)
+        if receipt != source:
+            return receipt
+    if match and not source.exists():
+        pointer = checkpoint_receipt(root, source.parent)
+        if not pointer.is_file():
+            return _resolve_locations(source, root.parent, _locations_at(root))
         payload = epoch_payload(root, pointer, int(match[1]))
         if payload is not None:
             return payload

@@ -8,6 +8,8 @@ from statistics import mean, pstdev
 
 from omegaconf import OmegaConf
 
+from src.artifacts.lifecycle import archived_record
+
 METRICS = {"binary_bacc": "Balanced accuracy", "auroc": "AUROC",
            "binary_macrof1": "Macro F1", "binary_macro_aurpc": "Macro average precision"}
 COLORS = ("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#343A46")
@@ -31,9 +33,11 @@ def load_comparison(config):
     for case in cases:
         label = case.get("label", f"NuCLR E{case['epoch']}")
         folder = Path(case["output"])
-        if (folder / "exit_code").read_text().strip() != "0":
+        root = config.get("artifact_root", "artifacts")
+        exit_code = archived_record(root, folder.absolute() / "exit_code")
+        if exit_code.read_text().strip() != "0":
             raise ValueError(f"Decoder did not finish successfully: {folder}")
-        published = read(folder / "published_results.json")
+        published = read(archived_record(root, folder.absolute() / "published_results.json"))
         results = Path(published["path"])
         cfg = OmegaConf.to_container(OmegaConf.load(results / "config.yaml"), resolve=True)
         sources.append(results / "config.yaml")

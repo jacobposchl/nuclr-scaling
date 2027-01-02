@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 
-from src.artifacts.lifecycle import atomic_json
+from src.artifacts.lifecycle import archived_record, atomic_json
 
 
 def publish_selected_checkpoint(folder, artifact_root, label=None):
@@ -57,6 +57,9 @@ def main():
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
     root, runtime = Path(config["queue_directory"]), Path(config["runtime"])
+    prior = archived_record(config["artifact_root"], root.absolute() / "queue-status.json")
+    if prior.exists():
+        raise ValueError("Queue already ran. Choose a fresh queue and runtime directory.")
     root.mkdir(parents=True, exist_ok=True)
     with (root / "queue.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -73,7 +76,7 @@ def main():
 
         update()
         try:
-            dependency = Path(config["after_run"])
+            dependency = archived_record(config["artifact_root"], Path(config["after_run"]).absolute())
             while True:
                 status = json.loads(dependency.read_text())
                 if status["state"] == "complete":

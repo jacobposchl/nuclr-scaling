@@ -42,7 +42,7 @@ def checkpoint_records(directory, root="artifacts", epochs_only=False):
         if (candidate.suffix == ".pt" and
                 (candidate.parent == original or resolve_path(candidate.parent, root) == current)):
             add(candidate)
-    pointer = current / "checkpoint_artifacts.json"
+    pointer = resolve_path(current / "checkpoint_artifacts.json", root)
     if pointer.is_file():
         for record in json.loads(pointer.read_text())["checkpoints"].values():
             role, epoch = record["role"], int(record["epoch"])

@@ -17,6 +17,7 @@ from scripts.tune_allen_logistic_thresholds import make_cv_plan, validate_optimi
 from scripts.analyze_vb_information_retention import validate_math
 from .allen_vis_readouts import (cloud_geometry, evaluate, fit_variants, head, logistic,
                                  logits, pair_directions, sequential_removal)
+from .lifecycle import archived_record
 from .store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
 
 
@@ -33,7 +34,8 @@ def table(path, records):
 def inventory(config):
     entries = []
     for short, folder in config['packages'].items():
-        package = json.loads((Path(folder) / 'package.json').read_text())
+        path = archived_record(config['store'], Path(folder).absolute() / 'package.json')
+        package = json.loads(path.read_text())
         for row in package['artifacts']:
             if row['kind'] == 'collections':
                 if row['datasets'] != [DATASETS[short]] or row['output'] != 'unit_mean':
