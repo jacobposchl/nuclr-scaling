@@ -79,7 +79,10 @@ class AllenRegistry:
                     for p in (directory / folder).glob("*.h5")]
         if len(set(sessions)) != len(sessions):
             raise ValueError(f"Duplicate session IDs across source folders: {dataset_id}")
-        return sorted(sessions)
+        overrides = self.spec(dataset_id).get("session_paths", {})
+        for session_id in overrides:
+            self.path(dataset_id, session_id)
+        return sorted(set(sessions).union(overrides))
 
     def path(self, dataset_id, session_id):
         session_id = str(session_id)
@@ -97,6 +100,16 @@ class AllenRegistry:
                 raise ValueError("Allen session IDs must be numeric")
         else:
             raise ValueError(f"Unsupported session ID format: {id_format}")
+        # Resolve before touching the normal source. Never fall back to a known
+        # damaged recording when its registered replacement is unavailable.
+        overrides = spec.get("session_paths", {})
+        if session_id in overrides:
+            path = Path(overrides[session_id])
+            if not path.is_absolute() or path.name != session_id + ".h5":
+                raise ValueError(f"Invalid replacement path for {dataset_id}/{session_id}: {path}")
+            if not path.is_file():
+                raise FileNotFoundError(f"Missing registered replacement for {dataset_id}/{session_id}: {path}")
+            return path
         directory = self.directory(dataset_id)
         if "subdirectories" not in spec:
             return directory / (session_id + ".h5")
