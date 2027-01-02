@@ -100,8 +100,15 @@ class CatalogTests(unittest.TestCase):
         self.run_mode("publish", proof)
         with self.assertRaises(ValueError):
             self.run_mode("verify", proof, held=True)
-        held = held_path(self.root, proof["archive_id"])
+        wrapper = self.root / (".catalog-" + proof["archive_id"] + ".held")
+        wrapper.mkdir(mode=0o700)
+        held = wrapper / ("a" * 32)
         self.src.rename(held)
+        self.assertEqual(held_path(self.root, proof["archive_id"]), held)
+        (wrapper / "collision").mkdir()
+        with self.assertRaises(ValueError):
+            self.run_mode("verify", proof, retired=True, held=True)
+        (wrapper / "collision").rmdir()
         result = self.run_mode("verify", proof, retired=True, held=True)
         self.assertTrue(result["inspect_held"])
         self.assertEqual(len(result["source_ctime_sha256"]), 64)
@@ -113,6 +120,34 @@ class CatalogTests(unittest.TestCase):
             self.run_mode("verify", proof, retired=True, held=True)
         self.assertFalse(self.src.exists())
         self.run_mode("verify", proof, retired=True)
+
+    def test_incomplete_publication_stays_invisible_and_cannot_be_overwritten(self):
+        proof = self.run_mode()
+        archive_dir = self.root / "analyses" / proof["archive_id"]
+        with patch("scripts.archive_catalog_history.os.link", side_effect=OSError("cannot link")):
+            with self.assertRaises(OSError):
+                self.run_mode("publish", proof)
+        self.assertFalse((archive_dir / "manifest.json").exists())
+        self.assertFalse((self.out / "registration.json").exists())
+        self.assertTrue((self.out / "publication-intent.json").is_file())
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.run_mode("publish", proof)
+        self.assertEqual(self.record.read_bytes(), b"private provenance")
+
+    def test_manifest_install_race_never_overwrites(self):
+        proof = self.run_mode()
+        archive_dir = self.root / "analyses" / proof["archive_id"]
+        original = os.link
+
+        def race(*args, **kwargs):
+            (archive_dir / "manifest.json").write_bytes(b"other publisher")
+            return original(*args, **kwargs)
+
+        with patch("scripts.archive_catalog_history.os.link", side_effect=race):
+            with self.assertRaises(FileExistsError):
+                self.run_mode("publish", proof)
+        self.assertEqual((archive_dir / "manifest.json").read_bytes(), b"other publisher")
+        self.assertFalse((self.out / "registration.json").exists())
 
     def test_reject_alias_collision_and_changed_bytes_under_same_stat(self):
         proof = self.run_mode()

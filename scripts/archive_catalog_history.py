@@ -8,6 +8,7 @@ recorded as text, never followed or installed. No deletion or location writes.
 import argparse
 from collections import Counter, defaultdict
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 import gzip
 import hashlib
@@ -19,9 +20,10 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.archive_working_runs import direct, publish_version, rename_new, require, source_digest
+from scripts.archive_working_runs import direct, require, source_digest
 from src.artifacts import lifecycle
 from src.artifacts.inputs import add_input_args, parse_handoff, registration
 from src.artifacts.store import ArtifactStore, canonical, digest, file_digest
@@ -110,10 +112,10 @@ def publish(store, output, plan, recipe):
 
     def populate(stage):
         records = stage / "records"
-        for name, row in plan["entries"].items():
+        for name, row in sorted(plan["entries"].items()):
             dest = records / name
             if row[0] == "d":
-                dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+                dest.mkdir(mode=0o700)
             elif row[0] == "f":
                 src = source / name
                 require(portable(fields(src, direct(src)), device) == row, "Record identity changed")
@@ -127,7 +129,26 @@ def publish(store, output, plan, recipe):
         return {MAP: file_digest(stage / MAP),
                 **{"records/" + name: value for name, value in plan["sha256"].items()}}
 
-    return publish_version(store, output, "analyses", recipe, "Historical catalog records", [], populate)
+    version = store.identity("analyses", recipe)
+    target = store.path("analyses", version)
+    if os.path.lexists(target):
+        # A completed retry is checked by consume() before issuing any receipt.
+        direct(target, True)
+        require(os.path.lexists(target / "manifest.json"), "Incomplete archive requires review")
+        return version
+    # The store recognizes only complete manifests. Reserve the full ID with
+    # mkdir (no replacement), keep every record private and publish last.
+    target.mkdir(mode=0o700)
+    identity = direct(target, True)
+    require(not identity.st_mode & 0o077, "Expected a private destination")
+    save(output / "publication-intent.json", dict(archive_id=version, inode=identity.st_ino))
+    files = populate(target)
+    manifest = dict(schema_version=1, kind="analyses", id=version,
+                    label="Historical catalog records", created_at=datetime.now(timezone.utc).isoformat(),
+                    recipe=recipe, parents=[], files=files)
+    require(os.path.samestat(identity, direct(target, True)), "Archive directory replaced")
+    install_manifest(output, target, manifest, identity)
+    return version
 
 
 def consume(store, version, recipe):
@@ -155,11 +176,48 @@ def consume(store, version, recipe):
     return plan
 
 
+def install_manifest(output, target, manifest, identity):
+    """Publish complete bytes with link(2)'s no-overwrite guarantee on shared storage."""
+    fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        require(os.path.samestat(os.fstat(fd), identity), "Destination changed before publication")
+        with tempfile.TemporaryDirectory(dir=output) as temporary:
+            staged = Path(temporary) / "complete.json"
+            save(staged, manifest)
+            check = direct(staged)
+            require(check.st_dev == identity.st_dev and check.st_nlink == 1, "Invalid manifest stage")
+            os.link(staged, "manifest.json", dst_dir_fd=fd, follow_symlinks=False)
+        # Account for delayed attribute visibility on network filesystems.
+        for attempt in range(30):
+            info = os.stat("manifest.json", dir_fd=fd, follow_symlinks=False)
+            require(os.path.samestat(info, check), "Manifest replaced during publication")
+            if info.st_nlink == 1:
+                return
+            time.sleep(0.1)
+        raise ValueError("Staged manifest still has another link")
+    finally:
+        os.close(fd)
+
+
 def probe_publication(output):
     with tempfile.TemporaryDirectory(dir=output) as temporary:
-        stage = Path(temporary) / "trial"
-        stage.mkdir()
-        rename_new(stage, stage.with_name("renamed"))
+        target = Path(temporary) / "trial"
+        target.mkdir(mode=0o700)
+        record = target / "records"
+        record.mkdir(mode=0o700)
+        save(record / "sample.json", {})
+        manifest = dict(files={"records/sample.json": file_digest(record / "sample.json")})
+        identity = direct(target, True)
+        require(not identity.st_mode & 0o077, "Publication probe not private")
+        install_manifest(output, target, manifest, identity)
+        try:
+            install_manifest(output, target, {}, identity)
+        except FileExistsError:
+            pass
+        else:
+            raise ValueError("Could replace an existing manifest")
+        require(direct(target / "manifest.json").st_nlink == 1
+                and json.loads((target / "manifest.json").read_text()) == manifest, "Publication probe failed")
 
 
 def checkpoint_index(store):
@@ -313,7 +371,15 @@ def inspect_working(store, output, locations):
 
 def held_path(root, version):
     require(re.fullmatch("[a-f0-9]{64}", version), "Invalid archive ID")
-    return root / (".catalog-" + version + ".held")
+    wrapper = root / (".catalog-" + version + ".held")
+    info = direct(wrapper, True)
+    require(info.st_dev == root.stat().st_dev and not info.st_mode & 0o077,
+            "Unexpected held wrapper")
+    items = list(wrapper.iterdir())
+    require(len(items) == 1 and re.fullmatch("[0-9a-f]{32}", items[0].name),
+            "Expected a single held catalog")
+    direct(items[0], True)
+    return items[0]
 
 
 @contextmanager
@@ -342,7 +408,8 @@ def archive(store, output, host, mode, inventory_sha=None, plan_sha=None, retire
             and not output.is_relative_to(root) and not root.is_relative_to(output)
             and not lifecycle.protected_source(output), "Expected independent, local Job output")
     direct(root / "analyses", True)
-    for name in (MAP, SUMMARY, WORK_SUMMARY, WORK_LOG, "lookup.json", "registration.json"):
+    for name in (MAP, SUMMARY, WORK_SUMMARY, WORK_LOG, "lookup.json", "registration.json",
+                 "publication-intent.json"):
         require(not os.path.lexists(output / name), "Use fresh Job output")
     if not retired:
         require(direct(source, True).st_dev == root.stat().st_dev, "Unexpected catalog mount")
@@ -396,6 +463,8 @@ def archive(store, output, host, mode, inventory_sha=None, plan_sha=None, retire
         save(output / "lookup.json", dict(archive_id=version, old=str(old), resolved=str(target)))
     if retired:
         require(not os.path.lexists(source), "Catalog returned during verification")
+    if held:
+        require(held_path(root, version) == sibling, "Held directory changed")
     if changes:
         after = {}
         require(pinned(inventory(sibling if held else source, after)) == plan["entries"]
