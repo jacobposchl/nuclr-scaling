@@ -1,7 +1,7 @@
 {
   "registry": "/home/jposchl/nuclr-scaling/configs/registries/allen_full_non_opto_ibl.json",
   "store": "/home/jposchl/nuclr-scaling/artifacts",
-  "work_directory": "/home/jposchl/nuclr-scaling/artifacts/extraction_runs/vb-pretrain-10m-e5-e50",
+  "work_directory": "artifacts/.working/extraction/vb-pretrain-10m-e5-e50",
   "evaluation_output": "/home/jposchl/nuclr-scaling/results/vb_pretrain_10m_epoch_decoding",
   "atlas_directory": "/home/jposchl/nuclr-scaling/results/cache/ibl_atlas_regions",
   "output": "unit_mean",

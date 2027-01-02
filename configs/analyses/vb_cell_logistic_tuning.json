@@ -1,5 +1,5 @@
 {
-  "collections": "artifacts/extraction_runs/vb-pretrain-10m-e5-e50/collections.json",
+  "archive_member": "vb-pretrain-10m-e5-e50/collections.json",
   "store": "artifacts",
   "reference": "results/vb_pretrain_10m_epoch_decoding",
   "logistic_reference": "results/vb_pretrain_10m_newton_cell_preview",

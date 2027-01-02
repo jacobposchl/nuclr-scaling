@@ -1,16 +1,13 @@
 """Measure held-out SST/VIP covariance along readouts and in shared subspaces."""
-import argparse
-import json
-from pathlib import Path
-from src.artifacts.cell_covariance_epochs import analyze
+
+from src.artifacts.extraction_archive import analysis_config
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config',required=True,type=Path)
-    args=parser.parse_args()
-    analyze(json.loads(args.config.read_text()))
+    config = analysis_config(__doc__)
+    from src.artifacts.cell_covariance_epochs import analyze
+    analyze(config)
 
 
-if __name__=='__main__':
+if __name__ == "__main__":
     main()
