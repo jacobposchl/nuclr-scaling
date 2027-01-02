@@ -11,7 +11,10 @@ def main():
     parser.add_argument('--batch-windows', type=int, default=16)
     parser.add_argument('--max-batch-units', type=int, default=12000)
     parser.add_argument('--smoke', action='store_true')
+    from src.artifacts.inputs import add_input_args, parse_handoff
+    add_input_args(parser)
     args = parser.parse_args()
+    inputs = parse_handoff(args.eden_inputs, args.host)
     if not os.environ.get('SLURM_JOB_ID') or not os.environ.get('SLURM_STEP_ID'):
         raise RuntimeError('Run inside an existing compute allocation')
     if args.workers is None:
@@ -31,10 +34,10 @@ def main():
         config['work_directory'] += '-smoke'
     from src.artifacts.store import ArtifactStore
     from src.artifacts.tracking import tracked_execution
-    with tracked_execution(ArtifactStore(config.get('store', 'artifacts')), 'embedding_extraction',
+    with tracked_execution(ArtifactStore(config.get('store', 'artifacts'), inputs=inputs), 'embedding_extraction',
                            dict(config=config, arguments=vars(args))):
         extract_many(config, workers=args.workers, batch_windows=args.batch_windows,
-                     max_batch_units=args.max_batch_units)
+                     max_batch_units=args.max_batch_units, inputs=inputs)
 
 
 if __name__ == '__main__':

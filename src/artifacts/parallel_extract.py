@@ -18,7 +18,7 @@ from src.artifacts.lifecycle import working_path
 from src.datasets.allen_sessions import AllenRegistry
 
 
-def _worker(rank, config, device, workers, batch_windows, max_batch_units, queue):
+def _worker(rank, config, device, workers, batch_windows, max_batch_units, queue, inputs=None):
     import torch
 
     root = working_path(config['work_directory'], root=config.get('store', 'artifacts'))
@@ -32,7 +32,7 @@ def _worker(rank, config, device, workers, batch_windows, max_batch_units, queue
                 if not torch.cuda.is_bf16_supported():
                     raise RuntimeError('Each extraction GPU must support BF16')
             torch.set_num_threads(2)
-            _extract_locked(config, ArtifactStore(config.get('store', 'artifacts')), root,
+            _extract_locked(config, ArtifactStore(config.get('store', 'artifacts'), inputs=inputs), root,
                             device, workers, batch_windows, max_batch_units,
                             session_queue=queue, worker_root=worker_root)
         except BaseException:
@@ -40,10 +40,10 @@ def _worker(rank, config, device, workers, batch_windows, max_batch_units, queue
             raise
 
 
-def merge_workers(config, worker_roots, started):
+def merge_workers(config, worker_roots, started, *, inputs=None):
     """Require identical recipes and exactly-once, checksum-valid session coverage."""
     root = working_path(config['work_directory'], root=config.get('store', 'artifacts'))
-    store = ArtifactStore(config.get('store', 'artifacts'))
+    store = ArtifactStore(config.get('store', 'artifacts'), inputs=inputs)
     registry = AllenRegistry(config['registry'])
     selection = expand_selection(registry, config['datasets'])
     records = [json.loads((path/'completed.json').read_text()) for path in worker_roots]
@@ -83,7 +83,7 @@ def merge_workers(config, worker_roots, started):
     return publish_entries(store, root, entries, started)
 
 
-def extract_many_parallel(config, *, gpu_count=4, workers=12, batch_windows=64,
+def extract_many_parallel(config, *, inputs=None, gpu_count=4, workers=12, batch_windows=64,
                           max_batch_units=48000, device='cuda'):
     import torch
 
@@ -119,7 +119,7 @@ def extract_many_parallel(config, *, gpu_count=4, workers=12, batch_windows=64,
         try:
             for rank in range(gpu_count):
                 process = context.Process(target=_worker, args=(
-                    rank, config, device, workers, batch_windows, max_batch_units, queue))
+                    rank, config, device, workers, batch_windows, max_batch_units, queue, inputs))
                 process.start()
                 processes.append(process)
             while any(process.is_alive() for process in processes):
@@ -137,7 +137,7 @@ def extract_many_parallel(config, *, gpu_count=4, workers=12, batch_windows=64,
                 raise RuntimeError('Extraction worker failed; see workers/*/run.log')
             atomic_json(root/'status.json', dict(state='verifying_and_publishing',
                 job_id=os.getenv('SLURM_JOB_ID'), step_id=os.getenv('SLURM_STEP_ID')))
-            result = merge_workers(config, [root/'workers'/str(rank) for rank in range(gpu_count)], started)
+            result = merge_workers(config, [root/'workers'/str(rank) for rank in range(gpu_count)], started, inputs=inputs)
             atomic_json(root/'status.json', dict(state='completed', collections=len(result),
                 sessions=len(selection), elapsed_seconds=time.monotonic()-started))
             return result

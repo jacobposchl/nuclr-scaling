@@ -23,6 +23,8 @@ from scripts.decode_pretrain_eval_regions import bootstrap_draws, write_csv
 from src.artifacts.brain_region_decoding import beryl_gray_mapping
 from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
 from src.artifacts.tracking import tracked_execution
+from src.artifacts.inputs import add_input_args, store_from_args
+from src.artifacts.training_splits import encoder_training_splits
 
 DATASETS = {'VB': 'allen_visual_behavior', 'IBL': 'ibl_brain_wide_bench_2026'}
 ORDER = ['1s30rxzc', 'bnulprry', '061dk8lx', 'g3lr7ziv', 'xf6qqqr7']
@@ -144,8 +146,8 @@ def fit_score(x, rows, plan, folder, entry, task, probe='standardized-balanced')
 
 
 def evaluate(args):
-    root, entry, plans, references, output, probe = args
-    store, records, provenance = ArtifactStore(root), [], {}
+    root, inputs, entry, plans, references, output, probe = args
+    store, records, provenance = ArtifactStore(root, inputs=inputs), [], {}
     entry = dict(entry, recipe=store.read('collections', entry['collection_id'], verify=False)['recipe'])
     folder = Path(output) / entry['run_id'] / f'E{entry["epoch"]}'
     started = time.monotonic()
@@ -201,8 +203,10 @@ def main():
     p.add_argument('--work', type=Path, required=True)
     p.add_argument('--workers', type=int, default=9)
     p.add_argument('--probe', choices=['standardized-balanced', 'plain'], default='standardized-balanced')
+    p.add_argument('--store', default='artifacts')
+    add_input_args(p)
     args = p.parse_args()
-    store = ArtifactStore()
+    store = store_from_args(args)
     entries = sorted(json.loads((args.work / 'inventory.json').read_text()), key=lambda e:(ORDER.index(e['run_id']), e['epoch']))
     expected = {run: list(range(5, 51 if run == '061dk8lx' else 31, 5)) for run in ORDER}
     if {run: sorted(e['epoch'] for e in entries if e['run_id'] == run) for run in ORDER} != expected:
@@ -210,7 +214,8 @@ def main():
     atlas = store.resolve_path('results/cache/ibl_atlas_regions')
     source_names = ['scripts/decode_inductive_trajectories.py', 'scripts/compare_e10_visual_regions.py',
                     'scripts/decode_pretrain_eval_cell_types.py', 'scripts/decode_pretrain_eval_cosmos.py',
-                    'scripts/decode_pretrain_eval_regions.py', 'src/artifacts/brain_region_decoding.py']
+                    'scripts/decode_pretrain_eval_regions.py', 'src/artifacts/brain_region_decoding.py',
+                    'src/artifacts/training_splits.py']
     recipe = dict(operation='inductive_decoding_trajectories', entries=entries,
                   classifier=dict(type='logistic_regression', scaling='none' if args.probe == 'plain' else 'train_only_standard', C=1.,
                                   solver='newton-cg', class_weight=None if args.probe == 'plain' else 'balanced',
@@ -241,20 +246,9 @@ def main():
                     if short == 'VB':
                         plans['VB_cell_type'] = cell_plan(rows)
                 check_partitions(metadata['VB'] + metadata['IBL'])
-                catalog = json.loads((store.root / 'catalog/checkpoints.json').read_text())['checkpoints']
-                training_evidence = []
-                for run_id in ORDER:
-                    checkpoint = next(c for c in catalog if c.get('run_id') == run_id)
-                    split_path = store.resolve_path(checkpoint['dataset']['split_manifest'])
-                    split = json.loads(split_path.read_text())
-                    trained = {(d['dataset_id'], str(s)) for d in split['partitions']['pretrain'] for s in d['sessions']}
-                    heldout = {(r['dataset_id'], r['session_id']) for rows in metadata.values() for r in rows if r['split'] == 'eval'}
-                    if trained & heldout:
-                        raise ValueError(f'Encoder saw eval sessions: {run_id}')
-                    training_evidence.append(dict(run_id=run_id, split_path=str(split_path),
-                        split_sha256=file_digest(split_path), split=split, eval_session_overlap=[],
-                        configuration_source=checkpoint['configuration_source'],
-                        configuration_sha256=file_digest(checkpoint['configuration_source'])))
+                heldout = {(r['dataset_id'], str(r['session_id']))
+                           for rows in metadata.values() for r in rows if r['split'] == 'eval'}
+                training_evidence = encoder_training_splits(store, entries, heldout)
                 write_json(stage / 'encoder_training_splits.json', training_evidence)
                 write_json(stage / 'plans.json', plans)
                 write_json(stage / 'metadata.json', metadata)
@@ -272,7 +266,7 @@ def main():
                 print('COHORTS', json.dumps([{k:r[k] for k in ['task','train_neurons','train_animals','eval_neurons','eval_animals','train_classes','eval_classes','unsupported_eval_neurons']} for r in controls]), flush=True)
                 records = []
                 with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn')) as pool:
-                    futures = {pool.submit(evaluate, (str(store.root), e, plans, references, str(stage), args.probe)):e for e in entries}
+                    futures = {pool.submit(evaluate, (str(store.root), store.inputs, e, plans, references, str(stage), args.probe)):e for e in entries}
                     for future in as_completed(futures):
                         records.extend(future.result())
                         write_json(args.work / 'progress.json', dict(completed_checkpoints=len(records)//3, total_checkpoints=len(entries), metrics=records))

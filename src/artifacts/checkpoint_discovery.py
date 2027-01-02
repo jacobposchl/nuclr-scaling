@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from .lifecycle import resolve_path
+from .lifecycle import _locations_at, epoch_payload, resolve_path
 
 
 def checkpoint_records(directory, root="artifacts", epochs_only=False):
@@ -37,21 +37,18 @@ def checkpoint_records(directory, root="artifacts", epochs_only=False):
 
     for path in sorted(current.glob("*.pt")):
         add(original / path.name)
-    locations = root / "catalog" / "locations.json"
-    if locations.is_file():
-        for old in json.loads(locations.read_text())["locations"]:
-            candidate = Path(old).expanduser()
-            if not candidate.is_absolute():
-                candidate = root.parent / candidate
-            if (candidate.suffix == ".pt" and
-                    (candidate.parent == original or resolve_path(candidate.parent, root) == current)):
-                add(candidate)
+    # Legacy stores may predate the per-run receipts. Never rebuild the old map.
+    for candidate in _locations_at(root):
+        if (candidate.suffix == ".pt" and
+                (candidate.parent == original or resolve_path(candidate.parent, root) == current)):
+            add(candidate)
     pointer = current / "checkpoint_artifacts.json"
     if pointer.is_file():
         for record in json.loads(pointer.read_text())["checkpoints"].values():
             role, epoch = record["role"], int(record["epoch"])
             name = f"epoch_{epoch}.pt" if role == "epoch" else f"{role}.pt"
-            add(original / name, path=record["path"], epoch=epoch, role=role,
+            path = epoch_payload(root, pointer, epoch) if role == "epoch" else record["path"]
+            add(original / name, path=path, epoch=epoch, role=role,
                 artifact_id=record.get("artifact_id"))
     return sorted(records.values(), key=lambda record: (
         record["epoch"] or 0, record["role"] != "epoch", record["logical_path"], record["path"]))

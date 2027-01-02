@@ -94,11 +94,11 @@ class TrackingPolicyTests(unittest.TestCase):
         self.assertTrue(all(row["tracking_status"] == "disabled" for row in logs))
         self.assertNotIn("secret", json.dumps(logs))
         self.assertFalse((store.root / "catalog" / "wandb").exists())
-        self.assertTrue((store.root / "catalog" / "checkpoints.json").is_file())
+        self.assertFalse((store.root / "catalog").exists())
         from scripts.publish_artifact_catalog import rebuild_inventory, validate_catalog
 
-        catalog = validate_catalog(store, rebuild_inventory(store).read_bytes(), expected_count=3)
-        self.assertEqual(catalog["summary"]["by_receipt_status"], {"local_only": 3})
+        catalog = validate_catalog(store, rebuild_inventory(store), expected_count=3)
+        self.assertEqual(catalog["summary"]["by_receipt_status"], {"no_local_receipt": 3})
         self.assertEqual(self.sdk.mock_calls, [])
 
 

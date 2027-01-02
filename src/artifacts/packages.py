@@ -17,7 +17,9 @@ import socket
 import tempfile
 from datetime import datetime, timezone
 
-from .lifecycle import atomic_json, catalog_lock, record_locations, working_path
+from .catalog import checkpoint_origin
+from .lifecycle import atomic_json, catalog_lock, protected_source, working_path
+from .inputs import add_input_args, store_from_args
 from .store import ArtifactStore, digest, file_digest
 
 
@@ -53,6 +55,8 @@ def _portable(plan):
 def _check_identity(record):
     if record.get('schema_version') != 1 or record.get('package_id') != digest(_portable(record)):
         raise ValueError('Package/plan identity does not match its contents')
+    if len({r['id'] for r in record['artifacts']}) != len(record['artifacts']):
+        raise ValueError('Duplicate artifact version in package')
     for row in record['artifacts']:
         ArtifactStore('.').path(row['kind'], row['id'])
         if row['path'] != f"artifacts/{row['kind']}/{row['id']}":
@@ -76,6 +80,8 @@ def plan_package(store, runs, epochs='all', products=('checkpoints',),
         training = manifest['recipe'].get('training', {})
         run = training.get('run_id')
         epoch = training.get('completed_epochs', training.get('epoch'))
+        if not run and epoch is not None and 'reference.json' in manifest['files']:
+            _, run = checkpoint_origin(store, manifest)
         if run in runs and epoch is not None and (wanted is None or epoch in wanted):
             checkpoints.append((run, int(epoch), manifest))
     for run in runs:
@@ -107,6 +113,8 @@ def plan_package(store, runs, epochs='all', products=('checkpoints',),
                 continue
             if collection_ids and m['id'] not in collection_ids:
                 continue
+            if {"kind": "checkpoints", "id": parent} not in m["parents"]:
+                raise ValueError("Collection checkpoint disagrees with lineage")
             candidates.setdefault(parent, []).append(m)
         for parent, (run, epoch, _) in by_checkpoint.items():
             matches = candidates.get(parent, [])
@@ -202,7 +210,10 @@ def _inventory(record):
     return buffer.getvalue()
 
 
-def _readme(record):
+def _readme(record, *, legacy=False):
+    # Existing v1 packages authenticated this exact text too.
+    imported = ('Import copies artifacts, verifies existing duplicates, and rebuilds the local checkpoint catalog.\n'
+                if legacy else 'Import copies artifacts and verifies existing duplicates against immutable manifests.\n')
     return (f"Portable artifact package {record['package_id']}\n\n"
             f"{len(record['artifacts'])} artifacts; {record['payload_bytes'] / 1e9:.3f} GB plus package metadata.\n"
             'Select this entire folder in Globus. inventory.tsv lists the exact selection.\n'
@@ -212,7 +223,7 @@ def _readme(record):
             'On the destination, from a checkout containing the packaging tool:\n'
             '  python -m src.artifacts.packages verify /path/to/received-package\n'
             '  python -m src.artifacts.packages --store /path/to/artifacts import /path/to/received-package\n'
-            'Import copies artifacts, verifies existing duplicates, and rebuilds the local checkpoint catalog.\n'
+            f'{imported}'
             'Ready means the local package passed checks; it does not confirm delivery or W&B synchronization.\n')
 
 
@@ -228,7 +239,8 @@ def verify_package(folder):
     for relative, info in record['files'].items():
         _check_file(_inside(folder, relative), info)
     for name, expected in [('inventory.tsv', _inventory(record)), ('README.txt', _readme(record))]:
-        if _inside(folder, name).read_text() != expected:
+        observed = _inside(folder, name).read_text()
+        if observed != expected and not (name == 'README.txt' and observed == _readme(record, legacy=True)):
             raise ValueError(f'Changed package metadata: {name}')
     expected_locations = {'schema_version': 1, 'locations': record['locations']}
     if _read(_inside(folder, 'artifacts/catalog/locations.json')) != expected_locations:
@@ -240,8 +252,13 @@ def verify_package(folder):
         if path.is_symlink() or (path.is_file() and relative not in expected_files):
             raise ValueError(f'Unexpected package file: {relative}')
     store = ArtifactStore(folder / 'artifacts')
+    declared_locations = {}
     for row in record['artifacts']:
         m = store.read(row['kind'], row['id'], verify=False)
+        if row['kind'] == 'collections' and m['recipe'].get('checkpoint_id'):
+            parent = {"kind": "checkpoints", "id": m["recipe"]["checkpoint_id"]}
+            if parent not in m["parents"]:
+                raise ValueError("Collection checkpoint disagrees with lineage")
         if m.get('parents', []) != row['parents']:
             raise ValueError('Package lineage differs from manifest')
         for relative, checksum in m['files'].items():
@@ -251,8 +268,15 @@ def verify_package(folder):
         if row['kind'] == 'checkpoints':
             path = store.checkpoint_path(row['id'], verify=False)
             relative = path.relative_to(folder).as_posix()
+            reference = _read(_inside(folder, row['path'] + '/reference.json'))
+            if not reference.get('relative'):
+                if declared_locations.setdefault(reference['path'], relative) != relative:
+                    raise ValueError("Conflicting legacy payload references")
             if record['files'].get(relative, {}).get('sha256') != m['recipe']['checkpoint_sha256']:
                 raise ValueError('Checkpoint payload missing from package')
+    payloads = {rel for rel in record["files"] if rel.startswith("artifacts/checkpoints/payloads/")}
+    if declared_locations != record['locations'] or payloads != set(declared_locations.values()):
+        raise ValueError("Package location mapping disagrees with checkpoint manifests")
     for dep in record['dependencies']:
         if dep['manifest_path']:
             m = _read(_inside(folder, dep['manifest_path']))
@@ -275,12 +299,9 @@ def build_package(store, plan, name, output_parent=None, copy=False):
             result = verify_package(destination)
             if result['package_id'] != plan['package_id']:
                 raise ValueError('Existing package identity differs')
-            # Repair a receipt interrupted after the final directory rename.
             receipt = _read(destination / 'READY.json')
-            catalog = store.root / 'catalog/packages' / plan['package_id']
-            atomic_json(catalog / 'package.json', _read(destination / 'package.json'))
-            atomic_json(catalog / 'build.json', receipt)
-            (catalog / 'inventory.tsv').write_text(_inventory(plan))
+            if receipt.get('state') != 'ready' or receipt.get('package_id') != plan['package_id']:
+                raise ValueError('Invalid ready receipt')
             return dict(receipt, path=str(destination), reused=True)
         stage = Path(tempfile.mkdtemp(prefix='.' + name + '-building-', dir=parent))
         counts = {'hardlinked': 0, 'copied': 0}
@@ -318,22 +339,63 @@ def build_package(store, plan, name, output_parent=None, copy=False):
         except BaseException:
             shutil.rmtree(stage)
             raise
-        catalog = store.root / 'catalog/packages' / plan['package_id']
-        atomic_json(catalog / 'package.json', record)
-        atomic_json(catalog / 'build.json', receipt)
-        (catalog / 'inventory.tsv').write_text(_inventory(record))
         return receipt
 
 
-def import_package(store, folder):
+def import_package(store, folder, *, receipt_output=None):
     folder = Path(folder).resolve()
+    if store.inputs or protected_source(store.root):
+        raise ValueError("Package import needs an independent writable destination")
+    package_digest = file_digest(folder / 'package.json')
     result = verify_package(folder)
     record = _read(folder / 'package.json')
+    if file_digest(folder / 'package.json') != package_digest:
+        raise ValueError('Transport record changed during verification')
+    output = receipt_output or os.environ.get("EDEN_OUTPUT_DIR")
+    if output:
+        output = working_path(Path(output).absolute(), store.root) / ("package-import-" + record["package_id"])
+        if output.is_relative_to(folder) or output.exists() or output.is_symlink():
+            raise ValueError("Choose a fresh receipt location outside the received package")
     if store.root == folder / 'artifacts' or store.root.is_relative_to(folder):
         raise ValueError('Import destination must be outside the received package')
     imported, existing = [], []
     # Import always copies: later edits to an inbox must not change owned products.
     with catalog_lock(store.root, 'package-import'):
+        # Refuse mismatched duplicate IDs and old references before installing bytes.
+        for row in record['artifacts']:
+            destination = _inside(store.root, row['path'].removeprefix('artifacts/'))
+            member = row["path"] + "/manifest.json"
+            _check_file(_inside(folder, member), record["files"][member])
+            if destination.exists():
+                current = store.read(row['kind'], row['id'])
+                incoming = _read(_inside(folder, row['path'] + '/manifest.json'))
+                if (current['files'] != incoming['files']
+                        or current.get('parents', []) != incoming.get('parents', [])):
+                    raise ValueError(f'Conflicting existing artifact: {destination}')
+        for old, relative in record['locations'].items():
+            current = store.resolve_path(old)
+            if current.exists() and file_digest(current) != record['files'][relative]['sha256']:
+                raise ValueError(f'Conflicting destination location mapping: {old}')
+            destination = _inside(store.root, relative.removeprefix('artifacts/'))
+            if destination.exists():
+                _check_file(destination, record['files'][relative])
+        # Install content-addressed weights before making legacy manifests visible.
+        for relative in sorted(set(record['locations'].values())):
+            info = record['files'][relative]
+            with catalog_lock(store.root, 'checkpoint-payload-' + info['sha256']):
+                destination = _inside(store.root, relative.removeprefix('artifacts/'))
+                if destination.exists():
+                    _check_file(destination, info)
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                fd, temporary = tempfile.mkstemp(prefix='.import-', dir=destination.parent)
+                os.close(fd)
+                try:
+                    shutil.copy2(_inside(folder, relative), temporary)
+                    _check_file(Path(temporary), info)
+                    os.replace(temporary, destination)
+                finally:
+                    Path(temporary).unlink(missing_ok=True)
         for row in record['artifacts']:
             destination = store.path(row['kind'], row['id'])
             source = _inside(folder, row['path'])
@@ -350,6 +412,7 @@ def import_package(store, folder):
                 stage = Path(tempfile.mkdtemp(prefix=row['id'][:12] + '-', dir=working))
                 try:
                     shutil.copytree(source, stage, dirs_exist_ok=True)
+                    _check_file(stage / 'manifest.json', record['files'][row['path'] + '/manifest.json'])
                     for relative, checksum in _read(stage / 'manifest.json')['files'].items():
                         if file_digest(_inside(stage, relative)) != checksum:
                             raise ValueError('Imported artifact changed during copy')
@@ -359,46 +422,31 @@ def import_package(store, folder):
                     if stage.exists():
                         shutil.rmtree(stage)
                 imported.append(row['id'])
-        for relative, info in record['files'].items():
-            if relative.startswith('artifacts/checkpoints/payloads/'):
-                destination = _inside(store.root, relative.removeprefix('artifacts/'))
-                if destination.exists():
-                    _check_file(destination, info)
-                else:
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    fd, temporary = tempfile.mkstemp(prefix='.import-', dir=destination.parent)
-                    os.close(fd)
-                    try:
-                        shutil.copy2(_inside(folder, relative), temporary)
-                        _check_file(Path(temporary), info)
-                        os.replace(temporary, destination)
-                    finally:
-                        if Path(temporary).exists():
-                            Path(temporary).unlink()
-        if record['locations']:
-            mappings = {old: str(_inside(store.root, rel.removeprefix('artifacts/')))
-                        for old, rel in record['locations'].items()}
-            # Never silently redirect an existing historical location to different bytes.
-            for old, new in mappings.items():
-                current = store.resolve_path(old)
-                if current.exists() and current != Path(new) and file_digest(current) != file_digest(new):
-                    raise ValueError(f'Conflicting destination location mapping: {old}')
-            record_locations(mappings, store.root)
-        provenance = store.root / 'catalog/packages' / record['package_id']
-        if (folder / 'provenance').exists():
-            shutil.copytree(folder / 'provenance', provenance / 'provenance', dirs_exist_ok=True)
-        atomic_json(provenance / 'package.json', record)
-        # No publisher call: importing bytes does not create a new scientific run.
-        store.rebuild_checkpoint_catalog()
         result.update(state='imported', imported=imported, already_present=existing,
-                      destination=str(store.root), wandb_status='not_applicable_transport_only')
-        atomic_json(provenance / 'import.json', result)
+                      destination=str(store.root), wandb_status='not_applicable_transport_only',
+                      package=str(folder), package_sha256=package_digest,
+                      dependencies=record["dependencies"])
+        if output:
+            # Retain parent manifests in the job output. No mutable store-level copy
+            # of the transport map or inventory is necessary for subsequent reads.
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+                for dep in record["dependencies"]:
+                    relative = dep.get("manifest_path")
+                    if relative:
+                        target = _inside(tmp, relative)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(_inside(folder, relative), target)
+                        _check_file(target, record["files"][relative])
+                atomic_json(Path(tmp) / "import.json", result)
+                os.rename(tmp, output)
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', default='artifacts')
+    add_input_args(parser)
     sub = parser.add_subparsers(dest='command', required=True)
     plan = sub.add_parser('plan')
     plan.add_argument('--run', action='append', required=True)
@@ -416,8 +464,10 @@ def main():
     for name in ['verify', 'import']:
         command = sub.add_parser(name)
         command.add_argument('package')
+        if name == 'import':
+            command.add_argument('--receipt-output', type=Path)
     args = parser.parse_args()
-    store = ArtifactStore(args.store)
+    store = store_from_args(args)
     if args.command == 'plan':
         record = plan_package(store, args.run, args.epochs, args.products, args.dataset,
                               args.output_mode, args.collection_id)
@@ -433,7 +483,7 @@ def main():
     elif args.command == 'verify':
         result = verify_package(args.package)
     else:
-        result = import_package(store, args.package)
+        result = import_package(store, args.package, receipt_output=args.receipt_output)
     print(json.dumps(result, indent=2))
 
 

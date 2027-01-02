@@ -15,7 +15,7 @@ from src.artifacts.lifecycle import atomic_json
 from src.artifacts.store import ArtifactStore, file_digest
 from src.artifacts.tracking import destination
 
-BASE = ROOT / 'artifacts/catalog/migration'
+BASE = ROOT / 'artifacts/.working/wandb-migration/reports'
 PLAN_PATH = BASE / 'historical-publication-plan.json'
 MAX_ANALYSIS_BYTES = 50 * 1024 * 1024
 SMALL_FILE_BYTES = 5 * 1024 * 1024
@@ -47,7 +47,11 @@ def topological_order(rows, *, key_order=None):
     return ordered
 
 
-def build_plan(store, coverage_path=BASE / 'local-remote-coverage.json'):
+def build_plan(store, coverage_path=None):
+    if coverage_path is None:
+        coverage_path = BASE / "local-remote-coverage.json"
+        if not coverage_path.exists():
+            coverage_path = store.root / "catalog/migration/local-remote-coverage.json"
     coverage = json.loads(Path(coverage_path).read_text())
     remote_keys = {(row['kind'], row['artifact_id']) for row in coverage['baseline_remote_represented']}
     rows = []

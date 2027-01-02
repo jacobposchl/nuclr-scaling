@@ -186,7 +186,7 @@ class ZeroshotBehaviorTrainer(Trainer):
                 (self.result_dir / "ccf.json").write_text(json.dumps(self.ccf_provenance, indent=2) + "\n")
             (self.result_dir / "checkpoints.json").write_text(json.dumps({
                 "directory": str(self.ckpt_dir) if self.ckpt_dir is not None else None,
-                "catalog": str(Path(self.cfg.get("artifact_root", "artifacts")) / "catalog/checkpoints.json"),
+                "pointers": str(self.ckpt_dir / "checkpoint_artifacts.json") if self.ckpt_dir else None,
                 "selection": "best.pt is selected by mean validation metric; use ema_decoder_state_dict when EMA is enabled",
             }, indent=2) + "\n")
 

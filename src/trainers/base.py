@@ -256,21 +256,31 @@ class Trainer(ABC):
             provenance["parents"] = parents
         files = [self.ckpt_dir / name for name in ("commit_id.txt", "diff.patch")]
         provenance["code"] = {path.name: file_digest(path) for path in files if path.is_file()}
+
+        def record_publication(artifact_id, payload):
+            records_path = self.ckpt_dir / "checkpoint_artifacts.json"
+            import json
+            records = (json.loads(records_path.read_text()) if records_path.exists()
+                       else {"schema_version": 1, "run_id": self.logger.run_id, "checkpoints": {}})
+            if (records.get("schema_version") != 1 or records.get("run_id") != self.logger.run_id
+                    or not isinstance(records.get("checkpoints"), dict)):
+                raise ValueError("Checkpoint receipt belongs to a different training run")
+            record = {
+                "artifact_id": artifact_id, "path": str(payload), "epoch": self.epoch + 1,
+                "train_step": self.train_step, "role": role,
+            }
+            records["checkpoints"][f"{role}:{self.epoch + 1}"] = record
+            atomic_json(records_path, records)
+            self.last_published_checkpoint = record
+
+        # If the receipt fails, preserve the working name so a retry is safe.
         artifact_id = store.publish_checkpoint(
             path, provenance, label=f"{model} {self.logger.run_id} epoch {self.epoch + 1} ({role})",
-            remove_source=remove_source, provenance_files=files)
+            remove_source=remove_source, provenance_files=files,
+            before_retire=record_publication)
         payload = store.checkpoint_path(artifact_id, verify=False)
-        records_path = self.ckpt_dir / "checkpoint_artifacts.json"
-        import json
-        records = (json.loads(records_path.read_text()) if records_path.exists()
-                   else {"schema_version": 1, "run_id": self.logger.run_id, "checkpoints": {}})
-        record = {
-            "artifact_id": artifact_id, "path": str(payload), "epoch": self.epoch + 1,
-            "train_step": self.train_step, "role": role,
-        }
-        records["checkpoints"][f"{role}:{self.epoch + 1}"] = record
-        self.last_published_checkpoint = record
-        atomic_json(records_path, records)
+        if not remove_source:
+            record_publication(artifact_id, payload)
         self.logger.info(f"Published checkpoint {artifact_id}: {payload}")
         return payload
 

@@ -27,7 +27,7 @@ def main():
     for manifest in rows:
         kind, identity = manifest["kind"], manifest["id"]
         receipt = read_receipt(store, kind, identity)
-        states[receipt["state"] if receipt else "local_only"] += 1
+        states[receipt["state"] if receipt else "no_local_receipt"] += 1
     print(json.dumps({"selected": len(rows), "states": states}, indent=2))
 
 

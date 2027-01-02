@@ -5,7 +5,7 @@ import json
 import math
 import os
 
-from upload_wandb_migration import BASE, read, write
+from upload_wandb_migration import REPORTS, migration_directory, read, write
 
 
 def main():
@@ -13,7 +13,8 @@ def main():
     for key, name in (("WANDB_CACHE_DIR", "cache"), ("WANDB_CONFIG_DIR", "config"), ("WANDB_DATA_DIR", "data")):
         os.environ.setdefault(key, "/tmp/nuclr-wandb-" + name)
     import wandb
-    data, ledger = read(BASE / "inventory.json"), read(BASE / "upload_ledger.json")
+    base = migration_directory(with_ledger=True)
+    data, ledger = read(base / "inventory.json"), read(base / "upload_ledger.json")
     api = wandb.Api(timeout=40)
     entity = ledger["entity"]
     projects = {data["target"]["project"], data["target"].get("pretraining_project",
@@ -36,7 +37,7 @@ def main():
             continue
         summary = r.summary_metrics  # HTTPSummary.get is not reliable in SDK 0.31.2.
         expected = byid[identity]
-        snapshot = BASE / "upload_metadata" / ("metadata-" + saved["id"] + ".json")
+        snapshot = base / "upload_metadata" / ("metadata-" + saved["id"] + ".json")
         if snapshot.exists():
             expected = read(snapshot)["run"]
         if r.config.get("migration_identity") != identity:
@@ -94,7 +95,7 @@ def main():
     selected = {a["id"] for a in sorted(candidates, key=lambda a: len(a["parents"]), reverse=True)[:3]}
     selected.update(a["id"] for a in candidates if a["id"] in data["pilot"]["artifact_ids"])
     selected.update(ledger.get("producer_run_overrides", {}))
-    repair_path = BASE / "collision_repair.json"
+    repair_path = base / "collision_repair.json"
     if repair_path.exists():
         selected.update(name.split("collections-", 1)[1].split(":", 1)[0]
             for name in read(repair_path).get("logged_artifacts", []) if name.startswith("collections-"))
@@ -121,7 +122,7 @@ def main():
         "remote_lineage_checks": edge_checks, "runs": checked_runs,
         "deferred": ledger["deferred"], "errors": errors,
         "limits": "Checks remote metadata, saved metrics/history lengths, all collection names and producer states; selected graph edges. Does not rehash tensor payloads or render the web UI."}
-    write(BASE / "verification.json", result)
+    write(REPORTS / "verification.json", result)
     print(json.dumps({k:v for k,v in result.items() if k not in {"runs", "remote_lineage_checks"}}, indent=2))
     if errors:
         raise SystemExit(1)

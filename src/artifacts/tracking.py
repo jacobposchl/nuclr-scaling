@@ -28,7 +28,7 @@ def _clean(value):
     if isinstance(value, dict):
         return {str(k): ("[REDACTED]" if re.search(
             r"api.?key|password|secret|access.?token|auth.?token", str(k), re.I)
-            else _clean(v)) for k, v in value.items()}
+            else _clean(v)) for k, v in value.items() if k != "eden_inputs"}
     if isinstance(value, (list, tuple)):
         return [_clean(v) for v in value]
     if isinstance(value, float) and not math.isfinite(value):
@@ -81,9 +81,22 @@ def tracked_execution(store, job_type, config, *, name=None, group=None):
     """Keep a command, resource snapshot and terminal status on the compute host."""
     identity = os.urandom(8).hex()
     state_path = store.root / ".working" / "executions" / identity / "execution.json"
-    execution = {"command": sys.argv, "host": socket.gethostname(), "python": sys.version,
+    # Handoff paths are valid only for this invocation. Preserve the immutable
+    # selection, never copy the full path map into execution records.
+    command = list(sys.argv)
+    if store.inputs:
+        for index, arg in enumerate(command):
+            option, equals, _ = arg.partition("=")
+            if option.startswith("--") and len(option) > 2 and "--eden-inputs".startswith(option):
+                if equals:
+                    command[index] = option + "=[selected IDs]"
+                elif index + 1 < len(command):
+                    command[index + 1] = "[selected IDs]"
+    execution = {"command": command, "host": socket.gethostname(), "python": sys.version,
         "resources": {key: os.environ[key] for key in ("EDEN_JOB_ID", "SLURM_JOB_ID", "SLURM_STEP_ID",
             "SLURM_CPUS_PER_TASK", "CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS") if key in os.environ}}
+    if store.inputs:
+        execution["selected_ids"] = sorted(store.inputs)
     state = {"id": identity, "job_type": job_type, "name": name, "group": group,
              "started_at": _now(), "computation_status": "running", "tracking_status": "disabled",
              "config": _clean(dict(config, execution=execution))}

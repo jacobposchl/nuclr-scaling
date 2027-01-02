@@ -60,7 +60,7 @@ registry so training snapshots remain self-contained and need no network access.
 
 The per-session counts and timing sources are in
 `results/sampling/allen_full_recording_window_counts.csv` (a historical path,
-resolved through `artifacts/catalog/locations.json`). Window counts sum
+resolve the archived source on its original host). Window counts sum
 `floor(interval_seconds / 20)` over allowed intervals, matching the current
 uncapped epoch sampler. A sample produces two views, not two optimizer updates.
 The full training preset now selects exactly 300 of those candidate windows per
@@ -250,7 +250,7 @@ The same window-index selection is applied to every session and must exist in
 each. Metadata retains original absolute times. This is a new derived collection,
 linked to its parent, so it cannot silently replace a previous average.
 
-Run analyses and browse the catalog:
+Run analyses and inspect local manifests
 
 ```bash
 python -m src.artifacts.cli analyze COLLECTION_ID --config configs/analyses/visualization.json

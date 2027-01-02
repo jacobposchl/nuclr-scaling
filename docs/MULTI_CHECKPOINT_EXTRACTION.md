@@ -1,5 +1,14 @@
 # Multi-checkpoint embedding extraction
 
+For selected Eden inputs see [host selection](WORKFLOW.md#finding-and-registering-versions).
+`scripts/extract_all_checkpoints.py`, `scripts/extract_checkpoints_multigpu.py`
+and `scripts/extract_allen_cross_cpu.py` accept `--host` and `--eden-inputs`.
+With a handoff, every requested entry needs an explicit `checkpoint_id`.
+Pass only exceptional versions in the JSON. Other IDs use the chosen local
+store. Omit redundant paths or require them to match the verified location.
+Workers and the final merge use the same selection. An unselected legacy
+configuration may still specify only the local path.
+
 New extractions run without W&B. Progress and execution records remain on
 the host. Use the collection ID and local manifest to trace the checkpoint.
 
@@ -88,8 +97,7 @@ the other datasets. Outputs are neuron means over all eligible complete windows,
 with firing rates, observation counts, metadata, and window boundaries.
 
 The launch and frozen runtime used the historical path
-`runs/pretrain-three-variants-extraction-20261202/`; resolve it through
-`artifacts/catalog/locations.json`. The work directory is
+`runs/pretrain-three-variants-extraction-20261202/`. Verify the archived execution on the original host. The work directory is
 `artifacts/.working/extraction/pretrain-three-variants-all-epochs-20261202/`;
 `status.json` tracks the coordinator and `workers/0` through `workers/3` hold
 individual progress and logs. Final `collections.json` maps all 18 checkpoints

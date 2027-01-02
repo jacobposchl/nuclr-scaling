@@ -1,11 +1,11 @@
-"""A rebuildable, metadata-only index of published checkpoints."""
+"""Read-only checkpoint provenance and one-off metadata reports."""
 
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 
-from .lifecycle import atomic_json, catalog_lock, location_snapshot
+from .lifecycle import location_snapshot
 
 
 def _migrated_wandb_runs(store):
@@ -49,18 +49,29 @@ def _current_wandb_producer(row, migrations):
             "catalog/migration/wandb-projects/ledger.json runs[" + source + "]")
 
 
-def _legacy_metadata(store, manifest, config_cache, resolve_location):
-    """Read bounded, small provenance files; never deserialize checkpoint tensors."""
+def checkpoint_origin(store, manifest):
+    """Return the original checkpoint path and run ID before location remapping."""
     training = manifest["recipe"].get("training", {})
     folder = store.path("checkpoints", manifest["id"])
     reference = json.loads((folder / "reference.json").read_text())
     original = training.get("original_path") or (None if reference.get("relative") else reference["path"])
+    run = training.get("run_id")
+    if original and not run:
+        match = re.search(r"(?:^|/)checkpoints/([a-z0-9]{8})/(?:epoch_\d+|best|last)\.pt$", original)
+        if match:
+            run = match.group(1)
+    return original, run
+
+
+def _legacy_metadata(store, manifest, config_cache, resolve_location):
+    """Read bounded, small provenance files; never deserialize checkpoint tensors."""
+    training = manifest["recipe"].get("training", {})
+    original, run = checkpoint_origin(store, manifest)
     result = {"metadata_sources": {}}
     if original:
         result["original_path"] = original
-        match = re.search(r"(?:^|/)checkpoints/([a-z0-9]{8})/(?:epoch_\d+|best|last)\.pt$", original)
-        if match and not training.get("run_id"):
-            result["run_id"] = match.group(1)
+        if run and not training.get("run_id"):
+            result["run_id"] = run
             result["metadata_sources"]["run_id"] = "inferred from checkpoint directory: " + original
     config = training.get("config")
     config_source = "manifest.recipe.training.config" if isinstance(config, dict) else None
@@ -127,67 +138,73 @@ def _legacy_metadata(store, manifest, config_cache, resolve_location):
     return result
 
 
-def rebuild_checkpoint_catalog(store):
-    """Rebuild from immutable manifests and current explicit location mappings.
-
-    This does not load tensors or claim payload verification from file metadata.
-    A checkpoint is published before this index is updated, so rebuilding after
-    interruption recovers every completed publication.
-    """
-    with catalog_lock(store.root, "checkpoints"):
-        checkpoints = []
-        config_cache = {}
-        resolve_location = location_snapshot(store.root)
-        migrated_runs = _migrated_wandb_runs(store)
-        for manifest in store.list("checkpoints"):
-            training = manifest["recipe"].get("training", {})
-            payload = store.checkpoint_path(manifest["id"], verify=False, resolve_location=resolve_location)
-            available = payload.is_file()
-            row = {
-                "artifact_id": manifest["id"], "label": manifest["label"],
-                "checkpoint_sha256": manifest["recipe"]["checkpoint_sha256"],
-                "run_id": training.get("run_id"),
-                "model": training.get("model", training.get("family", training.get("model_family"))),
-                "family": training.get("family", training.get("model_family")),
-                "run_directory": training.get("run_directory"),
-                "original_path": training.get("original_path"),
-                "epoch": training.get("completed_epochs", training.get("epoch")),
-                "train_step": training.get("train_step"),
-                "checkpoint_role": training.get("checkpoint_role", "retained"),
-                "dataset": training.get("dataset", training.get("datasets")),
-                "wandb": training.get("wandb"),
-                "path": str(payload),
-                "size_bytes": payload.stat().st_size if available else None,
-                "available": available,
-                "storage": ("owned" if payload.is_relative_to(store.root / "checkpoints") else "reference"),
-                "manifest": str(store.path("checkpoints", manifest["id"]) / "manifest.json"),
-                "training": training,
-            }
-            metadata = _legacy_metadata(store, manifest, config_cache, resolve_location)
-            for key, value in metadata.items():
-                if row.get(key) is None or key not in row:
-                    row[key] = value
-            _current_wandb_producer(row, migrated_runs)
-            checkpoints.append(row)
-        result = {
-            "schema_version": 1,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "source": "checkpoint manifests and catalog/locations.json",
-            "payload_verification": "Metadata only; checkpoint use verifies SHA256.",
-            "checkpoints": checkpoints,
+def checkpoint_inventory(store):
+    """Build an in-memory report from current manifests without modifying the store."""
+    checkpoints = []
+    config_cache = {}
+    resolve_location = location_snapshot(store.root)
+    migrated_runs = _migrated_wandb_runs(store)
+    for manifest in store.list("checkpoints"):
+        training = manifest["recipe"].get("training", {})
+        payload = store.checkpoint_path(manifest["id"], verify=False, resolve_location=resolve_location)
+        available = payload.is_file()
+        row = {
+            "artifact_id": manifest["id"], "label": manifest["label"],
+            "checkpoint_sha256": manifest["recipe"]["checkpoint_sha256"],
+            "run_id": training.get("run_id"),
+            "model": training.get("model", training.get("family", training.get("model_family"))),
+            "family": training.get("family", training.get("model_family")),
+            "run_directory": training.get("run_directory"),
+            "original_path": training.get("original_path"),
+            "epoch": training.get("completed_epochs", training.get("epoch")),
+            "train_step": training.get("train_step"),
+            "checkpoint_role": training.get("checkpoint_role", "retained"),
+            "dataset": training.get("dataset", training.get("datasets")),
+            "wandb": training.get("wandb"),
+            "path": str(payload),
+            "size_bytes": payload.stat().st_size if available else None,
+            "available": available,
+            "storage": ("owned" if payload.is_relative_to(store.root / "checkpoints") else "reference"),
+            "manifest": str(store.path("checkpoints", manifest["id"]) / "manifest.json"),
+            "training": training,
         }
-        destination = store.root / "catalog" / "checkpoints.json"
-        atomic_json(destination, result)
-    return destination
+        metadata = _legacy_metadata(store, manifest, config_cache, resolve_location)
+        for key, value in metadata.items():
+            if row.get(key) is None or key not in row:
+                row[key] = value
+        _current_wandb_producer(row, migrated_runs)
+        checkpoints.append(row)
+    result = {
+        "schema_version": 1,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "source": "checkpoint manifests and local references",
+        "payload_verification": "Metadata only; checkpoint use verifies SHA256.",
+        "checkpoints": checkpoints,
+    }
+    return result
+
+
+def export_report(store, contents, output):
+    """Write only at an explicit new destination outside the artifact store."""
+    path = Path(output).expanduser().absolute()
+    if path.resolve().is_relative_to(store.root):
+        raise ValueError("Choose a report path outside the artifact store")
+    with path.open("xb") as stream:
+        stream.write(contents)
+    return path
 
 
 def main():
     import argparse
-    from .store import ArtifactStore
+    from .inputs import add_input_args, store_from_args
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", default="artifacts")
+    parser.add_argument("--output", type=Path)
+    add_input_args(parser)
     args = parser.parse_args()
-    print(rebuild_checkpoint_catalog(ArtifactStore(args.store)))
+    store = store_from_args(args)
+    report = json.dumps(checkpoint_inventory(store), indent=2, allow_nan=False)
+    print(export_report(store, report.encode(), args.output) if args.output else report)
 
 
 if __name__ == "__main__":

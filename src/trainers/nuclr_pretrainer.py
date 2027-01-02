@@ -203,7 +203,6 @@ class NuCLRPreTrainer(Trainer):
 
     def _publish_embedding_export(self, save_path):
         """Retain the optional collector export with its distinct storage schema."""
-        from src.artifacts.lifecycle import record_locations
         from src.artifacts.store import ArtifactStore, file_digest, write_json
         from src.utils.checkpoint import save_ckpt
 
@@ -231,7 +230,7 @@ class NuCLRPreTrainer(Trainer):
             "config": OmegaConf.to_container(self.cfg, resolve=True), "payload_sha256": checksum,
         }
         with store.build("collections", recipe, label=f"NuCLR {self.logger.run_id} final embedding export",
-                         parents=parents) as (stage, artifact_id):
+                         parents=parents, published_from=save_path.resolve()) as (stage, artifact_id):
             if stage is not None:
                 shutil.copy2(save_path, stage / "embeddings.pt")
                 if file_digest(stage / "embeddings.pt") != checksum:
@@ -245,7 +244,7 @@ class NuCLRPreTrainer(Trainer):
         payload = store.path("collections", artifact_id) / "embeddings.pt"
         if file_digest(save_path) != checksum or file_digest(payload) != checksum:
             raise ValueError("Embedding export changed before working-file retirement")
-        record_locations({str(save_path.resolve()): str(payload)}, store.root)
+        store.check_retirement(save_path.resolve(), store.read("collections", artifact_id, verify=False))
         save_path.unlink()
         self.logger.info(f"Published final embedding export {artifact_id}: {payload}")
 

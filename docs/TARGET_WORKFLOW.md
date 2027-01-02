@@ -17,7 +17,6 @@ artifacts/
   checkpoints/  retained NuCLR and ZEN checkpoints and their provenance
   collections/  embedding collections and their provenance
   analyses/     results, fitted models, tables, figures, retained evidence
-  catalog/      generated indexes, location mappings, historical receipts
 ```
 
 There is no separate top-level runs, results, figures, outputs, or cache folder.
@@ -28,20 +27,20 @@ until durable outputs and local provenance have been verified.
 
 Retained epoch checkpoints are published during training, after a successful
 atomic checkpoint write. Rolling resume files remain mutable working state.
-Publication is recoverable after interruption. The checkpoint catalog is rebuilt
-from authoritative artifact records, not maintained as a manual transfer bundle.
+The trainer records retained epochs in the run's `checkpoint_artifacts.json`
+before retiring working copies. Recover a failed publication by verifying the
+owned artifact and the retained source before retrying.
 
-A checkpoint entry identifies its run, model, dataset, epoch/step, checksum,
-size, local file location, and W&B record when available. The December 10
-extension adds [portable packages](PACKAGES.md): generated selections under
-`.working/packages/`, with inventories and receipts under `catalog/packages/`.
+[Portable packages](PACKAGES.md) keep transport inventories and receipts inside
+the selected package under `.working/packages/`.
 They preserve artifact IDs and provide one folder for user-operated transfers.
 Globus configuration, transfer operation, and workstation changes remain separate.
 
 ## Scientific identity and migration
 
-Preserve existing artifact IDs and immutable manifests. Physical locations are
-resolved through a separate relocation map. Moving a file must not invent a new
+Preserve existing artifact IDs and immutable manifests. Eden's local SQLite
+registry records host locations and exact versions. Pass only the selected
+inputs needed by the job using the [workflow](WORKFLOW.md#finding-and-registering-versions). Moving a file must not invent a new
 scientific result or erase its original provenance. New outputs record exact
 inputs, dataset release, splits/QC, configuration, code/environment, and method.
 Model size and epoch alone do not identify an experiment.

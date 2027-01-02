@@ -10,10 +10,20 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = ROOT / "artifacts/catalog/migration/wandb"
+REPORTS = ROOT / "artifacts/.working/wandb-migration/wandb"
+LEGACY = ROOT / "artifacts/catalog/migration/wandb"
 SMALL_LIMIT = 5 * 1024 * 1024
 ACTIVE = {"running", "training", "queued", "pending", "starting"}
 SUPPORT = ("smoke", "validation", "preflight", "calibration", "diagnostic", "multigpu")
+
+
+def migration_directory(*, with_ledger=False):
+    """Use a single snapshot for the inventory, ledger and upload metadata."""
+    for directory in (REPORTS, LEGACY):
+        if ((directory / "inventory.json").is_file()
+                and (not with_ledger or (directory / "upload_ledger.json").is_file())):
+            return directory
+    raise FileNotFoundError("No complete W&B migration snapshot found")
 
 
 def read(path):
@@ -153,13 +163,13 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--pilot", action="store_true")
     args = parser.parse_args()
-    data = read(BASE / "inventory.json")
+    data = read(migration_directory() / "inventory.json")
     runs, artifacts = select_inventory(data, args.pilot)
     plan = {"entity": data["target"]["entity"], "projects": dict(Counter(r["target_project"] for r in runs)),
         "runs": len(runs), "registered_artifacts": len(artifacts),
         "active_offline_deferred": [r["id"] for r in runs if r["offline_recordings"] and r["recorded_state"] in ACTIVE],
         "max_uploaded_file_bytes": SMALL_LIMIT, "large_payloads": "cluster references only"}
-    write(BASE / ("pilot_upload_plan.json" if args.pilot else "upload_plan.json"), plan)
+    write(REPORTS / ("pilot_upload_plan.json" if args.pilot else "upload_plan.json"), plan)
     print(json.dumps(plan), flush=True)
 
 

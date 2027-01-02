@@ -1,6 +1,6 @@
 # Portable artifact packages
 
-Packages turn a catalog selection into one folder the user can select in
+Packages turn a manifest selection into one folder the user can select in
 Globus. They retain existing scientific artifact IDs and manifests. Packaging
 does not launch Globus, change workstation configuration, publish new W&B
 products, or establish that delivery succeeded.
@@ -17,16 +17,12 @@ artifacts/.working/packages/<name>-<package-id>/
   artifacts/collections/<artifact-id>/...
   artifacts/catalog/locations.json
   provenance/<kind>/<parent-id>/manifest.json
-
-artifacts/catalog/packages/<package-id>/
-  package.json
-  inventory.tsv
-  build.json
 ```
 
-The working folder is a generated transport snapshot. The catalog retains its
-selection and receipts. It is not a new artifact kind or a manually maintained
-second scientific store. An optional common parent can hold several packages
+The package is a fixed transport snapshot. Its internal `artifacts/catalog/locations.json`
+is checked against the transport record and original checkpoint references.
+Preserve that file and the complete package. NuCLR never creates or updates a
+catalog in the source or destination store. A common parent can hold several packages
 for one Globus selection. Hidden `.working` is part of the absolute path; paste
 that path into the file browser when hidden directories are not displayed.
 
@@ -81,6 +77,23 @@ An interrupted build cannot produce a ready final directory. Rebuilding the
 same selection verifies and reuses the package; changed selections have new IDs.
 The plan is frozen: create a new plan file after changing a selection.
 
+### Stage the inductive IBL and joint runs together
+
+[The pinned selection](../configs/packages/inductive-ibl-joint.json) lists the
+10 IBL-only collections from E5 to E50 and the 41 joint collections from E1 to
+E41. Each includes VB, VC and IBL unit means. The planner selects the linked
+weights and checks each epoch. For older checkpoints without a recorded run ID,
+it checks the original checkpoint directory recorded in the immutable reference.
+The manifests and session split labels stay unchanged.
+
+On authorized Betty compute, use the module `scripts.stage_transfer_packages`
+with `--store` set to the shared artifact root, `--selection` set to
+`configs/packages/inductive-ibl-joint.json`, `--output` set to the job output
+directory and `--output-parent` set to the dedicated transfer folder under
+`artifacts/.working/packages/`. The plans stay in the job output directory.
+Wait for the job's `transfer-ready.json` before selecting its recorded parent
+folder in Globus. Verify and import the two child packages individually.
+
 ## Transfer and use on the workstation
 
 Select the complete ready folder in Globus. Keep the package structure intact.
@@ -97,11 +110,19 @@ Verification checks payload hashes, manifests, package metadata, path containmen
 and lineage. Import copies products into the destination store without publishing
 new scientific identities or uploading to W&B. Matching existing artifacts are
 verified and skipped; conflicting or corrupt files are not overwritten. Import
-preserves parent provenance and rebuilds the checkpoint catalog. Collections
+preserves exact identities and returns the package path, checksum and dependencies. Collections
 remain discoverable through their manifests and existing artifact listing tools.
 It is safe to retry a partially completed import: each artifact is published by
 an atomic directory rename. The import receipt records newly copied and already
 present products. Import is a merge, not a rollback transaction for the whole set.
+
+For durable import evidence use `import /path/to/package --receipt-output /path/to/job`.
+The default is the current job's `EDEN_OUTPUT_DIR` when defined. The resulting
+`package-import-<id>/` contains `import.json` and any included dependency manifests.
+Choose a fresh job output for each retry. With neither option, the result is
+returned on stdout. Preserve the original package and capture the result.
+Legacy checkpoints keep their original references and own a copy in
+`checkpoints/payloads/<sha256>/checkpoint.pt`. No location map is installed.
 
 Raw data, Python environments, and historical source paths are not made portable
 by transferring embeddings or weights. Extraction still requires a destination

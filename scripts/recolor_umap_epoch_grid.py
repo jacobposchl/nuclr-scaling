@@ -192,11 +192,6 @@ def main():
                        brain_region_counts=dict(Counter(r['display_brain_region'] for r in rows)),
                        firing_rate_scale=scale))
     result = dict(analysis_id=aid, directory=str(store.path('analyses', aid)))
-    pointer = ('umap_colorways_all_neurons_analysis.json' if source['recipe']['per_dataset'] is None
-               else 'umap_colorways_analysis.json')
-    pointer_directory = store.root / 'catalog' / 'views' / args.source
-    pointer_directory.mkdir(parents=True, exist_ok=True)
-    write_json(pointer_directory / pointer, result)
     print(json.dumps(result), flush=True)
 
 

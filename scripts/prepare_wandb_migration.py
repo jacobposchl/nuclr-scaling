@@ -640,7 +640,7 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--target", type=Path, default=Path("configs/wandb_migration.json"))
-    parser.add_argument("--output", type=Path, default=Path("artifacts/catalog/migration/wandb"))
+    parser.add_argument("--output", type=Path, default=Path("artifacts/.working/wandb-migration/wandb"))
     args = parser.parse_args()
     root = args.root.resolve()
     target_path = args.target if args.target.is_absolute() else root / args.target

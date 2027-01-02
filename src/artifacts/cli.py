@@ -5,12 +5,14 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 
-from .store import ArtifactStore, write_json
+from .inputs import add_input_args, store_from_args
+from .store import write_json
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", default="artifacts")
+    add_input_args(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     inventory = commands.add_parser("inventory")
     inventory.add_argument("--registry", default="configs/data_registry.json")
@@ -41,7 +43,7 @@ def main():
     inspect.add_argument("kind", choices=("checkpoints", "collections", "analyses"))
     inspect.add_argument("id")
     args = parser.parse_args()
-    store = ArtifactStore(args.store)
+    store = store_from_args(args)
     from .tracking import tracked_execution
     activity = {"extract": "embedding_extraction", "derive-means": "embedding_extraction", "analyze": "analysis"}.get(args.command)
     context = tracked_execution(store, activity, vars(args), name=args.command) if activity else nullcontext()
@@ -87,7 +89,9 @@ def execute(args, store, parser):
         from .analyses import analyze
         result = {"analysis_id": analyze(store, args.collection_ids, json.loads(Path(args.config).read_text()), args.label)}
     elif args.command == "show":
-        result = store.read(args.kind, args.id)
+        if args.kind == "checkpoints":
+            store.checkpoint_path(args.id)
+        result = store.read(args.kind, args.id, verify=args.kind != "checkpoints")
     else:
         result = [{"kind": m["kind"], "id": m["id"], "label": m["label"], "parents": m["parents"]}
                   for m in store.list(args.kind)]

@@ -22,6 +22,25 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 2)
         read.assert_not_called()
 
+    def test_reports_require_inventory_and_ledger_from_same_directory(self):
+        from scripts import upload_wandb_migration as migration
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            new, old = Path(tmp) / "current", Path(tmp) / "historical"
+            for directory in (new, old):
+                directory.mkdir()
+            (new / "inventory.json").touch()
+            (old / "upload_ledger.json").touch()
+            with patch.multiple(migration, REPORTS=new, LEGACY=old):
+                self.assertEqual(migration.migration_directory(), new)
+                with self.assertRaises(FileNotFoundError):
+                    migration.migration_directory(with_ledger=True)
+                (old / "inventory.json").touch()
+                self.assertEqual(migration.migration_directory(with_ledger=True), old)
+                (new / "upload_ledger.json").touch()
+                self.assertEqual(migration.migration_directory(with_ledger=True), new)
+
     def test_retry_does_not_shift_history_when_source_keeps_training(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -20,6 +20,9 @@ from src.artifacts.lifecycle import resolve_path
 
 BASE = ROOT / "artifacts/catalog/migration/wandb-projects"
 WORKING = ROOT / "artifacts/.working/wandb-migration"
+REPORTS = WORKING / "reports"
+if not BASE.exists():
+    BASE = REPORTS
 TRAINING = {"pretraining", "nuclr_pretrain", "zen_decode", "decoding", "zen_decoder_training", "zen_decoder_evaluation"}
 ACTIVE = {"running", "pending", "preempting", "queued"}
 
@@ -113,10 +116,10 @@ def audit(api, entity, projects):
             # Full report specification is archival evidence; do not falsely claim
             # that saving it recreates panels/URLs in another project's report UI.
             result["reports"].append({"source_project": project, "source_url": report.url, "attributes": _clean(report._attrs)})
-        _write(BASE / "inventory.json", result)
+        _write(REPORTS / "inventory.json", result)
     result["counts"] = {"runs": len(result["runs"]), "artifacts": len(result["artifacts"]),
         "reports": len(result["reports"]), "run_destinations": dict(Counter(r["target_project"] for r in result["runs"]))}
-    _write(BASE / "inventory.json", result)
+    _write(REPORTS / "inventory.json", result)
     return result
 
 
@@ -230,8 +233,8 @@ class Migration:
             "retirement_complete": retired,
             "remaining": ("External file references remain external; source project retirement is complete." if retired else
                 "Project retirement requires a fresh source audit for new runs, artifacts, reports, and unmigrated consumers. External file references remain external.")}
-        _write(BASE / "verification.json", report)
-        _write(BASE / "verification-run-evidence.json", evidence)
+        _write(REPORTS / "verification.json", report)
+        _write(REPORTS / "verification-run-evidence.json", evidence)
         print(json.dumps(report, indent=2))
         return not errors
 
@@ -335,7 +338,7 @@ class Migration:
         preflight = {"verified_at": now(), "project": project, "source_runs_preserved": checked_runs,
             "source_artifact_versions_preserved": checked_artifacts,
             "report_ids_preserved": sorted(report_ids), "retirement_ready": True}
-        _write(BASE / ("retirement-" + project + ".json"), preflight)
+        _write(REPORTS / ("retirement-" + project + ".json"), preflight)
         print("RETIREMENT PREFLIGHT PASSED", project, flush=True)
 
 

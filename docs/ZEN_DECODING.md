@@ -1,8 +1,8 @@
 # ZEN behavioral decoding
 
-Dated results below retain their original path labels. Resolve those historical
-paths through `artifacts/catalog/locations.json`; current launch examples write
-under `artifacts/.working/`.
+Dated results retain their original path labels. Locate inputs by
+[verified ID and host](WORKFLOW.md#finding-and-registering-versions). Current
+launch examples write under `artifacts/.working/`.
 
 ## Current reference replication (December 11)
 
@@ -602,7 +602,7 @@ Within its working directory, each execution saves:
 - `checkpoints/<run_id>/last.pt` and mutable `best.pt`: decoder, EMA, optimizer,
   scheduler, early-stopping state, and source provenance. Retained epochs and
   improved best checkpoints publish into `artifacts/checkpoints/`; select their
-  durable locations through `artifacts/catalog/checkpoints.json`.
+  durable locations by ID or the run’s `checkpoint_artifacts.json`.
 
 Completed decoder results publish into `artifacts/analyses/` with their exact
 input collection. [W&B](WANDB_WORKFLOW.md) records scalar metrics during

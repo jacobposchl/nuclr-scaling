@@ -185,18 +185,18 @@ extraction should identify an exact retained checkpoint.
 
 Retained epoch checkpoints publish locally with their configuration, source
 provenance, and training run ID when available. Improved `best.pt` files also get immutable
-snapshots. The mutable `last.pt` file remains working state. The generated
-`artifacts/catalog/checkpoints.json` supplies epoch identities and actual file
-locations for selection; the user operates transfers separately. Rebuild it with
-`python -m src.artifacts.catalog --store artifacts` when recovering an interrupted
-publication.
+snapshots. The mutable `last.pt` file remains working state. Look up retained
+epochs by [artifact ID](WORKFLOW.md#finding-and-registering-versions) or the
+run's `checkpoint_artifacts.json`. The trainer persists the receipt before
+retiring the working epoch file. After interrupted publication check both
+files and the immutable manifest before retrying.
 
 [W&B tracking](WANDB_WORKFLOW.md) records training curves, settings and the
 Git commit when available. Checkpoint files, code, Git diffs and embedding
 exports stay on the host. Resuming from a checkpoint never uploads its bytes.
 
 Resuming an archived execution reads its frozen records and checkpoint through
-the location catalog, then creates a fresh working execution. It never writes
+the verified host path, then creates a fresh working execution. It never writes
 into an immutable historical archive. Original and resumed runs are identified
 separately. Optional legacy tensor-collector exports publish as explicitly typed
 collection artifacts; they are distinct from the standard extraction schema.

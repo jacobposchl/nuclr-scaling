@@ -20,6 +20,7 @@ from torch_brain.batching import collate
 from src.artifacts.collections import expand_selection
 from src.artifacts.inference import forward_windows, inference_policy, prepare_inference
 from src.artifacts.lifecycle import working_path
+from src.artifacts.inputs import extraction_path
 from src.artifacts.store import ArtifactStore, digest, file_digest, implementation_stamp, write_json
 from src.datasets.allen_sessions import AllenRegistry, windows
 from src.models.unit_encoders.nuclr import NuCLR
@@ -119,7 +120,7 @@ def sampling_domains(config, registry, selection):
     return domains, {'sha256': file_digest(path), 'protocol': record}
 
 
-def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000):
+def extract_many(config, *, inputs=None, device='cuda', workers=12, batch_windows=16, max_batch_units=12000):
     """Produce ordinary ArtifactStore collections; only complete sessions are reused."""
     if config.get('output', 'unit_mean') not in ('both', 'unit_mean'):
         raise ValueError("output must be both or unit_mean")
@@ -128,7 +129,7 @@ def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_bat
     if device == 'cuda' and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise RuntimeError('An allocated bf16-capable GPU is required')
     torch.set_num_threads(2)
-    store = ArtifactStore(config.get('store', 'artifacts'))
+    store = ArtifactStore(config.get('store', 'artifacts'), inputs=inputs)
     root = working_path(config['work_directory'], root=store.root)
     root.mkdir(parents=True, exist_ok=True)
     with (root/'runner.lock').open('w') as lock:
@@ -150,9 +151,12 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     labels = [item['label'] for item in config['checkpoints']]
     if not labels or len(set(labels)) != len(labels):
         raise ValueError('Checkpoint labels must be nonempty and unique')
+    requested = {item.get('checkpoint_id') for item in config['checkpoints']}
+    if store.inputs and (None in requested or not store.inputs.keys() <= requested):
+        raise ValueError("Every selected checkpoint must have a matching explicit input ID")
     for item in config['checkpoints']:
         # Verify the checkpoint epoch rather than relying on last.pt's filename.
-        raw = torch.load(store.resolve_path(item['path']), map_location='cpu', weights_only=False)
+        raw = torch.load(extraction_path(store, item), map_location='cpu', weights_only=False)
         actual_epoch = int(raw['epoch']) + 1
         if actual_epoch != item['epoch']:
             raise ValueError(f"Wrong epoch for {item['label']}: {actual_epoch}")
@@ -161,10 +165,7 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
         # registration so ArtifactStore's exclusive publication locks cannot race.
         with (root/'checkpoint-registration.lock').open('a') as registration_lock:
             fcntl.flock(registration_lock, fcntl.LOCK_EX)
-            cid = item.get('checkpoint_id')
-            if cid is not None and store.checkpoint_path(cid) != store.resolve_path(item['path']):
-                raise ValueError(f"Checkpoint artifact does not match requested path: {item['label']}")
-            cid = cid or store.checkpoint_id_for_path(item['path'])
+            cid = item.get('checkpoint_id') or store.checkpoint_id_for_path(item['path'])
             if cid is None:
                 cid = store.register_checkpoint(item['path'], {
                     'run_directory': str(Path(item['path']).resolve().parents[2]),

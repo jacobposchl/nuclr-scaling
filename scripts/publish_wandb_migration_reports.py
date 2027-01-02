@@ -2,10 +2,10 @@
 
 import argparse
 
-from upload_wandb_migration import BASE, read, write
+from upload_wandb_migration import REPORTS, migration_directory, read, write
 
 
-def documents(data, ledger):
+def documents(data, ledger, base):
     def link(record):
         row = ledger["runs"].get(record["id"])
         return f"[{record['label']}]({row['url']})" if row else record["label"] + " (not synced yet)"
@@ -21,7 +21,7 @@ def documents(data, ledger):
         if r["kind"] != "nuclr_pretrain" or r["scope"] != "research":
             continue
         imported = ledger["runs"].get(r["id"])
-        snapshot_path = BASE / "upload_metadata" / ("metadata-" + r["proposed_wandb_run_id"] + ".json")
+        snapshot_path = base / "upload_metadata" / ("metadata-" + r["proposed_wandb_run_id"] + ".json")
         if imported and snapshot_path.exists():
             r = read(snapshot_path)["run"]
         emb = set(r.get("embedding_epochs", []))
@@ -98,10 +98,11 @@ def documents(data, ledger):
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.parse_args()
-    data, ledger = read(BASE / "inventory.json"), read(BASE / "upload_ledger.json")
-    docs = documents(data, ledger)
-    write(BASE / "report_content.json", docs)
-    print(str(BASE / "report_content.json"))
+    base = migration_directory(with_ledger=True)
+    data, ledger = read(base / "inventory.json"), read(base / "upload_ledger.json")
+    docs = documents(data, ledger, base)
+    write(REPORTS / "report_content.json", docs)
+    print(str(REPORTS / "report_content.json"))
 
 
 if __name__ == "__main__":

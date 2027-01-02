@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts.stage_transfer_packages import plan_transfer, stage_transfer
 from src.artifacts import packages as pkg
 from src.artifacts.store import ArtifactStore, file_digest
 from src.artifacts.lifecycle import atomic_json
@@ -80,14 +81,17 @@ class PackageValidation(unittest.TestCase):
         shutil.copytree(source, delivered)
         self.assertEqual(pkg.verify_package(delivered)['artifacts'], 4)
         destination = ArtifactStore(self.root / 'different-machine/work/artifacts')
-        first = pkg.import_package(destination, delivered)
+        first = pkg.import_package(destination, delivered, receipt_output=self.root / 'job')
         second = pkg.import_package(destination, delivered)
         self.assertEqual(len(first['imported']), 4)
         self.assertEqual(len(second['already_present']), 4)
         for identity in self.checkpoints:
             self.assertEqual((destination.path('checkpoints', identity) / 'manifest.json').read_bytes(), before[identity])
             destination.checkpoint_path(identity, verify=True)
-        self.assertEqual(len(json.loads((destination.root / 'catalog/checkpoints.json').read_text())['checkpoints']), 2)
+        self.assertEqual(len(list(destination.list('checkpoints'))), 2)
+        self.assertFalse((destination.root / 'catalog').exists())
+        self.assertFalse((self.store.root / 'catalog').exists())
+        self.assertTrue((self.root / 'job' / ('package-import-' + plan['package_id']) / 'import.json').is_file())
 
     def test_subset_final_and_missing_epoch(self):
         self.assertEqual([r['epoch'] for r in self.plan(epochs='final')['artifacts']], [10])
@@ -182,6 +186,35 @@ class PackageValidation(unittest.TestCase):
         pkg.import_package(destination, received)
         path = destination.checkpoint_path(identity, verify=True)
         self.assertTrue(path.is_relative_to(destination.root))
+
+    def test_transfer_with_legacy_run_directory_and_pinned_epochs(self):
+        original = self.root / 'old/checkpoints/061dk8lx/epoch_5.pt'
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b'legacy')
+        identity = self.artifact('checkpoints', {
+            'checkpoint_sha256': file_digest(original), 'training': {'completed_epochs': 5}},
+            {'reference.json': json.dumps({'path': str(original)}).encode()})
+        legacy = self.collection(identity, 'VB')
+        selection = {'datasets': ['VB'], 'output_mode': 'unit_mean', 'packages': [
+            {'name': 'legacy', 'run_id': '061dk8lx', 'collections': {'5': legacy}},
+            {'name': 'modern', 'run_id': 'testrun1',
+             'collections': {'5': self.collections[0], '10': self.collections[1]}}]}
+        parent = self.root / 'transfer'
+        summary = stage_transfer(self.store, selection, self.root / 'plans', parent)
+        self.assertEqual(len(list(parent.iterdir())), 2)
+        self.assertEqual([r['artifacts'] for r in summary['packages'].values()], [2, 4])
+        original.unlink()
+        destination = ArtifactStore(self.root / 'received/artifacts')
+        pkg.import_package(destination, summary['packages']['legacy']['path'])
+        self.assertEqual(destination.checkpoint_path(identity).read_bytes(), b'legacy')
+        self.assertNotIn('run_id', destination.read('checkpoints', identity)['recipe']['training'])
+
+    def test_transfer_rejects_swapped_epochs(self):
+        selection = {'datasets': ['VB'], 'output_mode': 'unit_mean', 'packages': [
+            {'name': 'modern', 'run_id': 'testrun1',
+             'collections': {'5': self.collections[1], '10': self.collections[0]}}]}
+        with self.assertRaisesRegex(ValueError, 'Unexpected epoch mapping'):
+            plan_transfer(self.store, selection)
 
     def test_package_metadata_and_identity_tampering(self):
         folder = self.build()

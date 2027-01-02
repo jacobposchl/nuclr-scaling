@@ -26,8 +26,7 @@ Validation metrics within training belong to that run. A standalone check or
 
 ## Finding outputs
 
-Use `artifacts/catalog/checkpoints.json` to select a retained epoch on the
-correct host. Follow the local artifact IDs and parent links in
+Select the retained epoch by [artifact ID and host](WORKFLOW.md#finding-and-registering-versions). Follow the local artifact IDs and parent links in
 `manifest.json` from analyses to collections and checkpoints. An available
 training run ID and URL in checkpoint provenance identify the training curves.
 The working directory holds run logs and optional training figures under
@@ -37,7 +36,7 @@ under `artifacts/.working/executions/<id>/execution.json`.
 Publishing means finalizing a local artifact. Creation, reuse, checkpoint
 resume, and downstream training never enqueue W&B uploads. Verify the local
 payload before cleanup and use [portable packages](PACKAGES.md) for transfers.
-In Eden, record the host, Git commit, artifact IDs and paths in Obsidian.
+Use the Eden registry for exact versions and locations. Link scientific evidence from Obsidian.
 Include the W&B link only for tracked training.
 
 ## Historical records
@@ -51,6 +50,7 @@ A reference to a file on Betty does not establish that W&B has a copy.
 
 Old receipts under `artifacts/catalog/wandb/` remain readable.
 `scripts/sync_artifacts.py` now only summarizes local receipts. A missing
-receipt is normal for new outputs. The old upload, publication, and remote
+receipt is reported as `no_local_receipt`. This does not imply a remote state.
+Consult the Eden registry’s `legacyReceipts` for migrated historical records. The old upload, publication, and remote
 migration write commands are retired. Preserve existing runs, manifests,
 and migration ledgers.

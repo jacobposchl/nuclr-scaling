@@ -22,7 +22,7 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 from src.artifacts.store import ArtifactStore, implementation_stamp, write_json
-from src.artifacts.lifecycle import atomic_json, record_locations, resolve_path
+from src.artifacts.lifecycle import atomic_json, resolve_path
 from src.artifacts.checkpoint_discovery import checkpoint_records
 from src.utils import instantiate
 from src.utils.run_resources import check_free_storage, require_idle_gpu
@@ -39,31 +39,35 @@ def preserve_completed_checkpoints(checkpoint, destination, completed_epochs,
     pointer_path = destination / 'checkpoint_artifacts.json'
     pointer = (json.loads(pointer_path.read_text()) if pointer_path.exists() else
                {"schema_version": 1, "run_id": run_id, "checkpoints": {}})
-    aliases = {}
+    if (pointer.get("schema_version") != 1 or not isinstance(pointer.get("checkpoints"), dict)
+            or (run_id and pointer.get("run_id") != run_id)):
+        raise ValueError(f"Unexpected destination checkpoint receipt: {pointer_path}")
+    store = ArtifactStore(artifact_root)
     for record in checkpoint_records(source, artifact_root, epochs_only=True):
         epoch = record['epoch']
         if epoch > completed_epochs:
             continue
         path = Path(record['path'])
         if not record['artifact_id'] and path.is_relative_to(Path(artifact_root).resolve() / 'checkpoints'):
-            record['artifact_id'] = ArtifactStore(artifact_root).checkpoint_id_for_path(
+            record['artifact_id'] = store.checkpoint_id_for_path(
                 record['logical_path'], verify=False)
         target = destination / f'epoch_{epoch}.pt'
         existing = resolve_path(target, artifact_root)
         if existing.is_file():
             if not os.path.samefile(path, existing) and file_digest(path) != file_digest(existing):
                 raise ValueError(f'Conflicting completed checkpoint: {target}')
-        elif record['artifact_id'] or path.is_relative_to(Path(artifact_root).resolve() / 'checkpoints'):
-            aliases[str(target.resolve())] = str(path)
-        else:
+        elif not record['artifact_id']:
+            if path.is_relative_to(Path(artifact_root).resolve() / 'checkpoints'):
+                raise ValueError(f"Missing verified identity for retained checkpoint: {path}")
             # Compatibility for unregistered legacy checkpoints outside the store.
             os.link(path, target)
         if record['artifact_id']:
+            manifest = store.read('checkpoints', record['artifact_id'], verify=False)
             pointer['checkpoints'][f'epoch:{epoch}'] = dict(
-                artifact_id=record['artifact_id'], path=str(path), epoch=epoch, role='epoch')
+                artifact_id=record['artifact_id'], path=str(path), epoch=epoch, role='epoch',
+                inherited_from=record['logical_path'],
+                source_run_id=manifest['recipe']['training'].get('run_id'))
         inherited.append(str(target))
-    if aliases:
-        record_locations(aliases, artifact_root)
     if pointer['checkpoints']:
         atomic_json(pointer_path, pointer)
     return inherited

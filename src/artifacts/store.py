@@ -1,7 +1,7 @@
 """Content-addressed manifests with atomic publication and payload validation.
 
 No database service is required. Only directories containing a valid manifest
-are catalogued. Producers work in private staging directories and never mutate
+are visible. Producers work in private staging directories and never mutate
 published artifacts. JSON identity excludes display labels and timestamps.
 """
 
@@ -17,7 +17,7 @@ import re
 import shutil
 import tempfile
 
-from .lifecycle import catalog_lock, record_locations, resolve_path
+from .lifecycle import catalog_lock, protected_source, resolve_path
 
 
 KINDS = {"checkpoints", "collections", "analyses"}
@@ -59,51 +59,26 @@ def implementation_stamp():
 
 
 class ArtifactStore:
-    def __init__(self, root="artifacts"):
+    def __init__(self, root="artifacts", *, inputs=None):
         self.root = Path(root).expanduser().resolve()
-        self._catalog_defer_depth = 0
-        self._catalog_dirty = False
+        self.inputs = inputs or {}
 
     def path(self, kind, artifact_id):
         if kind not in KINDS or not re.fullmatch(r"[0-9a-f]{64}", artifact_id):
             raise ValueError("Expected a valid artifact kind and full SHA256 ID")
+        if artifact_id in self.inputs:
+            from .inputs import selected_folder
+            return selected_folder(self.root, kind, artifact_id, self.inputs[artifact_id])
         return self.root / kind / artifact_id
 
     def resolve_path(self, path):
         """Resolve moved legacy locations without changing scientific recipes."""
         return resolve_path(path, self.root)
 
-    def rebuild_checkpoint_catalog(self):
-        from .catalog import rebuild_checkpoint_catalog
-        return rebuild_checkpoint_catalog(self)
-
     @contextmanager
     def defer_checkpoint_catalog(self):
-        """Batch derived-index refreshes; publish and verify every payload normally.
-
-        Migration callers can avoid rebuilding the complete checkpoint index for
-        every imported file. The outermost exit rebuilds once, including when a
-        caller raises after publishing some checkpoints. Manifests and explicit
-        relocation mappings are committed immediately and remain authoritative.
-        """
-        self._catalog_defer_depth += 1
-        try:
-            yield self
-        finally:
-            self._catalog_defer_depth -= 1
-            if self._catalog_defer_depth == 0 and self._catalog_dirty:
-                self.rebuild_checkpoint_catalog()
-                self._catalog_dirty = False
-
-    def _refresh_checkpoint_catalog(self):
-        if self._catalog_defer_depth:
-            self._catalog_dirty = True
-        else:
-            self.rebuild_checkpoint_catalog()
-
-    def _published(self, kind, artifact_id):
-        if kind == "checkpoints":
-            self._refresh_checkpoint_catalog()
+        """Compatibility for older producer loops. Publishing needs no index refresh."""
+        yield self
 
     def identity(self, kind, recipe):
         if kind not in KINDS:
@@ -112,11 +87,19 @@ class ArtifactStore:
 
     def read(self, kind, artifact_id, verify=True):
         folder = self.path(kind, artifact_id)
+        if (folder / "manifest.json").is_symlink():
+            raise ValueError("Linked artifact manifest")
         manifest = json.loads((folder / "manifest.json").read_text())
         if (manifest["id"] != artifact_id or manifest["kind"] != kind
                 or manifest["schema_version"] != SCHEMA_VERSION
                 or self.identity(kind, manifest["recipe"]) != artifact_id):
             raise ValueError(f"Invalid manifest: {folder}")
+        selected = self.inputs.get(artifact_id)
+        if selected and (digest(manifest["files"]) != selected["filesSha256"]
+                         or ("parentsSha256" in selected and digest(manifest["parents"]) != selected["parentsSha256"])
+                         or (kind == "checkpoints" and selected["checkpointSha256"]
+                             != manifest["recipe"]["checkpoint_sha256"])):
+            raise ValueError("Selected version disagrees with immutable manifest")
         if verify:
             for relative, checksum in manifest["files"].items():
                 path = (folder / relative).resolve()
@@ -131,7 +114,7 @@ class ArtifactStore:
         return self.read(kind, artifact_id)
 
     @contextmanager
-    def build(self, kind, recipe, label="", parents=()):
+    def build(self, kind, recipe, label="", parents=(), *, published_from=None):
         """Yield (staging path or None on a cache hit, artifact ID).
 
         Failed producers leave no completed result. Concurrent identical writes
@@ -141,12 +124,13 @@ class ArtifactStore:
         """
         recipe = json.loads(canonical(recipe))
         artifact_id = self.identity(kind, recipe)
+        if artifact_id in self.inputs or protected_source(self.root):
+            raise ValueError("A selected input or package cannot be a publication target")
         destination = self.path(kind, artifact_id)
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             self.read(kind, artifact_id)
             yield None, artifact_id
-            self._published(kind, artifact_id)
             return
         old_lock = destination.parent / ("." + artifact_id + ".lock")
         if old_lock.exists():
@@ -160,7 +144,6 @@ class ArtifactStore:
             lock.close()
             raise RuntimeError(f"Artifact publication lock is held: {kind}/{artifact_id}") from None
         stage = None
-        published = False
         try:
             if destination.exists():
                 self.read(kind, artifact_id)
@@ -182,25 +165,27 @@ class ArtifactStore:
                     "schema_version": SCHEMA_VERSION, "kind": kind, "id": artifact_id,
                     "label": label, "created_at": datetime.now(timezone.utc).isoformat(),
                     "recipe": recipe, "parents": list(parents), "files": files,
+                    **({"published_from": str(published_from)} if published_from else {}),
                 })
                 os.rename(stage, destination)
                 stage = None
-            published = True
         finally:
             if stage is not None:
                 shutil.rmtree(stage)
             lock.close()
-        if published:
-            self._published(kind, artifact_id)
 
     def list(self, kind=None):
         kinds = [kind] if kind else sorted(KINDS)
         if any(k not in KINDS for k in kinds):
             raise ValueError(kind)
         for current in kinds:
-            for path in sorted((self.root / current).glob("*/manifest.json")):
-                if not path.parent.name.startswith("."):
-                    yield self.read(current, path.parent.name, verify=False)
+            versions = {p.parent.name for p in (self.root / current).glob("*/manifest.json")
+                        if not p.parent.name.startswith(".")}
+            if self.inputs:
+                from .inputs import KINDS as input_kinds
+                versions.update(k for k, v in self.inputs.items() if input_kinds[v["kind"]] == current)
+            for version in sorted(versions):
+                yield self.read(current, version, verify=False)
 
     def register_checkpoint(self, path, training_provenance, label=""):
         """Record, but do not copy, a checkpoint. Its bytes are rechecked on use.
@@ -234,6 +219,7 @@ class ArtifactStore:
                 if self.checkpoint_path(artifact_id, verify=verify) == payload:
                     return artifact_id
         exact, candidates = [], []
+        requested_hash = None
         for manifest in self.list("checkpoints"):
             artifact_id = manifest["id"]
             reference = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
@@ -241,9 +227,17 @@ class ArtifactStore:
             if not reference.get("relative"):
                 original = Path(os.path.abspath(original if original.is_absolute()
                                                 else self.root.parent / original))
-                if original == requested:
-                    exact.append(artifact_id)
+                if original == requested and payload.is_file():
+                    # A rolling name may now hold different bytes from an owned
+                    # snapshot. Never attribute the new bytes to the old ID.
+                    if requested_hash is None:
+                        requested_hash = file_digest(payload)
+                    if requested_hash == manifest["recipe"]["checkpoint_sha256"]:
+                        exact.append(artifact_id)
             if self.checkpoint_path(artifact_id, verify=False) == payload:
+                if (not reference.get("relative") and requested_hash is not None
+                        and requested_hash != manifest["recipe"]["checkpoint_sha256"]):
+                    continue
                 candidates.append(artifact_id)
         matches = exact or candidates
         if len(matches) == 1:
@@ -276,11 +270,11 @@ class ArtifactStore:
     def publish_directory(self, source, kind, recipe, label="", parents=(), remove_source=False):
         """Publish a completed working product through the normal store contract.
 
-        The source must not contain symlinks or a root artifact manifest. Nested
-        historical manifests are retained as evidence. Source removal is opt-in
-        and occurs only after payload
-        equality has been verified, including on a cache hit.
+        Source retirement is separate. Never recursively remove a caller's
+        working directory, including on a verified cache hit.
         """
+        if remove_source:
+            raise ValueError("Directory retirement is unsupported. Preserve and review the working source.")
         source = Path(source).expanduser()
         if source.is_symlink():
             raise ValueError("Publish the actual product directory, not a symbolic link")
@@ -304,17 +298,18 @@ class ArtifactStore:
         published = self.read(kind, artifact_id)
         if published["files"] != files:
             raise ValueError("Existing artifact recipe has different payloads")
-        if remove_source:
-            current = {str(path.relative_to(source)): file_digest(path)
-                       for path in sorted(source.rglob("*")) if path.is_file()}
-            if current != files:
-                raise ValueError("Working product changed before retirement")
-            record_locations({str(source): str(self.path(kind, artifact_id))}, self.root)
-            shutil.rmtree(source)
         return artifact_id
 
+    def check_retirement(self, source, manifest):
+        """Never retire a different source on a cache hit or remove durable inputs."""
+        if (manifest.get("published_from") != str(source) or protected_source(source)
+                or any(source.is_relative_to(Path(row["path"])) for row in self.inputs.values())
+                or any(source.is_relative_to(self.root / name) for name in KINDS | {"catalog"})
+                or self.root.is_relative_to(source)):
+            raise ValueError("Cannot retire source without its own publication provenance")
+
     def publish_checkpoint(self, path, training_provenance, label="", remove_source=False,
-                           provenance_files=()):
+                           provenance_files=(), before_retire=None):
         """Publish retained checkpoint bytes and their provenance atomically.
 
         New products own their weights. Re-registering a legacy reference keeps
@@ -325,22 +320,21 @@ class ArtifactStore:
         # A producer may deliberately rewrite a working filename which already
         # has a historical relocation. Publish the bytes it just wrote.
         direct = Path(path).expanduser()
-        if remove_source and direct.is_symlink():
-            raise ValueError("Cannot retire a checkpoint through a symbolic link")
+        if remove_source and (not direct.is_file() or direct.resolve() != direct.absolute()):
+            raise ValueError("Retire only a direct working file, never a missing name or link")
         source = (direct if direct.exists() else self.resolve_path(path)).resolve(strict=True)
+        if remove_source and protected_source(source):
+            raise ValueError("Cannot retire a package or published input")
+        original = source.stat()
         checksum = file_digest(source)
         recipe = {"checkpoint_sha256": checksum, "training": training_provenance}
         with self.build("checkpoints", recipe, label,
-                        parents=training_provenance.get("parents", ())) as (stage, artifact_id):
+                        parents=training_provenance.get("parents", ()),
+                        published_from=source if remove_source else None) as (stage, artifact_id):
             if stage is not None:
                 destination = stage / "checkpoint.pt"
-                if remove_source:
-                    try:
-                        os.link(source, destination)
-                    except OSError:
-                        shutil.copy2(source, destination)
-                else:
-                    shutil.copy2(source, destination)
+                # A failed receipt must not leave a mutable hardlink to published bytes.
+                shutil.copy2(source, destination)
                 if file_digest(destination) != checksum:
                     raise ValueError("Checkpoint changed while being published")
                 write_json(stage / "reference.json", {
@@ -357,15 +351,18 @@ class ArtifactStore:
         if not payload.is_relative_to(self.root / "checkpoints"):
             payload = self.materialize_checkpoint(artifact_id)
         if remove_source and source != payload:
-            # Publication and local catalog are complete before removing the
-            # working name. An explicit mapping preserves frozen input paths.
-            if file_digest(source) != checksum:
+            self.check_retirement(source, self.read("checkpoints", artifact_id, verify=False))
+            if file_digest(payload) != checksum:
+                raise ValueError("Published checkpoint changed before retirement")
+            if before_retire is not None:
+                before_retire(artifact_id, payload)
+            if (file_digest(source) != checksum or source.is_symlink()
+                    or not os.path.samestat(original, source.stat())):
                 raise ValueError("Working checkpoint changed before retirement")
-            record_locations({str(source): str(payload)}, self.root)
             source.unlink()
         return artifact_id
 
-    def materialize_checkpoint(self, artifact_id, copy_source=False):
+    def materialize_checkpoint(self, artifact_id, copy_source=True):
         """Give a legacy checkpoint owned storage without editing its manifest.
 
         Identical registered bytes share one payload. The original name is kept
@@ -379,6 +376,12 @@ class ArtifactStore:
         checksum = manifest["recipe"]["checkpoint_sha256"]
         source = self.checkpoint_path(artifact_id)
         if source.is_relative_to(self.root / "checkpoints"):
+            if copy_source and source.stat().st_nlink > 1:
+                ref = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
+                if not ref.get("relative"):
+                    original = Path(ref["path"])
+                    if original.exists() and original != source and original.samefile(source):
+                        raise ValueError("Owned snapshot still shares an inode with the original file")
             return source
         destination = self.root / "checkpoints" / "payloads" / checksum / "checkpoint.pt"
         with catalog_lock(self.root, "checkpoint-payload-" + checksum):
@@ -404,21 +407,35 @@ class ArtifactStore:
                     os.replace(temporary, destination)
                 finally:
                     shutil.rmtree(stage)
-        reference = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
-        record_locations({reference["path"]: str(destination), str(source): str(destination)}, self.root)
-        self._refresh_checkpoint_catalog()
         return destination
 
     def checkpoint_path(self, artifact_id, verify=True, resolve_location=None):
         manifest = self.read("checkpoints", artifact_id, verify=verify)
-        reference = json.loads((self.path("checkpoints", artifact_id) / "reference.json").read_text())
+        folder = self.path("checkpoints", artifact_id)
+        payload_hash = manifest["recipe"]["checkpoint_sha256"]
+        reference_path = folder / "reference.json"
+        if (not re.fullmatch("[0-9a-f]{64}", payload_hash) or reference_path.is_symlink()
+                or file_digest(reference_path) != manifest["files"]["reference.json"]):
+            raise ValueError("Invalid checkpoint reference or checksum")
+        reference = json.loads(reference_path.read_text())
+        selected = self.inputs.get(artifact_id)
         if reference.get("relative"):
-            folder = self.path("checkpoints", artifact_id)
             path = (folder / reference["path"]).resolve()
-            if not path.is_relative_to(folder):
-                raise ValueError("Checkpoint reference escapes its artifact")
+            if (not path.is_relative_to(folder) or manifest["files"].get(reference["path"]) != payload_hash
+                    or (selected and Path(selected["path"]) != path)):
+                raise ValueError("Checkpoint reference escapes or disagrees with its artifact")
+        elif selected:
+            path = Path(selected["path"])
         else:
-            path = (resolve_location or self.resolve_path)(reference["path"])
-        if verify and file_digest(path) != manifest["recipe"]["checkpoint_sha256"]:
+            # Transfers and materialization retain immutable references and put
+            # their verified payload under the declared digest, even after relocation.
+            owned = folder.parent / "payloads" / payload_hash / "checkpoint.pt"
+            if owned.is_file():
+                if owned.resolve() != owned:
+                    raise ValueError("Linked checkpoint payload")
+                path = owned
+            else:
+                path = (resolve_location or self.resolve_path)(reference["path"])
+        if verify and file_digest(path) != payload_hash:
             raise ValueError("Checkpoint bytes changed after registration")
         return path

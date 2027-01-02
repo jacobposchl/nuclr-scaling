@@ -11,15 +11,16 @@ from torch_brain.batching import collate
 from src.artifacts.collections import expand_selection
 from src.artifacts.inference import forward_windows, prepare_inference
 from src.artifacts.parallel_extract import extract_many_parallel
+from src.artifacts.inputs import add_input_args, extraction_path, parse_handoff
 from src.artifacts.store import ArtifactStore, write_json
 from src.artifacts.tracking import tracked_execution
 from src.datasets.allen_sessions import AllenRegistry, windows
 from src.models.unit_encoders.nuclr import NuCLR
 
 
-def benchmark(config,work):
-    registry=AllenRegistry(config['registry']);store=ArtifactStore(config['store'])
-    model=NuCLR.from_pretrained(store.checkpoint_path(config['checkpoints'][0]['checkpoint_id'])).float().eval()
+def benchmark(config,work,store):
+    registry=AllenRegistry(config['registry'])
+    model=NuCLR.from_pretrained(extraction_path(store, config['checkpoints'][0])).float().eval()
     prepare_inference(model,'cpu',config.get('cpu_dtype','float32'))
     torch.set_num_interop_threads(1)
     records=[]
@@ -51,12 +52,14 @@ def benchmark(config,work):
 
 
 def main(args):
-    work=args.work.resolve();config=json.loads((work/'cross-extraction.json').read_text());store=ArtifactStore(config['store'])
-    bench=benchmark(config,work)
+    work=args.work.resolve();config=json.loads((work/'cross-extraction.json').read_text())
+    inputs = parse_handoff(args.eden_inputs, args.host)
+    store = ArtifactStore(config['store'], inputs=inputs)
+    bench=benchmark(config,work,store)
     with tracked_execution(store,'embedding_extraction',dict(config=config,benchmark=bench),
                            name='VB + VC final encoders · matched CPU cross-dataset extraction',group='research-log-50k-20261209'):
         write_json(work/'cross-status.json',dict(state='extracting',benchmark=bench))
-        products=extract_many_parallel(config,gpu_count=config.get('cpu_processes',5),workers=config.get('cpu_input_workers',2),
+        products=extract_many_parallel(config,inputs=inputs,gpu_count=config.get('cpu_processes',5),workers=config.get('cpu_input_workers',2),
                                        batch_windows=config.get('cpu_batch_windows',2),max_batch_units=4000,device='cpu')
         assert len(products)==2
         for product in products:
@@ -67,6 +70,8 @@ def main(args):
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--work',type=Path,required=True);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--work',type=Path,required=True)
+    add_input_args(p)
+    args=p.parse_args()
     if not os.environ.get('SLURM_JOB_ID'): p.error('Authorized CPU allocation required')
     main(args)

@@ -25,10 +25,11 @@ Source datasets are external and remain unchanged.
 
 ## Where results go
 
-Generated work lives under `artifacts/`: `.working/` for execution and recovery,
-`checkpoints/`, `collections/`, and `analyses/` for durable products, and
-`catalog/` for inventories and location records. Retained checkpoints
-automatically enter the checkpoint inventory during training.
+Each host keeps execution state in `artifacts/.working/` and durable products
+in `checkpoints/`, `collections/` and `analyses/` under that artifact root.
+[Look up exact versions on Eden](docs/WORKFLOW.md#finding-and-registering-versions)
+and verify their manifests and payloads on the selected host. NuCLR runs without
+a top-level catalog or direct access to Eden's database.
 
 NuCLR and ZEN training send scalar metrics, training configuration, and the
 Git commit when available to [W&B](https://forge.coreweave.com/wandb/nuclr-scaling/pretraining).

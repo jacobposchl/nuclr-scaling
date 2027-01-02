@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.artifacts.catalog import rebuild_checkpoint_catalog
+from src.artifacts.catalog import checkpoint_inventory, export_report
 from src.artifacts.store import ArtifactStore
 
 
@@ -16,14 +16,16 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--root", default=str(ROOT / "artifacts"))
     parser.add_argument("--rebuild", action="store_true", help="Refresh from local manifests and current location mappings")
+    parser.add_argument("--output", type=Path, help="New JSON file outside the store")
     args = parser.parse_args()
     store = ArtifactStore(args.root)
-    source = rebuild_checkpoint_catalog(store) if args.rebuild else store.root / "catalog/checkpoints.json"
-    contents = source.read_bytes()
-    catalog = json.loads(contents)
-    rows = catalog["checkpoints"]
+    report = checkpoint_inventory(store)
+    contents = json.dumps(report, sort_keys=True, allow_nan=False).encode()
+    rows = report["checkpoints"]
     plan = {"checkpoints": len(rows), "available_local_payloads": sum(bool(r["available"]) for r in rows),
-        "catalog_sha256": hashlib.sha256(contents).hexdigest(), "path": str(source)}
+            "report_sha256": hashlib.sha256(contents).hexdigest()}
+    if args.output:
+        plan["path"] = str(export_report(store, contents, args.output))
     print(json.dumps(plan, indent=2), flush=True)
 
 

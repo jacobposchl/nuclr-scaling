@@ -1,7 +1,7 @@
 """Small, dependency-free helpers for artifact locations and working storage.
 
 Location changes are kept outside immutable scientific manifests. Paths in old
-recipes remain evidence; consumers resolve them through the explicit catalog.
+recipes remain evidence. Existing historical mappings are read-only fallbacks.
 """
 
 from contextlib import contextmanager
@@ -10,6 +10,7 @@ import fcntl
 from functools import lru_cache
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -95,15 +96,54 @@ def _resolve_locations(path, base, locations):
     raise ValueError(f"Location mapping did not converge for {path}")
 
 
-def resolve_path(path, root="artifacts"):
-    """Resolve explicit relocations using the longest matching path prefix.
+def epoch_payload(root, pointer, epoch):
+    """Resolve only retained epoch receipts. Never substitute a mutable best or last."""
+    from .store import ArtifactStore
 
-    Relative locations are relative to the artifact store's parent, normally
-    the repository root. Missing files remain missing; this never guesses a
-    replacement checkpoint from its name or epoch.
-    """
+    data = json.loads(pointer.read_text())
+    if data.get("schema_version", 1) != 1 or not isinstance(data.get("checkpoints"), dict):
+        raise ValueError(f"Invalid checkpoint receipt: {pointer}")
+    rows = [r for r in data["checkpoints"].values()
+            if r.get("role") == "epoch" and r.get("epoch") == epoch]
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise ValueError(f"Ambiguous epoch {epoch} in {pointer}")
+    row = rows[0]
+    store = ArtifactStore(root)
+    version = row.get("artifact_id")
+    training = store.read("checkpoints", version, verify=False)["recipe"]["training"]
+    if (training.get("completed_epochs", training.get("epoch", epoch)) != epoch
+            or training.get("checkpoint_role", "epoch") not in ("epoch", "retained")):
+        raise ValueError(f"Checkpoint receipt epoch/role mismatch: {pointer}")
+    # Resuming into a new run preserves the original producer for each epoch.
+    producer = training.get("run_id")
+    expected = data.get("run_id")
+    if row.get("inherited_from"):
+        expected = row.get("source_run_id")
+        if expected != producer:
+            raise ValueError(f"Inherited checkpoint producer mismatch: {pointer}")
+    elif expected and producer and expected != producer:
+        raise ValueError(f"Checkpoint receipt run mismatch: {pointer}")
+    # Do not recursively follow another receipt from a legacy reference.
+    payload = store.checkpoint_path(version, verify=False,
+                                    resolve_location=lambda p: _absolute(p, root.parent))
+    if payload != _absolute(row["path"], root.parent) or not payload.is_file():
+        raise ValueError(f"Checkpoint receipt payload mismatch: {pointer}")
+    return payload
+
+
+def resolve_path(path, root="artifacts"):
+    """Resolve current paths and retained epochs, then legacy relocation prefixes."""
     root = Path(root).expanduser().resolve()
-    return _resolve_locations(path, root.parent, _locations_at(root))
+    source = _absolute(path, root.parent)
+    match = re.fullmatch(r"epoch_(\d+)\.pt", source.name)
+    pointer = source.parent / "checkpoint_artifacts.json"
+    if match and not source.exists() and pointer.is_file():
+        payload = epoch_payload(root, pointer, int(match[1]))
+        if payload is not None:
+            return payload
+    return _resolve_locations(source, root.parent, _locations_at(root))
 
 
 def location_snapshot(root="artifacts"):
@@ -114,8 +154,7 @@ def location_snapshot(root="artifacts"):
     derived checkpoint index. Ordinary readers still see live replacements.
     """
     root = Path(root).expanduser().resolve()
-    with catalog_lock(root, "locations"):
-        locations = _locations_at(root)
+    locations = _locations_at(root)
 
     @lru_cache(maxsize=8192)
     def resolve_cached(path):
@@ -124,18 +163,15 @@ def location_snapshot(root="artifacts"):
     return resolve_cached
 
 
-def record_locations(locations, root="artifacts"):
-    """Atomically add relocations without losing another publisher's entries."""
-    root = Path(root).expanduser().resolve()
-    path = root / "catalog" / "locations.json"
-    with catalog_lock(root, "locations"):
-        record = (json.loads(path.read_text()) if path.exists()
-                  else {"schema_version": 1, "locations": {}})
-        if record.get("schema_version") != 1 or not isinstance(record.get("locations"), dict):
-            raise ValueError(f"Invalid location catalog: {path}")
-        record["locations"].update({str(old): str(new) for old, new in locations.items()})
-        record["updated_at"] = datetime.now(timezone.utc).isoformat()
-        atomic_json(path, record)
+def protected_source(path):
+    """Protect ready transport packages and published inputs under any store root."""
+    for folder in (path, *path.parents):
+        if (folder / "READY.json").is_file() and (folder / "package.json").is_file():
+            return True
+        if folder.parent.name in {"checkpoints", "collections", "analyses"}:
+            if folder.name == "payloads" or (folder / "manifest.json").is_file():
+                return True
+    return False
 
 
 def working_path(path, root="artifacts"):
@@ -147,6 +183,8 @@ def working_path(path, root="artifacts"):
     """
     root = Path(root).expanduser().resolve()
     destination = resolve_path(path, root).resolve()
+    if protected_source(destination):
+        raise ValueError(f"Execution directory is inside a package or published input: {destination}")
     for kind in ("checkpoints", "collections", "analyses", "catalog"):
         if destination.is_relative_to(root / kind):
             raise ValueError(
