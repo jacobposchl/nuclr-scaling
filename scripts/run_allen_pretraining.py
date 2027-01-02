@@ -105,6 +105,8 @@ def main():
     parser.add_argument("--output", help="Working directory; defaults to a unique artifacts/.working/pretraining execution")
     parser.add_argument("--artifact-root", default="artifacts", help="Durable artifact store shared by executions")
     parser.add_argument("--config", default="train_nuclr_allen_full")
+    parser.add_argument("--publish-epochs", action="store_true",
+                        help="Report every retained epoch in the Eden Job artifact manifest")
     parser.add_argument("--resume", help="Path to last.pt; uses the run's saved configuration")
     parser.add_argument("--override", action="append", default=[], help="Hydra config override for a new run; repeat as needed")
     parser.add_argument("--local", action="store_true", help="Use an explicitly authorized local GPU without Slurm")
@@ -114,6 +116,8 @@ def main():
     parser.add_argument("--deadline-unix", type=int,
                         help="After saving each epoch, check time for one more plus a cleanup margin")
     args = parser.parse_args()
+    if args.publish_epochs and not os.environ.get("EDEN_OUTPUT_DIR"):
+        parser.error("--publish-epochs requires EDEN_OUTPUT_DIR")
     if not args.local and not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("Requires an existing allocation or explicit --local execution")
     artifact_root = Path(args.artifact_root).expanduser().resolve()
@@ -179,6 +183,9 @@ def main():
     cfg.wandb.entity = "nuclr-scaling"
     cfg.wandb.project = "pretraining"
     cfg.ckpt.dir = str(output / "checkpoints")
+    if args.publish_epochs and (not cfg.ckpt.enable or cfg.ckpt.every_n_epochs != 1
+                                or cfg.get("debug") is not None or cfg.get("ot_check_steps")):
+        parser.error("--publish-epochs requires a training run retaining every epoch")
     cfg.wandb.dir = str(output / "wandb")
     if cfg.get("save_embs") is not None:
         cfg.save_embs.path = str(output / "embeddings")
@@ -256,6 +263,18 @@ def main():
         # Include the actual source/session provenance populated by setup.
         OmegaConf.save(trainer.cfg, output / "resolved_config.yaml", resolve=True)
         steps = trainer.optimizer_steps_per_epoch
+        epochs = None
+        if args.publish_epochs:
+            from src.artifacts.epoch_receipts import EpochReceipts
+            if not all((trainer.ckpt_dir / name).is_file() for name in ("commit_id.txt", "diff.patch")):
+                raise RuntimeError("Publishing epochs requires the training checkout's Git provenance")
+            inputs = []
+            if cfg.get("ot_teacher"):
+                from scripts.run_joint_ot import teacher_inputs
+                inputs = teacher_inputs(cfg.ot_sha256)
+            epochs = EpochReceipts(os.environ["EDEN_OUTPUT_DIR"], ArtifactStore(artifact_root),
+                                   cfg.seed, trainer.logger.run_id, steps, inputs)
+            epochs.restore(trainer.ckpt_dir, trainer.epoch)
         micro_batches = len(trainer.train_loader)
         registry_sessions = Counter(rid.split("/")[0] for rid in trainer.train_dataset.recording_ids)
         publish(state="running", run_id=trainer.logger.run_id, steps_per_epoch=steps,
@@ -295,6 +314,8 @@ def main():
             original_last()
             elapsed = time.monotonic() - epoch_start
             completed = self.epoch+1
+            if epochs is not None:
+                epochs.publish(getattr(self, "last_published_checkpoint", None), completed, self.train_step)
             record = {"epoch": completed, "steps": len(epoch_losses),
                       "micro_batches": micro_batches_seen,
                       "usable_window_pairs_by_dataset": dict(epoch_samples),

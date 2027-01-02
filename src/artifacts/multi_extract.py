@@ -120,7 +120,7 @@ def sampling_domains(config, registry, selection):
 
 
 def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_batch_units=12000,
-                 extra_means=None):
+                 extra_means=None, checkpoint_store=None):
     """Produce ordinary ArtifactStore collections; only complete sessions are reused."""
     if config.get('output', 'unit_mean') not in ('both', 'unit_mean'):
         raise ValueError("output must be both or unit_mean")
@@ -135,11 +135,11 @@ def extract_many(config, *, device='cuda', workers=12, batch_windows=16, max_bat
     with (root/'runner.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units,
-                               extra_means=extra_means)
+                               extra_means=extra_means, checkpoint_store=checkpoint_store)
 
 
 def _extract_locked(config, store, root, device, workers, batch_windows, max_batch_units,
-                    session_queue=None, worker_root=None, extra_means=None):
+                    session_queue=None, worker_root=None, extra_means=None, checkpoint_store=None):
     started = time.monotonic()
     status_root = worker_root or root
     registry = AllenRegistry(config['registry'])
@@ -156,26 +156,35 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
     if not labels or len(set(labels)) != len(labels):
         raise ValueError('Checkpoint labels must be nonempty and unique')
     for item in config['checkpoints']:
-        # Verify the checkpoint epoch rather than relying on last.pt's filename.
-        raw = torch.load(store.resolve_path(item['path']), map_location='cpu', weights_only=False)
+        # A transferred checkpoint is read directly from its immutable inbox. Never
+        # register new artifacts there or deserialize a path before verifying its ID.
+        inputs = checkpoint_store or store
+        cid = item.get('checkpoint_id')
+        if checkpoint_store is not None and not cid:
+            raise ValueError('A read-only checkpoint store requires a published ID')
+        path = inputs.resolve_path(item['path'])
+        if cid is not None and inputs.checkpoint_path(cid) != path:
+            raise ValueError(f"Checkpoint artifact does not match requested path: {item['label']}")
+        raw = torch.load(path, map_location='cpu', weights_only=False)
         actual_epoch = int(raw['epoch']) + 1
         if actual_epoch != item['epoch']:
             raise ValueError(f"Wrong epoch for {item['label']}: {actual_epoch}")
+        if checkpoint_store is not None and (
+                raw['cfg']['seed'] != item['seed'] or raw['run_id'] != item['run_id']
+                or raw['train_step'] != item['train_step']):
+            raise ValueError('Transferred checkpoint payload has a different seed, run or step')
         del raw
         # Parallel GPU workers register the same immutable checkpoints. Serialize
         # registration so ArtifactStore's exclusive publication locks cannot race.
         with (root/'checkpoint-registration.lock').open('a') as registration_lock:
             fcntl.flock(registration_lock, fcntl.LOCK_EX)
-            cid = item.get('checkpoint_id')
-            if cid is not None and store.checkpoint_path(cid) != store.resolve_path(item['path']):
-                raise ValueError(f"Checkpoint artifact does not match requested path: {item['label']}")
             cid = cid or store.checkpoint_id_for_path(item['path'])
             if cid is None:
                 cid = store.register_checkpoint(item['path'], {
                     'run_directory': str(Path(item['path']).resolve().parents[2]),
                     'completed_epochs': actual_epoch, 'family': item['family'],
                 }, item['label'])
-        model = NuCLR.from_pretrained(store.checkpoint_path(cid)).float().eval()
+        model = NuCLR.from_pretrained(inputs.checkpoint_path(cid)).float().eval()
         if model.rate_separation != item['rate_separation']:
             raise ValueError(f"Wrong model variant for {item['label']}")
         spec = {k: getattr(model, k) for k in
@@ -353,14 +362,14 @@ def _extract_locked(config, store, root, device, workers, batch_windows, max_bat
                   for entry in entries], 'elapsed_seconds': time.monotonic()-started}
         atomic_json(status_root/'completed.json', record)
         return record
-    return publish_entries(store, root, entries, started)
+    return publish_entries(store, root, entries, started, checkpoint_store=checkpoint_store)
 
 
-def publish_entries(store, root, entries, started):
+def publish_entries(store, root, entries, started, *, checkpoint_store=None):
     """Publish complete session shards after the caller verifies their coverage."""
     published = []
     for entry in entries:
-        store.checkpoint_path(entry['checkpoint_id'])
+        (checkpoint_store or store).checkpoint_path(entry['checkpoint_id'])
         with store.build('collections', entry['recipe'], entry['label'],
                          [{'kind': 'checkpoints', 'id': entry['checkpoint_id']}]) as (stage, aid):
             if stage is not None:

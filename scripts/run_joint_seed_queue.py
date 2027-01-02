@@ -39,6 +39,8 @@ def command(args, seed, run):
            "--config", PRESET, "--artifact-root", str(args.artifact_root),
            "--output", str(run), "--deadline-unix", str(args.deadline_unix),
            "--min-free-gib", "25"]
+    if args.publish_epochs:
+        cmd.append("--publish-epochs")
     for value in overrides:
         cmd.extend(["--override", value])
     return cmd
@@ -134,7 +136,9 @@ def main():
     parser.add_argument("--artifact-root", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=56)
     parser.add_argument("--ram-preload-workers", type=int, default=1)
-    parser.add_argument("--seeds", type=int, nargs="+", choices=(43, 44), default=[43, 44])
+    parser.add_argument("--seeds", type=int, nargs="+", choices=(42, 43, 44), default=[43, 44])
+    parser.add_argument("--publish-epochs", action="store_true",
+                        help="Report each finished checkpoint to Eden for workstation evaluation")
     parser.add_argument("--grouped-loss", action="store_true")
     parser.add_argument("--wandb-offline", action="store_true",
                         help="Keep training metrics on the host when W&B tracking is enabled")

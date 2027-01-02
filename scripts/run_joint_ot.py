@@ -17,6 +17,10 @@ TRAIN_STEPS = 41 * 3658
 TEACHER_COLLECTION = "nuclr-ot-e41-train-s42-v1"
 
 
+def teacher_inputs(sha256):
+    return [dict(collectionId=TEACHER_COLLECTION, versionId=sha256)]
+
+
 def check_updates(summary, steps, checking):
     counts = {block: (steps // 4 + 2 - i) // 3 for i, block in enumerate(BLOCKS)}
     expected = dict(updates=steps, train_step=steps, start_step=0,
@@ -77,6 +81,8 @@ def execute(args):
     job, allocation = os.environ["EDEN_JOB_ID"], os.environ["SLURM_JOB_ID"]
     out = Path(os.environ["EDEN_OUTPUT_DIR"])
     checking = args.mode == "validate"
+    if checking and args.publish_epochs:
+        raise ValueError("--publish-epochs requires --mode train")
     if (not re.fullmatch("[a-f0-9]{32}", job) or not allocation.isdecimal()
             or not os.environ.get("SLURM_STEP_ID", "").isdecimal()
             or (not checking and os.environ.get("SLURM_JOB_PARTITION") != "dgx-b200")):
@@ -151,9 +157,10 @@ def execute(args):
     summary = out / "summary.json"
     atomic_json(summary, report)
     version = file_digest(summary)
-    atomic_json(out / "eden-artifacts.json", dict(
-        inputs=[dict(collectionId=TEACHER_COLLECTION, versionId=args.sha256)],
-        outputs=[dict(kind="metadata", path=summary.name, versionId=version)]))
+    manifest = out / "eden-artifacts.json"
+    outputs = json.loads(manifest.read_text())["outputs"] if args.publish_epochs else []
+    outputs.append(dict(kind="metadata", path=summary.name, versionId=version))
+    atomic_json(manifest, dict(inputs=teacher_inputs(args.sha256), outputs=outputs))
     print("OT_VERIFIED", version, json.dumps(report["ot"]["by_stimulus"]),
           json.dumps(report.get("warm_seconds")), report.get("peak_allocated_gpu_gib"),
           report.get("peak_reserved_gpu_gib"), flush=True)
@@ -162,6 +169,8 @@ def execute(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("validate", "train"), required=True)
+    parser.add_argument("--publish-epochs", action="store_true",
+                        help="Report each finished checkpoint to Eden for workstation evaluation")
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--teacher", type=Path, required=True)
     parser.add_argument("--sha256", required=True)

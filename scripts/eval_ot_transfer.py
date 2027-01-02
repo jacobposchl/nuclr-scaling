@@ -153,18 +153,20 @@ def _labels(rows, labels):
     return np.asarray(result)
 
 
-def _sessions(entries):
+def _sessions(entries, *, allen_only=False):
     expected = [(d["dataset_id"], str(s), split)
                 for split, parts in json.loads(SPLIT.read_text())["partitions"].items()
                 for d in parts for s in d["sessions"]]
-    selected = [r for r in entries if r["dataset_id"] in NAMES]
+    if allen_only:
+        expected = [row for row in expected if NAMES[row[0]] in ("VB", "VC")]
+    selected = entries if allen_only else [r for r in entries if r["dataset_id"] in NAMES]
     actual = [(r["dataset_id"], r["session_id"], r["split"]) for r in selected]
-    if len(actual) != 581 or sorted(actual) != sorted(expected):
+    if len(actual) != (161 if allen_only else 581) or sorted(actual) != sorted(expected):
         raise ValueError("Collection does not match Joint animal partitions")
     return selected
 
 
-def _load(store, collection_id, registry, atlas, cache):
+def _load(store, collection_id, registry, atlas, cache, *, allen_only=False):
     import h5py
     from src.artifacts.store import digest, file_digest
     from src.datasets.allen_sessions import AllenRegistry
@@ -177,7 +179,7 @@ def _load(store, collection_id, registry, atlas, cache):
             or w["duration_seconds"] != 20 or w["step_seconds"] != 20
             or w.get("max_windows_per_session") is not None or w.get("cover_interval_end")):
         raise ValueError("Expected complete, unnormalized encoder means over 20 s windows")
-    entries = _sessions(json.loads((folder / "index.json").read_text())["sessions"])
+    entries = _sessions(json.loads((folder / "index.json").read_text())["sessions"], allen_only=allen_only)
     areas, broad = _atlas(atlas)
     source = AllenRegistry(registry)
     script_sha = file_digest(__file__)
